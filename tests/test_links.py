@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -97,6 +98,26 @@ def test_every_reader_leaves_a_junction_alone(pretend_junction, tmp_path):
     assert reason == "only the link goes"
 
 
+# Before Python 3.12 there is no os.path.isjunction, and links.py reads the tag itself.
+
+
+@pytest.mark.parametrize("tag, junction", [
+    (0xA0000003, True),   # a junction (IO_REPARSE_TAG_MOUNT_POINT)
+    (0xA000000C, False),  # a symlink: os.path.islink reports those
+    (0x9000001A, False),  # a cloud file, which is the file itself
+    (0, False),           # no reparse point
+])
+def test_without_isjunction_a_junction_is_told_by_its_reparse_tag(monkeypatch, tag, junction):
+    monkeypatch.setattr(links.os, "lstat", lambda path: SimpleNamespace(st_reparse_tag=tag))
+    assert links._isjunction_by_tag("ref") is junction
+
+
+def test_without_isjunction_nothing_else_is_a_junction(tmp_path):
+    skill = make_skill(tmp_path)
+    for path in (skill, skill / "SKILL.md", skill / "not-there", "bad\0name"):
+        assert not links._isjunction_by_tag(path)
+
+
 # --- Windows: real junctions ----------------------------------------------------------------
 
 
@@ -116,6 +137,13 @@ def test_a_real_junction_is_a_link(junction):
     skill, _ = junction
     assert not (skill / "ref").is_symlink() and links.is_link(skill / "ref")
     assert links.through_link(skill, skill / "ref" / "secret.txt")
+
+
+@windows_only
+def test_a_real_junction_is_told_by_its_reparse_tag(junction):
+    skill, outside = junction
+    assert links._isjunction_by_tag(skill / "ref")
+    assert not links._isjunction_by_tag(outside) and not links._isjunction_by_tag(skill)
 
 
 @windows_only

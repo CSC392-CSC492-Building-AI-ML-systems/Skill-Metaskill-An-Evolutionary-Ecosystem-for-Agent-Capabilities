@@ -44,6 +44,7 @@ from .judge import (
     JUDGE_TASK, MAX_REASON_CHARS, Judge, JudgeCallFailed, JudgeError, JudgeUnavailable,
     TokenUsage, clean)
 from .models import (
+    ConfigError,
     Dimension,
     DimensionScore,
     EvaluationConfig,
@@ -93,26 +94,28 @@ PROVIDER_FAILED = "failed: the judge model's provider did not answer"
 def evaluate_skill(skill_path: str | Path, *, config_path: str | Path | None = None,
                    output_path: str | Path | None = None, tasks_path: str | Path | None = None,
                    ctx: Any = None, agent: Any = None, sandbox: Any = None,
-                   judges: Any = None) -> dict[str, Any]:
+                   judges: Any = None, plan_id: str = "") -> dict[str, Any]:
     """Score one skill, a folder or its SKILL.md, and write its report. With tasks_path,
-    its tasks run first (real model calls)."""
-    return _evaluate([skill_path], config_path, output_path, tasks_path, ctx, agent, sandbox, judges)
+    its tasks run first (real model calls). plan_id is recorded in the report (plans.py)."""
+    return _evaluate([skill_path], config_path, output_path, tasks_path, ctx, agent, sandbox,
+                     judges, plan_id)
 
 
 def rank_skills(skill_paths: list[str | Path], *, config_path: str | Path | None = None,
                 output_path: str | Path | None = None, tasks_path: str | Path | None = None,
                 ctx: Any = None, agent: Any = None, sandbox: Any = None,
-                judges: Any = None) -> dict[str, Any]:
+                judges: Any = None, plan_id: str = "") -> dict[str, Any]:
     """Score skills in one run, rank them and write their report. With tasks_path, every
     skill runs the same tasks. A skill that cannot be loaded is listed in `warnings`; the
     others go on."""
-    return _evaluate(skill_paths, config_path, output_path, tasks_path, ctx, agent, sandbox, judges)
+    return _evaluate(skill_paths, config_path, output_path, tasks_path, ctx, agent, sandbox,
+                     judges, plan_id)
 
 
 def _evaluate(paths: list[str | Path], config_path: str | Path | None,
               output_path: str | Path | None, tasks_path: str | Path | None,
               ctx: Any, agent: Any = None, sandbox: Any = None,
-              judges: Any = None) -> dict[str, Any]:
+              judges: Any = None, plan_id: str = "") -> dict[str, Any]:
     """_evaluate_once, then the agent's close(): Hermes children started ahead of sessions
     (HermesAgent.prewarm) and not used are stopped however the call ends."""
     used: list[Any] = []
@@ -122,7 +125,7 @@ def _evaluate(paths: list[str | Path], config_path: str | Path | None,
         with cancel.running() as run:
             try:
                 return _evaluate_once(paths, config_path, output_path, tasks_path, ctx, agent,
-                                      sandbox, judges, used)
+                                      sandbox, judges, plan_id, used)
             except BaseException as e:
                 # Ctrl-C (where it reaches the process) or a failure of ours ends the call:
                 # the background scoring, which sees this run's stop at its next dimension
@@ -149,13 +152,18 @@ def _evaluate(paths: list[str | Path], config_path: str | Path | None,
 def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
                    output_path: str | Path | None, tasks_path: str | Path | None,
                    ctx: Any, agent: Any, sandbox: Any, judges: Any,
-                   used: list[Any]) -> dict[str, Any]:
+                   plan_id: str, used: list[Any]) -> dict[str, Any]:
     from . import safety
 
     try:
         config = _config(config_path, output_path, tasks_path)
+    except ConfigError as e:
+        # Its message names the setting and what it must be, never the value, so the user
+        # is told which setting to fix.
+        return {"status": "error", "error": f"config_path is not a valid evaluation config: "
+                                            f"{clean(str(e), MAX_REASON_CHARS)}"}
     except (OSError, ValueError, TypeError, AttributeError):
-        # Not the exception's message: it may echo the file (tools.py).
+        # Not the exception's message: it may echo the file (tools.py), e.g. a JSON error.
         return {"status": "error", "error": "config_path is not a valid evaluation config"}
     # A relative folder means the user's session, not the gateway's own folder (tools.py).
     session_cwd = getattr(ctx, "session_cwd", None)
@@ -166,6 +174,16 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
 
     tasks = None
     host_room: int | None = None  # how many sessions the host's memory holds (host.py)
+    # A plan's tasks run only through the plan, which checks that they were approved
+    # (plans.ready). Checked here, as tasks_path can also come from the config file.
+    if config.tasks_path is not None and not plan_id:
+        from . import plans
+
+        if plans.holds(config.tasks_path):
+            return {"status": "error",
+                    "error": "this task file belongs to an evaluation plan, whose tasks run "
+                             "only once approved, by its ID or name: /metaskill evaluate "
+                             "<plan> or /metaskill rank <plan>; nothing was run"}
     if config.tasks_path is None:
         # Nothing runs, so only what safety needs; Docker is not asked for.
         missing = safety.missing_dependencies()
@@ -224,7 +242,7 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
         judge.backoff = scoring  # its own ctx.llm calls: the same pause and retries
     results: list[SkillResult] = []
     warnings: list[str] = []
-    sessions = run_errors = 0
+    sessions = run_errors = retried = 0
     judge_models: set[str] = set()
     judge_usage = TokenUsage()
     names: set[str] = set()  # names of the skills so far
@@ -271,7 +289,8 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
                                                agent=agent, sandbox=sandbox, run_dir=run_dir, ctx=ctx, judges=judges,
                                                log_folder=log_folder, backoff=backoff,
                                                host_room=host_room, static=static[i].result if i in static else None)
-                if runs and runs.tests:  # only a run that was made left a log to point to
+                # Only a run that was made, or a try infrastructure failed, left a log.
+                if runs and (runs.tests or runs.retries):
                     result.log_folder = log_folder
             except cancel.EvaluationStopped:
                 raise  # the whole call stops, not this skill alone
@@ -286,6 +305,7 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
             judge_usage = judge_usage + _tally(result, runs, judged, warnings, judge_models)
             sessions += len(result.tests)
             run_errors += len(runs.errors) if runs else 0
+            retried += sum(r.retried for r in result.retries)
         if background is not None:
             # A skill whose result failed may still be scoring: the shared judge's totals,
             # read below, must cover its calls, as they did when it scored in turn.
@@ -318,6 +338,7 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
     versions = safety.versions()
     versions["clarity_rubric_version"] = _clarity_rubric_version()
     meta = config.to_meta(started, [str(r.name) for r in results], **versions)
+    meta.plan_id = plan_id
     # to_meta gives the model asked for; this field says which models actually judged
     # (models.md): the judge of the task runs' LLM checks, of any dimension that built its
     # own judge (the deep safety tier, through DimensionScore.judge_*), and the run's shared
@@ -342,7 +363,10 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
         "dependencies": [asdict(d) for d in missing],
     }
     if tasks is not None:
-        response["task_runs"] = {"tasks": len(tasks), "sessions": sessions, "errors": run_errors}
+        # `retried`: tries infrastructure failed and that were made again (runner.md 2.8),
+        # sessions on top of `sessions`.
+        response["task_runs"] = {"tasks": len(tasks), "sessions": sessions, "errors": run_errors,
+                                 "retried": retried}
     return response
 
 
@@ -551,6 +575,7 @@ def _result(skill: Skill, config: EvaluationConfig, llm: Any, tasks: list | None
         rubric=[r for score in found.values() for r in score.rubric],
         findings=[f for score in found.values() for f in score.findings],
         local_warnings=safety.local_warnings(skill),
+        retries=runs.retries if runs else [],
     ), runs, [(s.judge_model, s.judge_usage) for s in found.values() if s.judge_usage]
 
 

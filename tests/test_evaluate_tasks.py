@@ -13,10 +13,13 @@ import pytest
 import metaskill.evaluate as evaluate
 from metaskill.evaluate import evaluate_skill, rank_skills
 from metaskill.evaluate.hermes_agent import HermesAgentUnavailable
-from metaskill.evaluate.models import Dimension, EvaluationConfig, Report, Status, Variant
+from metaskill.evaluate.models import (MAX_AGENT_TIMEOUT, MAX_JUDGE_RETRIES, MAX_RUNS_PER_TASK,
+                                       ConfigError, Dimension, DimensionScore, EvaluationConfig,
+                                       Report, Status, Variant)
+from metaskill.evaluate.rank import make_scores
 from metaskill.evaluate.runner import AgentRun
 from metaskill.evaluate.sandbox import Problem
-from metaskill.evaluate.sandbox import RunFailed
+from metaskill.evaluate.sandbox import RunFailed, SandboxError
 from test_runner import FakeAgent, FakeLlm, FakeSandbox, writes_report_with_skill
 from test_evaluate import placeholder  # noqa: F401  (fixture: scores a dimension with a test module)
 
@@ -103,7 +106,8 @@ def test_tasks_run_once_per_skill_and_efficiency_scores_them(tmp_path, harness):
                             output_path=tmp_path / "out", tasks_path=harness.tasks)
     [agent] = harness.agents
     assert len(agent.calls) == 2 * RUNS * 2  # tasks x runs x variants
-    assert result["task_runs"] == {"tasks": 2, "sessions": 2 * RUNS * 2, "errors": 0}
+    assert result["task_runs"] == {"tasks": 2, "sessions": 2 * RUNS * 2, "errors": 0,
+                                   "retried": 0}
     skill = report(result).skills[0]
     efficiency = skill.dimensions[Dimension.EFFICIENCY]
     assert efficiency.status is Status.OK and skill.scores.efficiency > 0.5
@@ -227,6 +231,24 @@ def test_missing_docker_is_an_error_with_dependencies_and_nothing_runs(tmp_path,
 # --- When runs cannot be made ----------------------------------------------------------------
 
 
+def test_a_skill_whose_runs_all_failed_still_points_to_its_tries_logs(tmp_path, harness):
+    # Docker failed every try (runner.md 2.8): no run was made, but each try left a log.
+    def docker_gone(prompt, skill, workdir):
+        raise SandboxError("Docker stopped answering")
+
+    harness.agent_act = docker_gone
+    harness.config.write_text(json.dumps({"runs_per_task": RUNS, "infra_retries": 0}))
+    result = evaluate_skill(make_skill(tmp_path, "s"), config_path=harness.config,
+                            output_path=tmp_path / "out", tasks_path=harness.tasks)
+    [skill] = report(result).skills
+    assert skill.tests == [] and skill.log_folder == "skill-01"
+    assert len(skill.retries) == 2 * RUNS * 2 and not any(r.retried for r in skill.retries)
+    assert result["task_runs"]["retried"] == 0
+    run_dir = Path(result["artifacts"][0]).parent
+    assert all((run_dir / r.log).exists() for r in skill.retries)
+    assert "Logs: skill-01/logs/" in (run_dir / "ranked-evaluation.md").read_text(encoding="utf-8")
+
+
 def test_runs_the_runner_cannot_make_are_errors_not_scores(tmp_path, harness):
     def unavailable(prompt, skill, workdir):
         raise HermesAgentUnavailable("Hermes resolves the terminal backend to 'local'")
@@ -234,7 +256,9 @@ def test_runs_the_runner_cannot_make_are_errors_not_scores(tmp_path, harness):
     harness.agent_act = unavailable
     result = evaluate_skill(make_skill(tmp_path, "s"), config_path=harness.config,
                             output_path=tmp_path / "out", tasks_path=harness.tasks)
-    assert result["task_runs"] == {"tasks": 2, "sessions": 0, "errors": 2 * RUNS * 2}
+    # Hermes set up wrong would fail every try: not retried (runner.md 2.8).
+    assert result["task_runs"] == {"tasks": 2, "sessions": 0, "errors": 2 * RUNS * 2,
+                                   "retried": 0}
     # The response names the kind only; the message (it can hold local paths) is in the report.
     assert any("could not be made (HermesAgentUnavailable)" in w for w in result["warnings"])
     assert not any("terminal backend" in w for w in result["warnings"])
@@ -673,6 +697,141 @@ def test_an_invalid_limit_in_the_config_file_is_an_error_before_anything_runs(tm
     result = evaluate_skill(make_skill(tmp_path, "s"), config_path=bad, output_path=tmp_path / "out",
                             tasks_path=harness.tasks)
     assert result["status"] == "error" and "not a valid evaluation config" in result["error"]
+    assert harness.agents == []
+
+
+# --- Every setting is checked at load, before any run (MET-67) ---------------------------
+
+
+@pytest.mark.parametrize("field, value", [
+    ("runs_per_task", 0), ("runs_per_task", 2.5), ("runs_per_task", True),
+    ("runs_per_task", "3"), ("runs_per_task", None), ("runs_per_task", MAX_RUNS_PER_TASK + 1),
+    ("judge_retries", -1), ("judge_retries", 1.0), ("judge_retries", False),
+    ("judge_retries", MAX_JUDGE_RETRIES + 1),
+    ("judge_max_chars", 0), ("judge_max_chars", 1.5), ("judge_max_chars", True),
+    ("judge_max_chars", "100"),
+    ("output_max_chars", -5), ("output_max_chars", "x"), ("output_max_chars", 2.0),
+    ("output_max_chars", True), ("output_max_chars", None),
+    ("judge_provider", 1), ("judge_provider", None),
+    ("judge_model", 4), ("judge_model", ["m"]),
+    ("agent_model", 4), ("agent_model", None),
+    ("agent_provider", True), ("agent_provider", {}),
+])
+def test_invalid_settings_are_rejected_naming_the_field(field, value):
+    with pytest.raises(ValueError, match=field):
+        EvaluationConfig(**{field: value})
+    with pytest.raises(ValueError, match=field):
+        EvaluationConfig.from_dict({field: value})
+
+
+@pytest.mark.parametrize("field, value", [
+    ("runs_per_task", 1), ("runs_per_task", MAX_RUNS_PER_TASK),
+    ("judge_retries", 0), ("judge_retries", MAX_JUDGE_RETRIES),
+    ("judge_max_chars", 1), ("output_max_chars", 0),
+    ("judge_model", "provider/model"), ("agent_provider", ""),
+])
+def test_settings_at_their_bounds_are_accepted(field, value):
+    assert getattr(EvaluationConfig.from_dict({field: value}), field) == value
+
+
+@pytest.mark.parametrize("weights", [None, [], "safety", 3])
+def test_weights_that_are_not_a_mapping_are_rejected(weights):
+    with pytest.raises(ValueError, match="weights"):
+        EvaluationConfig.from_dict({"weights": weights})
+    with pytest.raises(ValueError, match="weights"):
+        EvaluationConfig(weights=weights)
+
+
+def test_a_weight_too_large_for_a_float_is_rejected():
+    # Under the float limit as an integer check would see it, then weight * value overflows.
+    with pytest.raises(ValueError, match=r"weights\[safety\]"):
+        EvaluationConfig.from_dict({"weights": {"safety": 10 ** 400}})
+
+
+def test_a_safety_tier_that_is_not_one_is_rejected():
+    with pytest.raises(ValueError, match="safety_tier"):
+        EvaluationConfig(safety_tier="static")
+    with pytest.raises(ValueError):
+        EvaluationConfig.from_dict({"safety_tier": "thorough"})
+
+
+@pytest.mark.parametrize("data", [
+    {"runs_per_task": 2.5}, {"runs_per_task": True}, {"output_max_chars": -5},
+    {"weights": None}, {"weights": {"safety": 10 ** 400}},
+])
+def test_a_bad_setting_in_the_config_file_stops_before_any_run(tmp_path, harness, data):
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps(data))
+    result = evaluate_skill(make_skill(tmp_path, "s"), config_path=bad, output_path=tmp_path / "out",
+                            tasks_path=harness.tasks)
+    assert result["status"] == "error" and "not a valid evaluation config" in result["error"]
+    assert harness.agents == []
+
+
+@pytest.mark.parametrize("data, named", [
+    # Too large to wait on: 10**400 would overflow in float(), 1e10 when the process is waited on.
+    ({"agent_timeout": 10 ** 400}, "agent_timeout must be a number of seconds > 0 and at most 86400"),
+    ({"agent_timeout": 1e10}, "agent_timeout"),
+    ({"agent_timeout": MAX_AGENT_TIMEOUT + 1}, "agent_timeout"),
+    # Misspelled: it would otherwise be ignored, and its default used.
+    ({"runs_per_tasks": 30}, "unknown setting(s): 'runs_per_tasks'"),
+    ({"ABC-123": 1}, "a key that is not a setting name"),
+    # Falsy values that loaded as no task file, or as the current folder.
+    ({"tasks_path": False}, "tasks_path must be a file (non-empty text) or null"),
+    ({"tasks_path": ""}, "tasks_path"), ({"tasks_path": 5}, "tasks_path"),
+    ({"output_dir": ""}, "output_dir must be a folder"), ({"output_dir": 5}, "output_dir"),
+    ({"output_dir": None}, "output_dir"),
+    ({"safety_tier": []}, "safety_tier must be one of static, deep"),
+    ({"safety_tier": "thorough"}, "safety_tier"),
+    ({"weights": {"bogus": 1}}, "weights has an unknown dimension"),
+    ({"weights": {"safety": 10 ** 308, "quality": 10 ** 308}}, "the sum of the weights must be finite"),
+    ({"weights": {"safety": 10 ** 400}}, "weights[safety]"),
+])
+def test_bad_settings_are_config_errors_naming_the_setting(data, named):
+    with pytest.raises(ConfigError) as error:
+        EvaluationConfig.from_dict(data)
+    assert named in str(error.value)
+
+
+@pytest.mark.parametrize("data", [[1], "x", None, 3])
+def test_a_config_that_is_not_an_object_is_a_config_error(data):
+    with pytest.raises(ConfigError, match="must be a JSON object"):
+        EvaluationConfig.from_dict(data)
+
+
+def test_values_are_never_in_a_config_errors_message():
+    secret = "sk-live-0123456789abcdef"
+    for data in ({"judge_model": [secret]}, {"sandbox_disk": secret}, {"safety_tier": secret},
+                 {"weights": {"safety": secret}}, {"output_dir": [secret]}, {"agent_timeout": secret},
+                 {"runs_per_task": secret}, {secret: 1}):
+        with pytest.raises(ConfigError) as error:
+            EvaluationConfig.from_dict(data)
+        assert secret not in str(error.value)
+
+
+def test_large_finite_weights_are_summed_as_floats_as_overall_sums_them():
+    # 10**308 is a float, and so is the sum with 1.5: overall is a normal mean, not 0 or an error.
+    config = EvaluationConfig.from_dict({"weights": {"safety": 10 ** 308, "quality": 1.5}})
+    scores = {d: DimensionScore(d, 1.0, Status.OK) for d in Dimension}
+    assert make_scores(scores, config).overall == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("data", [
+    {"agent_timeout": MAX_AGENT_TIMEOUT}, {"tasks_path": None}, {"tasks_path": "evals/tasks.json"},
+    {"output_dir": "reports"}, {"safety_tier": "deep"}, EvaluationConfig().to_dict(),
+])
+def test_good_settings_still_load(data):
+    EvaluationConfig.from_dict(data)
+
+
+def test_the_user_is_told_which_setting_is_wrong(tmp_path, harness):
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"judge_max_chars": 100000.0}))
+    result = evaluate_skill(make_skill(tmp_path, "s"), config_path=bad, output_path=tmp_path / "out",
+                            tasks_path=harness.tasks)
+    assert result == {"status": "error", "error": (
+        "config_path is not a valid evaluation config: judge_max_chars must be an integer >= 1, "
+        "got a number with a decimal point")}
     assert harness.agents == []
 
 

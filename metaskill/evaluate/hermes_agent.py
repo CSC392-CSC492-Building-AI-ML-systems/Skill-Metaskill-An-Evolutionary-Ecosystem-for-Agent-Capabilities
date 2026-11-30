@@ -67,17 +67,29 @@ class HermesAgentUnavailable(JudgeError):
     `stderr` is the tail of the Hermes process's error output when it died without a
     result; it can hold this machine's paths, so check() keeps it out of the message.
     `rate_limited` is True when the provider throttled the session (RATE_LIMIT_REASONS):
-    the runner then waits and runs it again (backoff.py)."""
+    the runner then waits and runs it again (backoff.py). `transient` is True when the
+    provider failed it in a way that can pass next time (TRANSIENT_REASONS), so the runner
+    makes the run again (config.infra_retries); billing, authentication or a model the
+    provider does not have would fail every time, and are not."""
 
-    def __init__(self, message: str, stderr: str = "", rate_limited: bool = False):
+    def __init__(self, message: str, stderr: str = "", rate_limited: bool = False,
+                 transient: bool = False):
         super().__init__(message)
         self.stderr = stderr
         self.rate_limited = rate_limited
+        self.transient = transient
 
 
 # Hermes' failure_reason for a provider that throttled the session: worth waiting and
 # trying again, unlike billing, auth or a model the provider does not have.
 RATE_LIMIT_REASONS = frozenset({"rate_limit", "overloaded"})
+# Hermes' failure_reason for a provider failure that can pass on the next try: its server
+# failing (5xx), its API timing out, or an empty reply. Any other reason (billing, auth,
+# model_not_found, format_error, unknown, one Hermes adds later) is not tried again.
+TRANSIENT_REASONS = frozenset({"server_error", "timeout", "empty_response"})
+# Characters of a dead session process's error output kept on the exception for the run's
+# log (runner.md 2.8); the message has only _STDERR_TAIL of it, cleaned.
+_STDERR_LOG = 64 * 1024
 
 
 @dataclass
@@ -154,7 +166,8 @@ class HermesAgent:
             if not result_path.exists():
                 raise HermesAgentUnavailable(
                     f"the Hermes session process exited {code} without a result: "
-                    f"{clean(stderr[-_STDERR_TAIL:], _STDERR_TAIL)}")
+                    f"{clean(stderr[-_STDERR_TAIL:], _STDERR_TAIL)}",
+                    stderr=stderr[-_STDERR_LOG:])
             result = _read_result(result_path)
             if isinstance(result.get("model"), str) and result["model"]:
                 with self._lock:
@@ -697,7 +710,8 @@ def _agent_run(result: dict[str, Any]) -> AgentRun:
         raise HermesAgentUnavailable(
             f"the model provider could not serve the session"
             f"{f' ({reason})' if reason else ''}: {result.get('error') or 'no detail'}",
-            rate_limited=isinstance(reason, str) and reason in RATE_LIMIT_REASONS)
+            rate_limited=isinstance(reason, str) and reason in RATE_LIMIT_REASONS,
+            transient=isinstance(reason, str) and reason in TRANSIENT_REASONS)
     if status == "agent_error":
         reason = result.get("failure_reason")
         raise RuntimeError(f"the agent's session failed{f' ({reason})' if reason else ''}: "

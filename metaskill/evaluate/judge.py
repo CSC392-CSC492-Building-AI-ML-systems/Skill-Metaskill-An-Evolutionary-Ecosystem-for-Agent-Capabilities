@@ -82,7 +82,13 @@ class JudgeError(Exception):
 class JudgeCallFailed(JudgeError):
     """The provider did not answer, e.g. a rate limit, an outage or a timeout. The
     dimension is `error`, but the cause is the provider, not the skill or the reply, so
-    evaluate says so (judge.md 3)."""
+    evaluate says so (judge.md 3). `transient` is True when the failure can pass on the next
+    try (a 5xx or 408, a timeout, a dropped connection: _transient), so the judge makes the
+    call again; a 401, 403 or 404 would fail every time."""
+
+    def __init__(self, message: str, transient: bool = False):
+        super().__init__(message)
+        self.transient = transient
 
 
 class JudgeRefused(JudgeCallFailed):
@@ -98,6 +104,30 @@ class JudgeNoVerdict(JudgeError):
 # as 401, 404, 429 and 5xx, say nothing about the content.
 REFUSAL_STATUSES = {400, 413, 422}
 _CONTENT_FILTER = re.compile(r"content[ _-]?(filter|policy|management)", re.IGNORECASE)
+
+
+# HTTP statuses of a failure that can pass on the next try: a request timeout and the
+# server's own errors.
+TRANSIENT_STATUSES = frozenset({408, 500, 502, 503, 504})
+
+
+def _transient(error: BaseException | None) -> bool:
+    """Whether a failed call can pass on the next try: its HTTP status (on the error or on
+    anything that caused it) is one of TRANSIENT_STATUSES, or, with no status, it timed out or
+    lost its connection. Anything else, a status that says otherwise included, is not."""
+    chain: list[BaseException] = []
+    while error is not None and error not in chain and len(chain) < 20:
+        chain.append(error)
+        error = error.__cause__ or error.__context__
+    for e in chain:
+        for holder in (e, getattr(e, "response", None)):
+            status = getattr(holder, "status_code", None)
+            if isinstance(status, int):
+                return status in TRANSIENT_STATUSES
+    return any(isinstance(e, (TimeoutError, ConnectionError))
+               or any(word in cls.__name__.lower() for cls in type(e).__mro__
+                      for word in ("timeout", "connection"))
+               for e in chain)
 
 
 def _refused(error: BaseException | None) -> bool:
@@ -609,11 +639,17 @@ class Judge:
                 result = self._complete_once(instructions, material, system_prompt, purpose,
                                              temperature, max_tokens, timeout)
             except JudgeCallFailed as e:
-                if attempt == self.backoff.attempts or not is_rate_limited(e):
+                limited = is_rate_limited(e)
+                if attempt == self.backoff.attempts or not (limited or e.transient):
                     raise
                 if self.backoff.cancelled:  # stopped: no retry, and no longer pause for others
                     raise
-                self.backoff.limited()
+                if limited:
+                    self.backoff.limited()
+                else:
+                    # An outage or a timeout: this call only waits, a growing time, and is
+                    # made again; the session it judges is not made again (runner.md 2.8).
+                    self.backoff.pause(self.backoff.initial * 2 ** (attempt - 1))
                 continue
             self.backoff.succeeded()
             return result
@@ -650,8 +686,9 @@ class Judge:
             # by name, since plugins should not import Hermes internals.
             if any(c.__name__ == "AuxiliaryClientUnavailable" for c in type(e).__mro__):
                 raise JudgeUnavailable(str(e)) from e
-            failed = JudgeRefused if _refused(e) else JudgeCallFailed
-            raise failed(f"judge request failed: {e}") from e
+            if _refused(e):
+                raise JudgeRefused(f"judge request failed: {e}") from e
+            raise JudgeCallFailed(f"judge request failed: {e}", transient=_transient(e)) from e
 
     def rate(self, skill: Skill, criteria: list[Criterion], instructions: str = "",
              **options: Unpack[CallOptions]) -> RateResult:

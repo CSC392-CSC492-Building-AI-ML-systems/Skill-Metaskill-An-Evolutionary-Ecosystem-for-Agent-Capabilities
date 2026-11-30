@@ -81,7 +81,7 @@ The structures below are defined in `models.py`. The Markdown report presents th
 | `clarity_rubric_version` | Version of the Clarity rubric (`clarity.RUBRIC_VERSION`); ratings from different versions do not compare ([evaluate-clarity.md](evaluate-clarity.md), section 1) |
 | `overall_version` | Version of the `overall` formula (`models.OVERALL_VERSION`, section 5.1); `overall` from different versions does not compare, even under the same `config` hash |
 
-**Per skill.** Name, the six dimension scores plus `overall`, `lift` (section 4.1; `null` if no tasks ran), a status for each dimension (`dimensions`), and four lists: `tests`, `rubric`, `findings` and `local_warnings`.
+**Per skill.** Name, the six dimension scores plus `overall`, `lift` (section 4.1; `null` if no tasks ran), a status for each dimension (`dimensions`), and four lists: `tests`, `rubric`, `findings` and `local_warnings`, plus `retries` when any run was tried again.
 
 **Dimension status (`dimensions`).** One entry per dimension, keyed by dimension name. It records whether the dimension ran as configured, so a score produced with less than was asked for (for example a `deep` safety scan that fell back to `static`) is not mistaken for a full one.
 
@@ -132,7 +132,19 @@ The structures below are defined in `models.py`. The Markdown report presents th
 | `location` | File and line, e.g. `SKILL.md:42` |
 | `message` | What is wrong, in plain words, for the report |
 
-**Log folder (`log_folder`).** The folder, beside the report, that holds the skill's run logs: `skill-01`, `skill-02`, in the order the skills were given, never the skill's name. Absent when none of the skill's runs was made, and in a report made before this was recorded.
+**Failed tries (`retries`).** Tries of a run that Docker, Hermes or the agent's provider failed ([evaluate/runner.md](evaluate/runner.md) 2.8): those made again, and a run's last try, when no tries were left or the failure would happen again. They are not task results and are never scored, and their cost is kept apart from the runs'. Absent when there are none. The Markdown report says how many there were.
+
+| Field | Description |
+|---|---|
+| `task_id`, `variant`, `run` | The run the try was for |
+| `attempt` | Which try of that run it was, from 1 |
+| `error` | The kind of failure, e.g. `SandboxError`; the message is in the log only, as it can hold local paths |
+| `seconds` | How long the try took |
+| `log` | The try's own log, relative to the report's folder |
+| `retried` | Whether the run was made again after it; `false` for a run's last try |
+| `metrics` | The session's usage (as a test result's `metrics`) when the session finished and what came after it failed, such as Docker copying its folder out; `null` when the session itself did not finish |
+
+**Log folder (`log_folder`).** The folder, beside the report, that holds the skill's run logs: `skill-01`, `skill-02`, in the order the skills were given, never the skill's name. Absent when none of the skill's runs was made and no failed try left a log (`retries`), and in a report made before this was recorded.
 
 **Local warnings (`local_warnings`).** What the skill would delete on the machine that ran the evaluation, when that looks important ([safety/local.md](safety/local.md)). Specific to that machine and never scored. They contain real local paths, so remove them before sharing a report.
 
@@ -296,7 +308,7 @@ There will be no tasks which are generated on the fly, to avoid adding extra var
 
 ### 4.4 Infrastructure failures and retries
 
-Before declaring runtime dimensions errored for transient infrastructure or harness faults, apply a retry limit fixed before the run and recorded with settings. [The scoring draft](evaluation/scoring.md#runtime-infrastructure-retries) proposes two additional attempts per logical run, with safe state restoration and retained attempt logs. This is a proposed runner policy, not implemented model support.
+Before declaring runtime dimensions errored for transient infrastructure or harness faults, apply a retry limit fixed before the run and recorded with settings. [The scoring draft](evaluation/scoring.md#runtime-infrastructure-retries) proposes two additional attempts per logical run, with safe state restoration and retained attempt logs. **Implemented** in the runner ([evaluate/runner.md](evaluate/runner.md) 2.8): `infra_retries` in the config (default 2, hashed); only transient failures (Docker, or a provider's server error, timeout or empty reply) are tried again, after a growing wait, each try in a fresh workspace with its own log; failed tries, the last one included, are in the report's `retries` with their kind and, when a session finished, its usage, never in `tests`.
 
 A completed task failure remains a failure. Candidate-caused crashes, task timeouts, and unknown faults must not automatically be reclassified as infrastructure failures. Exhausted retries leave affected dimensions errored and null. Separate operational retry costs from accepted task-run measurements.
 
@@ -400,7 +412,7 @@ Exposed through the existing `metaskill` tool and the `/metaskill` command, e.g.
 
 The command takes the same as `--config FILE` and `--tasks FILE`, in either order: `/metaskill rank s3-sync, gcp-transfer --tasks evals/file-transfer/tasks.json`.
 
-**Task runs.** With a task file, evaluate loads it once (a file that cannot be used is an error before anything runs), checks Docker with `require_dependencies()` ([evaluate/dependencies.md](evaluate/dependencies.md)), checks once that the agent can be set up (`HermesAgent.check()`, no model call, so a missing or unsupported Hermes is one error before any run rather than a failure of every run), and runs each skill's tasks once through the runner with a Hermes agent ([evaluate/hermes_agent.md](evaluate/hermes_agent.md)), every skill on the same tasks. The task-based dimensions (Quality, Robustness, Efficiency) all score those same runs. The runs' logs go into the call's report folder (section 2), and the report's `tests` hold every run. A run the runner could not make (the sandbox or the agent's setup failed) is left out, never scored as the skill failing: `warnings` gives the count and the error's type, and the report the message (in the task-based dimensions' `detail`), since it can hold local paths. The response adds `task_runs`: the number of tasks, sessions run and runs that could not be made. `ReportMeta.agent_model` records the model the sessions ran on (`agent_model` in the config chooses it; empty is the user's Hermes default). `ReportMeta.judge_model` and `judge_usage` record every judge that ran and what it used: the judge of the tasks' LLM checks; the run's shared judge, which Clarity uses (built once per call, so its totals are the call's); and any dimension that builds a judge of its own (the deep safety tier), which reports it on its `DimensionScore`. A dimension that uses the shared judge does not report it again.
+**Task runs.** With a task file, evaluate loads it once (a file that cannot be used is an error before anything runs), checks Docker with `require_dependencies()` ([evaluate/dependencies.md](evaluate/dependencies.md)), checks once that the agent can be set up (`HermesAgent.check()`, no model call, so a missing or unsupported Hermes is one error before any run rather than a failure of every run), and runs each skill's tasks once through the runner with a Hermes agent ([evaluate/hermes_agent.md](evaluate/hermes_agent.md)), every skill on the same tasks. The task-based dimensions (Quality, Robustness, Efficiency) all score those same runs. The runs' logs go into the call's report folder (section 2), and the report's `tests` hold every run. A run the runner could not make (the sandbox or the agent's setup failed) is left out, never scored as the skill failing: `warnings` gives the count and the error's type, and the report the message (in the task-based dimensions' `detail`), since it can hold local paths. The response adds `task_runs`: the number of tasks, sessions run, runs that could not be made, and tries that a transient infrastructure failure ended and that were made again (`retried`, sessions on top of those run). `ReportMeta.agent_model` records the model the sessions ran on (`agent_model` in the config chooses it; empty is the user's Hermes default). `ReportMeta.judge_model` and `judge_usage` record every judge that ran and what it used: the judge of the tasks' LLM checks; the run's shared judge, which Clarity uses (built once per call, so its totals are the call's); and any dimension that builds a judge of its own (the deep safety tier), which reports it on its `DimensionScore`. A dimension that uses the shared judge does not report it again.
 
 A relative path, `EvaluationConfig.output_dir` included, means the folder of the user's session (`ctx.session_cwd()`), since the plugin runs in the Hermes gateway, whose own folder is the Hermes install.
 

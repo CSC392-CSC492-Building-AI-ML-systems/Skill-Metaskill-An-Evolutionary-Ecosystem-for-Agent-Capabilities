@@ -391,6 +391,8 @@ def markdown(meta: ReportMeta, ranking: Ranking) -> str:
         f"- Overall formula version: {_md(meta.overall_version) or 'unknown'}",
         "", table(ranking),
     ]
+    if meta.plan_id:
+        lines.insert(3, f"- Plan: {_md(meta.plan_id)}")
     for entry in ranking.entries:
         lines += _details(entry, meta.runs_per_task)
     return "\n".join(lines) + "\n"
@@ -438,7 +440,9 @@ def _task_results(result: SkillResult, runs_per_task: int) -> list[str]:
     log folder. Empty when no task ran, so a report without tasks has no such section.
     Everything from a task or a run goes through _md, and `|` is escaped for the table."""
     if not result.tests:
-        return []
+        # Every run failed, but tries infrastructure failed still left logs to point to.
+        return (["", "### Task results", "", "No run could be made.", *_retry_note(result),
+                 *_logs_line(result)] if result.retries else [])
     groups: dict[tuple[str, str], list] = {}
     for t in result.tests:
         groups.setdefault((t.task_id, str(t.variant)), []).append(t)
@@ -473,10 +477,27 @@ def _task_results(result: SkillResult, runs_per_task: int) -> list[str]:
     if short:
         lines += ["", f"{short} run(s) could not be made and are not counted above; the "
                   "dimension notes say why."]
-    if result.log_folder:  # skill-01, ...: which folder is this skill's
-        lines += ["", f"Logs: {_md(result.log_folder)}/logs/ in this report's folder, one file "
-                  "per run."]
-    return lines
+    return [*lines, *_retry_note(result), *_logs_line(result)]
+
+
+def _retry_note(result: SkillResult) -> list[str]:
+    """Tries infrastructure failed (runner.md 2.8): never scored, so a report with many of
+    them would otherwise look like a clean run."""
+    if not result.retries:
+        return []
+    again = sum(r.retried for r in result.retries)
+    last = len(result.retries) - again
+    return ["", f"{len(result.retries)} tr{'y' if len(result.retries) == 1 else 'ies'} failed "
+            "for an infrastructure reason (Docker or the model provider) and are not counted "
+            f"above: {again} made again, {last} the last try of a run that could not be made."]
+
+
+def _logs_line(result: SkillResult) -> list[str]:
+    if not result.log_folder:  # skill-01, ...: which folder is this skill's
+        return []
+    tries = ", and one per failed try (-attempt<k>)" if result.retries else ""
+    return ["", f"Logs: {_md(result.log_folder)}/logs/ in this report's folder, one file "
+            f"per run{tries}."]
 
 
 def _versus(groups: dict, task: str, variant: str) -> str:

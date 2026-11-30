@@ -8,9 +8,23 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-# Python 3.12 and later; before it, through_link's containment check still catches a
-# junction that leads out of the folder.
-_isjunction = getattr(os.path, "isjunction", lambda path: False)
+# The reparse tag of a junction: stat.IO_REPARSE_TAG_MOUNT_POINT, which only Windows has.
+_MOUNT_POINT = 0xA0000003
+
+
+def _isjunction_by_tag(path: str | os.PathLike) -> bool:
+    """os.path.isjunction for Python before 3.12, as 3.12 defines it: os.lstat gives a
+    junction's reparse tag on Windows. Elsewhere there is no tag, and nothing is one."""
+    try:
+        info = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return getattr(info, "st_reparse_tag", 0) == _MOUNT_POINT
+
+
+# Hermes runs on Python 3.11 too, which has no os.path.isjunction; without a check of our
+# own, a walk there would go into every junction.
+_isjunction = getattr(os.path, "isjunction", _isjunction_by_tag)
 
 
 def is_link(path: str | os.PathLike) -> bool:

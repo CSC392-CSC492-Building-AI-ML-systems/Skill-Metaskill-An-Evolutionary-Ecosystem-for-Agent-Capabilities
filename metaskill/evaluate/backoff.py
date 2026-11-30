@@ -124,6 +124,13 @@ class Backoff:
             paused = True
             self._sleep(left)
 
+    def pause(self, seconds: float) -> None:
+        """Wait `seconds`, for this worker only, unless or until cancel() is called: the
+        wait before an infrastructure retry (runner.md 2.8), or before a judge call is made
+        again after a transient failure (judge.md 2.4)."""
+        if seconds > 0 and not self._cancelled.is_set():
+            self._sleep(seconds)
+
     def limited(self) -> float:
         """Record a rate limit; returns the length of the pause in force."""
         pause = self._pause
