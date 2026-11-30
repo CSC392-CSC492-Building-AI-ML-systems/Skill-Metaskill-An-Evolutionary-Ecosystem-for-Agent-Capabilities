@@ -150,6 +150,8 @@ Decisions in v1:
 - **Environment-variable references:** a value such as `${GITHUB_TOKEN}` is inserted as written and resolved by the skill at run time; personalization never reads the environment itself.
 - **Files:** UTF-8 files are substituted with their line endings and byte-order mark preserved. Binary, non-UTF-8 and over-limit files are copied unchanged, with a warning if they contain placeholders. Permissions are preserved and symlinks and Windows junctions are skipped, so nothing outside the template is copied into the output.
 
+Usage, the config format, and every error: [personalize.md](personalize.md).
+
 ## 5. Round-trip and correctness expectations
 
 For a skill with known configuration values, generalization should replace those values with declared placeholders; personalization with the matching configuration should restore them in the corresponding locations. Unrelated content, file names, and directory structure should remain intact.
