@@ -36,7 +36,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import IO, Protocol
 
 from .judge import JudgeError
@@ -121,6 +121,12 @@ class Workspace(Protocol):
     def close(self) -> None:
         """Remove the workspace and every process still running in it."""
         ...
+
+
+class SandboxError(JudgeError):
+    """Docker failed the run: it could not be started, stopped answering, or its container
+    did not start. Nothing about the run, the task or the skill, so the runner tries the run
+    again in a fresh workspace (config.infra_retries, runner.md 2.8)."""
 
 
 class RunFailed(JudgeError):
@@ -259,9 +265,9 @@ class DockerSandbox:
             try:
                 result = self._docker(*self._run_args(workspace.name))
             except (OSError, subprocess.TimeoutExpired) as e:
-                raise JudgeError(f"could not start Docker: {e}") from e
+                raise SandboxError(f"could not start Docker: {e}") from e
             if result.returncode != 0:
-                raise JudgeError(
+                raise SandboxError(
                     f"the sandbox container did not start: {result.stderr.strip()[-200:]}")
             workspace.put(fixtures, WORKDIR)
         except BaseException:
@@ -315,7 +321,7 @@ class DockerSandbox:
                 [self.docker, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 stdin=stdin)
         except OSError as e:
-            raise JudgeError(f"could not start Docker: {e}") from e
+            raise SandboxError(f"could not start Docker: {e}") from e
         assert process.stdout is not None and process.stderr is not None
         tail = 4 * OUTPUT_TAIL  # bytes: up to 4 per character
         out = _Buffer(process.stdout, stdout_limit if stdout_file else tail, stdout_file,
@@ -333,6 +339,8 @@ class DockerSandbox:
         out.join()
         err.join()
         if out.error is not None:
+            # out.error is this machine failing to keep the output (e.g. a full disk while
+            # writing the export to a local file), not Docker: not retried (runner.md 2.8).
             raise JudgeError(f"could not keep the sandbox's output: {out.error}")
         return Streamed(code, bytes(out.data), bytes(err.data), out.overflow)
 
@@ -442,9 +450,9 @@ class DockerWorkspace:
             result = self.sandbox._docker("container", "inspect", "--format",
                                           "{{.State.Running}}", self.name)
         except (OSError, subprocess.TimeoutExpired) as e:
-            raise JudgeError(f"Docker stopped answering: {e}") from e
+            raise SandboxError(f"Docker stopped answering: {e}") from e
         if result.returncode != 0:
-            raise JudgeError(f"Docker stopped answering: {result.stderr.strip()[-200:]}")
+            raise SandboxError(f"Docker stopped answering: {result.stderr.strip()[-200:]}")
         return result.stdout.strip() == "true"
 
     def close(self) -> None:
@@ -550,8 +558,13 @@ def _keep(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
     can be led out of dest by a chain of those on older Pythons (CVE-2025-4517), which
     DockerSandbox.check refuses; this holds whatever the filter's next such bug is, since
     the run writes the links and links that only go down cannot leave dest.
+
+    So is a link target with a `:`: on Windows `C:` or `C:x` is relative to a folder of
+    that drive on this machine, outside dest, with no `..` to show it.
     """
-    if (member.issym() or member.islnk()) and ".." in re.split(r"[/\\]", member.linkname):
+    if (member.issym() or member.islnk()) and (
+            ".." in re.split(r"[/\\]", member.linkname) or ":" in member.linkname
+            or PureWindowsPath(member.linkname).drive):
         return None
     try:
         return tarfile.data_filter(member, dest)

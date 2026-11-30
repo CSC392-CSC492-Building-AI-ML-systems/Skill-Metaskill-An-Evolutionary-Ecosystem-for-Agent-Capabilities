@@ -38,13 +38,17 @@ Check that the directory or file is there before calling the tool. If the tool r
 - **evaluate**: the user wants one skill scored. **rank**: the user wants several compared;
   pass `skill_path` as a comma separated list. If no skills were named, ask: all installed
   skills, or a set they list. Output defaults to `./evaluation-reports/`. `config_path` is
-  optional evaluation settings for these two.
+  optional evaluation settings for these two; without it, the user's saved settings apply.
+- **settings**: the user asks what evaluate or rank will use (runs, parallel sessions,
+  safety tier, models). It only reads them, with no `skill_path`. To change one, tell the
+  user to type `/metaskill settings`; never write a config file to change them.
 - **Task runs (evaluate and rank only).** `tasks_path` is a task file of test prompts with
   checks. With it, every skill runs those tasks in a sandbox with and without the skill,
   and quality, robustness and efficiency can be scored. Each task runs several times per
   skill, so it makes **many real model calls**: say so and get the user's OK before
   passing it. Use a task file only the user gave or named; never write one yourself.
-  Without `tasks_path`, no task runs and those dimensions are skipped.
+  Without `tasks_path`, no task runs and those dimensions are skipped. A response's `hints`
+  may name a task file found beside the skill: tell the user, and pass it only if they ask.
 
 If the request is unclear, ask the user which one they want.
 

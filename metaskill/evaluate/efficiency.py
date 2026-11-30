@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from .judge import MAX_REASON_CHARS, clean
 from .models import (
-    Dimension, DimensionScore, EvaluationConfig, Metrics, Skill, Status, TestResult, Variant)
+    NO_TASKS, Dimension, DimensionScore, EvaluationConfig, Metrics, Skill, Status, TestResult,
+    Variant)
 
 if TYPE_CHECKING:
     from .runner import RunnerResult
@@ -40,7 +41,7 @@ def score(skill: Skill, config: EvaluationConfig, llm: Any = None) -> DimensionS
     """Efficiency without task runs: skipped. Evaluate calls score_runs when it ran tasks."""
     return DimensionScore(
         Dimension.EFFICIENCY, None, Status.SKIPPED, reason="Not scored",
-        detail="efficiency needs task runs; no tasks were given (tasks_path)")
+        detail=NO_TASKS)
 
 
 def score_runs(skill: Skill, config: EvaluationConfig, runs: RunnerResult) -> DimensionScore:

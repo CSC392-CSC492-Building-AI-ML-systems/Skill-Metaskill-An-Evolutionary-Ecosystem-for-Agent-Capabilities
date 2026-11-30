@@ -79,6 +79,8 @@ def test_valid_emails(email):
     "name@domain.c",
     "@scope/package",
     'email = "you@gmail.com"',  # placeholder name
+    'email = "work@company.com"',  # labels an account, not a mailbox
+    "personal@company.com",
 ])
 def test_email_like_strings_are_not_emails(text):
     assert values("SKILL.md", text, Category.EMAIL) == []
@@ -554,6 +556,15 @@ def test_redact_removes_credentials_and_keeps_line_numbers():
     assert redacted.count(REDACTED) == 2
 
 
+def test_redact_merges_overlapping_spans_so_no_tail_shows():
+    text = "a SECRETVALUE-TAIL b\nc"
+    short = Finding("s", "f.txt", 1, 3, 2, 13, "********", Category.CREDENTIAL, "r", 1.0,
+                    Action.REPLACE)
+    long = Finding("l", "f.txt", 1, 8, 7, 18, "********", Category.CREDENTIAL, "r", 1.0,
+                   Action.REPLACE)
+    assert redact(text, [short, long]) == f"a {REDACTED} b\nc"
+
+
 # --- Phone numbers --------------------------------------------------------------
 
 @pytest.mark.parametrize("text, expected", [
@@ -669,6 +680,8 @@ def test_host_takes_the_configuration_name():
 
 @pytest.mark.parametrize("path, text, rule", [
     ("SKILL.md", "Write to privacy@company.com", "role_email"),
+    ("SKILL.md", "from:accounting@company.com has:attachment", "role_email"),
+    ("SKILL.md", "Send the form to hr@company.com", "role_email"),
     ("SKILL.md", "Invite alice@co.com", "sample_email"),
     ("SKILL.md", "Email: john.smith@email.com", "sample_email"),
     ("SKILL.md", "Run `ssh deploy@build.company.com`", "ssh_destination"),

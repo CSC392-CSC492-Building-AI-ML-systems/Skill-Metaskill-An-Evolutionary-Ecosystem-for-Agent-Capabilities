@@ -1,3 +1,4 @@
+import functools
 import json
 import os
 import shutil
@@ -857,10 +858,17 @@ def test_a_refusal_with_no_judged_baseline_is_an_error(skill, run_dir):
     assert result.transcripts == {}
 
 
-def test_a_provider_outage_is_still_an_error(skill, run_dir):
+def test_a_provider_outage_is_still_an_error(skill, run_dir, monkeypatch):
+    # A 503 is tried again in place, after pauses (judge.md 2.4); recorded here, not slept.
+    from metaskill.evaluate import backoff as backoff_module
+
+    slept = []
+    monkeypatch.setattr(runner, "Backoff", functools.partial(backoff_module.Backoff,
+                                                             sleep=slept.append))
     result = judged_runs(skill, run_dir, on_skill_output(Outage("unavailable")))
     assert [t.variant for t in result.tests] == [Variant.BASELINE] * 2
     assert all("JudgeCallFailed" in e for e in result.errors) and len(result.errors) == 2
+    assert slept[:3] == [5.0, 10.0, 20.0] and result.retries == []  # no session made again
 
 
 def test_a_lone_surrogate_in_the_output_is_not_sent_to_the_judge(skill, run_dir):

@@ -61,16 +61,38 @@ def _meminfo_available(text: str) -> int | None:
 
 
 def _cgroup_available(root: Path) -> int | None:
-    """What the cgroup's memory limit leaves (memory.max - memory.current), or None
-    without a limit ("max") or a cgroup v2 to read."""
+    """What the cgroup's memory limit leaves (memory.max - memory.current, less the
+    inactive file cache), or None without a limit ("max") or a cgroup v2 to read.
+
+    memory.current counts the page cache, which the kernel reclaims before it runs out:
+    counted as used, a container that had read a few GB of files would run one session at
+    a time. Only the inactive part is added back, as MemAvailable does on the host; the
+    active part may be in use."""
     try:
         limit = (root / "memory.max").read_text(encoding="ascii").strip()
         if limit == "max":
             return None
         used = int((root / "memory.current").read_text(encoding="ascii").strip())
+        used -= min(used, _inactive_file(root / "memory.stat"))
         return max(0, int(limit) - used)
     except (OSError, ValueError):
         return None
+
+
+def _inactive_file(stat: Path) -> int:
+    """inactive_file from the cgroup's memory.stat, in bytes; 0 if it does not say."""
+    try:
+        text = stat.read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return 0
+    for line in text.splitlines():
+        name, _, value = line.partition(" ")
+        if name == "inactive_file":
+            try:
+                return max(0, int(value.strip()))
+            except ValueError:
+                return 0
+    return 0
 
 
 def _windows_available() -> int | None:

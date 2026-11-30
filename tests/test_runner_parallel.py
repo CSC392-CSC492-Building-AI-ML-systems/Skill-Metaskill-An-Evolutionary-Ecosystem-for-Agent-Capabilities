@@ -68,8 +68,8 @@ def no_waiting(monkeypatch):
     return slept
 
 
-def config(runs=3, parallel=4):
-    return EvaluationConfig(runs_per_task=runs, max_parallel_runs=parallel)
+def config(runs=3, parallel=4, **kwargs):
+    return EvaluationConfig(runs_per_task=runs, max_parallel_runs=parallel, **kwargs)
 
 
 def jittery(prompt, skill, workdir):
@@ -321,10 +321,12 @@ def test_a_session_still_limited_after_every_attempt_is_an_error(skill, tmp_path
     assert no_waiting[:3] == [5.0, 10.0, 20.0]
 
 
-def test_other_provider_failures_are_not_retried(skill, tmp_path, no_waiting):
+def test_lasting_provider_failures_are_not_retried(skill, tmp_path, no_waiting):
+    # Billing would fail every try: not transient, so no backoff and no infra retry (2.8).
     agent = FakeAgent(lambda p, s, w: (_ for _ in ()).throw(HermesAgentUnavailable("billing")))
     result = run_tasks(skill, [task("a")], agent, config=config(runs=1, parallel=1), run_dir=tmp_path)
     assert len(agent.calls) == 2 and len(result.errors) == 2 and no_waiting == []
+    assert [r.retried for r in result.retries] == [False, False]  # logged, not made again
 
 
 def test_a_hermes_rate_limit_is_flagged_and_billing_is_not():
@@ -632,6 +634,29 @@ def test_call_gives_up_after_its_attempts():
     with pytest.raises(RateLimitError):
         gate.call(limited)
     assert len(tries) == 3
+
+
+def test_a_call_limited_for_a_whole_minute_outlasts_it():
+    # With 4 tries a call paused 5, 10 and 20 s and gave up at 35 s, inside the window.
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    gate = Backoff(sleep=sleep, clock=lambda: now[0], jitter=0)
+
+    def limited_for_a_minute():
+        if now[0] < 60:
+            raise RateLimitError("429")
+        return "ok"
+
+    assert gate.call(limited_for_a_minute) == "ok"
+    # Its pauses alone outlast a minute-long window with room to spare.
+    total, delay = 0.0, backoff_module.INITIAL_DELAY
+    for _ in range(backoff_module.ATTEMPTS - 1):
+        total += min(delay, backoff_module.MAX_DELAY)
+        delay *= 2
+    assert total >= 2 * 60
 
 
 def test_a_backed_off_llm_retries_ctx_llm_and_passes_the_rest_through():

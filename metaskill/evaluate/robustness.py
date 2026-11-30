@@ -42,7 +42,8 @@ from typing import TYPE_CHECKING, Any
 
 from .judge import MAX_REASON_CHARS, clean
 from .models import (
-    Dimension, DimensionScore, EvaluationConfig, Metrics, Skill, Status, TestResult, Variant)
+    NO_TASKS, Dimension, DimensionScore, EvaluationConfig, Metrics, Skill, Status, TestResult,
+    Variant)
 
 if TYPE_CHECKING:  # runner imports the sandbox; scoring does not need it
     from .runner import RunnerResult
@@ -83,7 +84,7 @@ class TaskConsistency:
 def score(skill: Skill, config: EvaluationConfig, llm: Any = None) -> DimensionScore:
     """Robustness without task runs: skipped. Evaluate calls score_runs when it ran tasks."""
     return _unscored(Status.SKIPPED,
-                     "robustness needs task runs; no tasks were given (tasks_path)")
+                     NO_TASKS)
 
 
 def score_runs(skill: Skill, config: EvaluationConfig, runs: RunnerResult) -> DimensionScore:

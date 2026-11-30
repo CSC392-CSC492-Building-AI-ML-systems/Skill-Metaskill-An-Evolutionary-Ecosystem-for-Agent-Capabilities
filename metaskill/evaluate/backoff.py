@@ -22,8 +22,15 @@ R = TypeVar("R")
 # usually a minute, so the pauses reach it in a few doublings and stop there.
 INITIAL_DELAY = 5.0
 MAX_DELAY = 60.0
-# Tries per call (the first one included) before a rate limit is reported as an error.
-ATTEMPTS = 4
+# Tries per call (the first one included) before a rate limit is reported as an error. Its
+# pauses (5, 10, 20, 40 and 60 s, 135 s in all) must outlast a minute-long window with room
+# to spare: with 4 tries they were 35 s, so a call limited for a whole window gave up inside
+# it. The room covers a call that joins a pause late, whose first wait is short.
+ATTEMPTS = 6
+# Tries per judge call (the first one included) while it fails for a passing outage (a 5xx,
+# a timeout), which waits 5, 10 and 20 s. Not ATTEMPTS: an outage is not a window to
+# outlast, and each judge call would wait it out in turn, 135 s apiece.
+TRANSIENT_ATTEMPTS = 4
 # Up to this many seconds more, at random, per worker once a pause ends: the workers a
 # pause held would otherwise all call the provider in the same instant, and likely be
 # limited again together.
@@ -123,6 +130,13 @@ class Backoff:
                 return
             paused = True
             self._sleep(left)
+
+    def pause(self, seconds: float) -> None:
+        """Wait `seconds`, for this worker only, unless or until cancel() is called: the
+        wait before an infrastructure retry (runner.md 2.8), or before a judge call is made
+        again after a transient failure (judge.md 2.4)."""
+        if seconds > 0 and not self._cancelled.is_set():
+            self._sleep(seconds)
 
     def limited(self) -> float:
         """Record a rate limit; returns the length of the pause in force."""

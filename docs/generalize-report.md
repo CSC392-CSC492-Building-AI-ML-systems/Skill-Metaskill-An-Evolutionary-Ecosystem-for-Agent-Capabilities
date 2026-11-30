@@ -4,17 +4,23 @@ How well `generalize` separates a skill's reusable logic from its author's perso
 
 ## 1. Current state
 
-`generalize` only detects so far. It inventories the skill, runs the regex layer (`metaskill/generalize/detect.py`) and any add-on detector such as [metaskill-laya](../plugins/metaskill-laya/README.md), and returns counts. It does not yet write placeholders, `config.schema.json`, `findings.json`, or a generalized skill (MET-12), and `personalize` is not implemented. Its status is `partial`, so the tool returns `success: false`.
+`generalize` inventories the skill, runs the regex layer (`metaskill/generalize/detect.py`) and any add-on detector such as [metaskill-laya](../plugins/metaskill-laya/README.md) (once, over the source, within the add-on time limit), and writes a separate output directory (MET-12):
 
-So the only thing that can be measured today is **detection**: whether a value is found and which action it gets.
+- `generalized-skill/`: a copy of every scanned file, with each `replace` finding swapped for a `{{config.<key>}}` placeholder. Repeated values with the same purpose share a key. Skipped files are not copied, and the source is never modified.
+- `config.schema.json` and `config.example.json`: one required field per placeholder; the example's values are blank.
+- `findings.json`: every finding's location, category, rule, action and status, without the detected values, plus the residual scan of the output.
+
+`review` findings are left unchanged unless a decisions file approves them. The decisions file is a `decisions_path` argument of the Python API (`generalize_skill`); the `/metaskill` tool does not pass one yet. After writing, the output is rescanned with the regex layer only. The status is `ok` when nothing is left for review and nothing unexpected remains, `partial` otherwise (the tool then returns `success: false`), and `error` when nothing was written.
+
+This document measures **detection**: whether a value is found and which action it gets.
 
 | Action | Meaning | Assigned to |
 |---|---|---|
-| `replace` | Will be replaced automatically once MET-12 lands | Credentials, and any finding with confidence 0.9 or higher |
+| `replace` | Replaced automatically by a `{{config.<key>}}` placeholder | Credentials, and any finding with confidence 0.9 or higher |
 | `review` | Left unchanged and listed for a decision | Lower-confidence findings, and everything from an add-on model |
 | `keep` | Already a configuration interface | Environment variable references, such as `os.getenv("API_KEY")` |
 
-The optional LLM classifier (`classify.py`) is an interface with no provider and is not called by the pipeline. Everything below is the regex layer alone, except where Laya is named.
+The optional LLM classifier (`classify.py`) runs only when a caller passes one, and its suggestions never change a finding's action. Everything below is the regex layer alone, except where Laya is named.
 
 ## 2. Detection accuracy
 
@@ -81,7 +87,7 @@ Each case was run against `detect_file` on 16 Nov 2026.
 | Non-UTF-8 text file | Skipped, listed as `not_utf8` | Never scanned |
 | `.html`, `.mjs`, `.csv`, `.go`, `LICENSE` and other unlisted types | Skipped, listed as `unsupported` | Not on the allowlist. The Hermes skills include two HTML templates and a `.mjs` file that were not scanned |
 | File over 1 MiB | Skipped, listed as `too_large` | Size limit |
-| Symlink | Skipped, listed as `symlink` | Never followed |
+| Symlink, or a Windows junction | Skipped, listed as `symlink` | Never followed |
 
 Skipped files are counted in the result's warnings, but nothing in them is detected. Once templates are written, a skipped file will be copied as-is, so any personal value in it will be shared.
 
@@ -116,17 +122,17 @@ What remains: once a classifier is added, a skill file can tell the model to lab
 
 - Credential values are masked in every `Finding` (`ghp_********`), and `SourceFile` and `SkillProject` hide their contents from `repr`. Tests check that no fixture secret appears in findings, reports, or `repr`.
 - Nothing in `metaskill/generalize` logs.
-- **Non-credential values are stored in clear in `Finding.value`.** [design.md](design.md) section 2 says findings must not copy sensitive values. When `findings.json` is written (MET-12), it will contain emails, phones, and home paths unless they are masked first.
+- **Non-credential values are stored in clear in `Finding.value`.** [design.md](design.md) section 2 says findings must not copy sensitive values. `findings.json` and the tool result leave out `value`; they carry locations, categories and rules only.
 - A URL password is masked, but the username in the same URL is not.
 - A Laya model-load error includes up to 200 characters of the exception, which can name a local file path, though never skill content.
 
 ### 4.4 No proof of full sanitization
 
-A clean result means only that no rule matched. The edge cases in section 3 show realistic ways a secret survives: encoding, splitting, prose, unsupported file types, binary files. The residual scan after replacement (design.md section 3.2 step 7) is not built yet, and when it is, it will rerun the same rules, so it cannot find what they miss. Users should review a generalized skill before sharing it.
+A clean result means only that no rule matched. The edge cases in section 3 show realistic ways a secret survives: encoding, splitting, prose, unsupported file types, binary files. The residual scan after replacement (design.md section 3.2 step 7) reruns the same regex rules over the output, so it cannot find what they miss, and it does not rerun add-on detectors. Users should review a generalized skill before sharing it.
 
 ## 5. Known limitations
 
-- Detection only; no template, config, or personalized skill is produced yet (MET-12, personalize).
+- The `/metaskill` tool cannot pass a decisions file yet, so through the tool every `review` finding stays unchanged in the generalized skill.
 - No reviewed ground truth on real skills, so no real-world accuracy rate.
 - The regex layer finds 7% of free-form personal data (names, addresses, birth dates, ID numbers) on the labeled corpus. Laya covers this, but it is optional, about 1 GB, and slow on CPU.
 - Organization-specific plain strings (team, project, channel, and tenant names without a known host suffix) are not detected.

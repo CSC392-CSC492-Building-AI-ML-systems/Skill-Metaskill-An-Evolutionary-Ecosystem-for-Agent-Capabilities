@@ -40,6 +40,9 @@ class Dependency:
     required: bool = False
     install_url: str = ""  # where to get it, when no command installs it
     reason: str = ""  # what is wrong, e.g. "Docker is not usable: ..."
+    # True when it is installed but cannot be used now, e.g. Docker that is not started:
+    # the user starts it rather than installing it.
+    installed: bool = False
 
 
 def score(skill: Skill, config: EvaluationConfig,

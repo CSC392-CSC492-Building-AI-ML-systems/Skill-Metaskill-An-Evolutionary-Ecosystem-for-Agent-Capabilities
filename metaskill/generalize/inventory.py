@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
+from ..links import is_link, through_link
+
 EXTENSIONS = frozenset({
     ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
     ".py", ".sh", ".js", ".ts",
@@ -108,7 +110,7 @@ def load_inventory(
 ) -> Inventory:
     """List and read eligible files in a skill directory or standalone SKILL.md."""
     path = Path(skill_path).expanduser()
-    if path.is_symlink():
+    if is_link(path):  # a Windows junction too: is_symlink() does not report one
         raise InventoryError(f"{path}: refusing to scan a symlink")
     path = path.resolve(strict=True)
     if path.is_file():
@@ -122,6 +124,11 @@ def load_inventory(
     eligible: list[tuple[Path, int]] = []
     for file in candidates:
         rel = file.relative_to(root).as_posix()
+        # The walk prunes links, so this only catches a link made while it ran; it is checked
+        # here, just before the file is read, so nothing outside the skill is.
+        if file != path and through_link(root, file):
+            skipped.append(SkippedFile(rel, SkipReason.SYMLINK))
+            continue
         try:
             supported = is_eligible(file)
             size = file.stat().st_size if supported else 0
@@ -504,7 +511,9 @@ def _walk(root: Path, *, max_files: int) -> tuple[list[Path], list[SkippedFile]]
         for name in sorted(dirnames):
             if name in IGNORED_DIRS:
                 continue
-            if (here / name).is_symlink():
+            # A Windows junction is not a symlink, and os.walk(followlinks=False) walks
+            # into it: is_link reports both.
+            if is_link(here / name):
                 count_file(here / name)
                 skip(here / name, SkipReason.SYMLINK)
             else:
@@ -514,7 +523,7 @@ def _walk(root: Path, *, max_files: int) -> tuple[list[Path], list[SkippedFile]]
             file = here / name
             count_file(file)
             try:
-                if file.is_symlink():
+                if is_link(file):
                     skip(file, SkipReason.SYMLINK)
                 elif file.is_file():
                     files.append(file)

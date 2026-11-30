@@ -123,6 +123,25 @@ def test_a_cgroup_limit_holds_the_reading_down(tmp_path):
     assert host._cgroup_available(tmp_path / "missing") is None  # no cgroup v2
 
 
+def test_a_cgroups_inactive_file_cache_is_not_counted_as_used(tmp_path):
+    # An 8 GB limit, 6 GB of it inactive file cache and 100 MB nominally free: the kernel
+    # would reclaim the cache, so it is room, not one session at a time.
+    (tmp_path / "memory.max").write_text(f"{8192 * MB}\n")
+    (tmp_path / "memory.current").write_text(f"{8092 * MB}\n")
+    (tmp_path / "memory.stat").write_text(
+        f"anon {1900 * MB}\nfile {6100 * MB}\nactive_file {100 * MB}\n"
+        f"inactive_file {6000 * MB}\n")
+    assert host._cgroup_available(tmp_path) == 6100 * MB
+    # An inactive_file larger than memory.current (read at another moment) frees no more
+    # than the limit; one that cannot be read frees nothing.
+    (tmp_path / "memory.stat").write_text(f"inactive_file {9000 * MB}\n")
+    assert host._cgroup_available(tmp_path) == 8192 * MB
+    (tmp_path / "memory.stat").write_text("inactive_file lots\n")
+    assert host._cgroup_available(tmp_path) == 100 * MB
+    (tmp_path / "memory.stat").unlink()
+    assert host._cgroup_available(tmp_path) == 100 * MB
+
+
 def test_on_linux_the_lower_of_meminfo_and_the_cgroup_counts(monkeypatch, tmp_path):
     meminfo = tmp_path / "meminfo"
     meminfo.write_text(f"MemAvailable: {8 * 1024 * 1024} kB\n")  # 8 GB on the host
