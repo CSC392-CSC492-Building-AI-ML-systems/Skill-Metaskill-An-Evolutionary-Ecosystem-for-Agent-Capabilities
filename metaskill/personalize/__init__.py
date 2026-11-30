@@ -19,7 +19,14 @@ from ..generalize.inventory import MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES
 from ..links import is_link, through_link
 from .config import PersonalizeError, load_json, load_schema, validate_config
 from .transform import substitute
-from .validate import check_output_dir, destination, is_shell_script, runs_as_shell_code
+from ..generalize.config import PLACEHOLDER_PATTERN
+from .validate import (
+    check_output_dir,
+    destination,
+    is_shell_script,
+    placeholder_contexts,
+    shell_rule_broken,
+)
 
 TEMPLATE_DIR = "generalized-skill"
 SCHEMA_FILE = "config.schema.json"
@@ -63,7 +70,7 @@ def _personalize(skill_path: Path, config_path: Path, output: Path) -> dict:
     unresolved: list[dict] = []
     rendered: list[tuple[_TemplateFile, bytes]] = []
     sensitive = {name for name, spec in schema.fields.items() if spec.sensitive}
-    shell_code: set[tuple[str, str]] = set()  # (field, file) a value would run as code in
+    shell_code: set[tuple[str, str, str]] = set()  # (field, file, rule) a value breaks there
     owner_only: list[str] = []
     for file in files:
         data, warning = file.data, None
@@ -80,8 +87,7 @@ def _personalize(skill_path: Path, config_path: Path, output: Path) -> dict:
                 # Literal substitution would make such a value part of the script's code
                 # (design.md section 4: never shell fragments), so it is refused.
                 if is_shell_script(file.path, file.data):
-                    shell_code |= {(key, file.path) for key in result.resolved
-                                   if runs_as_shell_code(values[key])}
+                    shell_code |= _shell_problems(file.path, file.data.decode("utf-8"), values)
                 # Not on Windows, where chmod sets only the read-only flag, not who can read.
                 if (os.name != "nt" and sensitive & set(result.resolved)
                         and file.mode & ~_OWNER_ONLY):
@@ -95,9 +101,8 @@ def _personalize(skill_path: Path, config_path: Path, output: Path) -> dict:
 
     if shell_code:
         raise PersonalizeError([
-            f"config: {key!r} contains characters a shell would run as code ({path} is a "
-            "shell script); quote-free values and $NAME or ${NAME} references are allowed"
-            for key, path in sorted(shell_code)])
+            f"config: {key!r} contains characters a shell would run as code in {path}: {rule}"
+            for key, path, rule in sorted(shell_code)])
     if owner_only:
         warnings.append("files holding a sensitive value were made readable by you only: "
                         + ", ".join(owner_only))
@@ -132,6 +137,20 @@ def _personalize(skill_path: Path, config_path: Path, output: Path) -> dict:
         "unused_config": unused,
         "warnings": warnings,
     }
+
+
+def _shell_problems(path: str, text: str, values: dict[str, str]) -> set[tuple[str, str, str]]:
+    """(field, file, rule) for each value that would run as code where its placeholder
+    stands in a shell script. What is safe depends on the quoting around the placeholder."""
+    matches = [m for m in PLACEHOLDER_PATTERN.finditer(text) if m.group(1) in values]
+    contexts = placeholder_contexts(text, [m.start() for m in matches])
+    problems = set()
+    for match, context in zip(matches, contexts):
+        key = match.group(1)
+        rule = shell_rule_broken(values[key], context)
+        if rule:
+            problems.add((key, path, rule))
+    return problems
 
 
 def _locate(path: Path) -> tuple[Path, Path, Path]:
@@ -204,17 +223,22 @@ def _write(output: Path, dirs: list[str], rendered: list[tuple[_TemplateFile, by
     """Build the result beside the output and rename it into place, so failures leave nothing."""
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{output.name}-", dir=output.parent))
+    # mkdtemp makes staging 0700, and it stays so until every file has its final mode: no
+    # one else can reach a file holding a sensitive value while it is written. Each file is
+    # also created with its final mode, never a wider one first.
     try:
-        os.chmod(staging, 0o755)
         skill = staging / SKILL_DIR
         skill.mkdir()
         for directory in dirs:
             destination(skill, directory).mkdir(parents=True, exist_ok=True)
         for file, data in rendered:
             path = destination(skill, file.path)
-            path.write_bytes(data)
-            os.chmod(path, file.mode)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(path, flags, file.mode & 0o777), "wb") as handle:
+                handle.write(data)
+            os.chmod(path, file.mode)  # exactly, whatever the umask removed
         (staging / REPORT_FILE).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        os.chmod(staging, 0o755)
         if output.exists():
             output.rmdir()  # check_output_dir accepted it only when empty
         os.rename(staging, output)
