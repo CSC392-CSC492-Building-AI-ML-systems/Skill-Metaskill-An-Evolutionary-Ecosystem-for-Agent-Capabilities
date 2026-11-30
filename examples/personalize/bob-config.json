@@ -1,0 +1,6 @@
+{
+  "workdir": "/Users/bob/projects/payments",
+  "build_host": "build.bobcorp.internal",
+  "contact_email": "bob@bobcorp.dev",
+  "repository_url": "https://github.com/bobcorp/payments-service"
+}
