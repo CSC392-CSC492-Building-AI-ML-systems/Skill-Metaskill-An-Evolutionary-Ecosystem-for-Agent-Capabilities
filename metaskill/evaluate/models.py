@@ -301,6 +301,10 @@ class EvaluationConfig:
         _check_int("output_max_chars", self.output_max_chars, 0)
         for name in ("judge_provider", "judge_model", "agent_model", "agent_provider"):
             _check_str(name, getattr(self, name))
+        # Here, so it is a ConfigError; the check of it further down is then never reached,
+        # and goes once MET-50 (#84), which adds a setting beside it, is merged.
+        if not isinstance(self.prewarm_agents, bool):
+            raise ConfigError(f"prewarm_agents must be true or false, got {_kind(self.prewarm_agents)}")
         if not isinstance(self.safety_tier, SafetyTier):
             raise ConfigError(f"safety_tier must be one of "
                               f"{', '.join(t.value for t in SafetyTier)}, got {_kind(self.safety_tier)}")
@@ -331,7 +335,7 @@ class EvaluationConfig:
         self.agent_timeout = float(self.agent_timeout)
         _check_int("max_parallel_runs", self.max_parallel_runs, 1, MAX_PARALLEL_RUNS)
         if not isinstance(self.prewarm_agents, bool):
-            raise ConfigError(f"prewarm_agents must be true or false, got {_kind(self.prewarm_agents)}")
+            raise ValueError(f"prewarm_agents must be true or false, got {self.prewarm_agents!r}")
         check_weights(self.weights)
 
     def hash(self) -> str:
