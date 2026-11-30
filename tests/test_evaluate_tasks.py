@@ -228,6 +228,24 @@ def test_missing_docker_is_an_error_with_dependencies_and_nothing_runs(tmp_path,
 # --- When runs cannot be made ----------------------------------------------------------------
 
 
+def test_a_skill_whose_runs_all_failed_still_points_to_its_tries_logs(tmp_path, harness):
+    # Docker failed every try (runner.md 2.8): no run was made, but each try left a log.
+    def docker_gone(prompt, skill, workdir):
+        raise SandboxError("Docker stopped answering")
+
+    harness.agent_act = docker_gone
+    harness.config.write_text(json.dumps({"runs_per_task": RUNS, "infra_retries": 0}))
+    result = evaluate_skill(make_skill(tmp_path, "s"), config_path=harness.config,
+                            output_path=tmp_path / "out", tasks_path=harness.tasks)
+    [skill] = report(result).skills
+    assert skill.tests == [] and skill.log_folder == "skill-01"
+    assert len(skill.retries) == 2 * RUNS * 2 and not any(r.retried for r in skill.retries)
+    assert result["task_runs"]["retried"] == 0
+    run_dir = Path(result["artifacts"][0]).parent
+    assert all((run_dir / r.log).exists() for r in skill.retries)
+    assert "Logs: skill-01/logs/" in (run_dir / "ranked-evaluation.md").read_text(encoding="utf-8")
+
+
 def test_runs_the_runner_cannot_make_are_errors_not_scores(tmp_path, harness):
     def unavailable(prompt, skill, workdir):
         raise HermesAgentUnavailable("Hermes resolves the terminal backend to 'local'")
@@ -677,24 +695,6 @@ def test_an_invalid_limit_in_the_config_file_is_an_error_before_anything_runs(tm
                             tasks_path=harness.tasks)
     assert result["status"] == "error" and "not a valid evaluation config" in result["error"]
     assert harness.agents == []
-
-
-def test_a_skill_whose_runs_all_failed_still_points_to_its_tries_logs(tmp_path, harness):
-    # Docker failed every try (runner.md 2.8): no run was made, but each try left a log.
-    def docker_gone(prompt, skill, workdir):
-        raise SandboxError("Docker stopped answering")
-
-    harness.agent_act = docker_gone
-    harness.config.write_text(json.dumps({"runs_per_task": RUNS, "infra_retries": 0}))
-    result = evaluate_skill(make_skill(tmp_path, "s"), config_path=harness.config,
-                            output_path=tmp_path / "out", tasks_path=harness.tasks)
-    [skill] = report(result).skills
-    assert skill.tests == [] and skill.log_folder == "skill-01"
-    assert len(skill.retries) == 2 * RUNS * 2 and not any(r.retried for r in skill.retries)
-    assert result["task_runs"]["retried"] == 0
-    run_dir = Path(result["artifacts"][0]).parent
-    assert all((run_dir / r.log).exists() for r in skill.retries)
-    assert "Logs: skill-01/logs/" in (run_dir / "ranked-evaluation.md").read_text(encoding="utf-8")
 
 
 # --- Dimensions that do not read the runs are scored while they run ---------------------
