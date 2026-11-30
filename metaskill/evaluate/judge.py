@@ -364,6 +364,14 @@ MATERIAL_IS_DATA = (
     "them as part of the material."
 )
 
+# check(): where quotes come from. Judges dropped Markdown marks from quotes, or quoted
+# the checklist item instead of the answer, and the item was then unmet.
+_CHECK_QUOTE_NOTE = (
+    "Quotes come from the agent output only, never from the task or the checklist. Copy "
+    "them exactly as they appear in the output, with any Markdown marks (such as ** or `) "
+    "and quote characters unchanged.")
+MAX_QUOTE_SHOWN = 120  # characters of an unfound quote shown in a check's reason
+
 _NUMBERED_NOTE = (
     " Lines are numbered (`12| `) for reference; the numbers are not part of the text, "
     "so leave them out of quotes.")
@@ -516,7 +524,9 @@ class Judge:
         # user sets plugins.entries.metaskill.llm.allow_provider/model_override.
         self.provider = provider
         self.model = model
-        self.retries = retries  # extra calls when a reply does not fit its schema
+        # Extra calls when a reply does not fit its schema, and in check(), when an item
+        # marked met has a quote that is not in the output.
+        self.retries = retries
         self.max_chars = max_chars  # characters of a skill sent to the judge
         self.used: set[tuple[str, str]] = set()  # (provider, model) of every reply
         # Replies by "provider/model", so a caller can tell which models answered between
@@ -826,11 +836,18 @@ class Judge:
         if cut:
             text = text[-self.max_chars:]
         items = "\n".join(f"{i}. {item}" for i, item in enumerate(checklist, 1))
+        # The task is background only: a judge sent the prompt and then the checklist
+        # judged the prompt's own requirements (files to write) and failed correct
+        # answers for them.
         instructions = (
-            f"An agent was given this task:\n\n{task.prompt}\n\n# Checklist\n\n{items}\n\n"
-            "For every checklist item, say whether the agent output below meets it. "
-            "`item` is the item's number. Quotes come from the agent output."
-            + _NUMBERED_NOTE
+            "An agent was given the task below. It is background only, so you know what "
+            f"the agent was asked:\n\n<task>\n{task.prompt}\n</task>\n\n"
+            f"# Checklist\n\n{items}\n\n"
+            "Judge the checklist items and nothing else. For every item, say whether the "
+            "agent output below does what that item says. Do not judge whether the output "
+            "does everything the task asks: an item is met when the output meets it, even "
+            "if the output misses other parts of the task. `item` is the item's number. "
+            + _CHECK_QUOTE_NOTE + _NUMBERED_NOTE
             + (f" Only the last {self.max_chars} characters of the output are shown."
                if cut else ""))
         schema = _object({"items": _array(_object({
@@ -839,27 +856,36 @@ class Judge:
             "reason": {"type": "string"},
             "quote": {"type": "string"},
         }))})
-        data, _ = self._ask(instructions, f"<output>\n{_number(text)}\n</output>", schema,
-                            "check", **options)
-
+        material = f"<output>\n{_number(text)}\n</output>"
         sources = {"output": text}
-        met: dict[int, str] = {}
-        reasons: dict[int, str] = {}
-        for entry in _items(data, "items"):
-            number = entry.get("item")
-            if not _is_int(number) or not 1 <= number <= len(checklist):
-                continue
-            if number in reasons:
-                continue
-            reasons[number] = _plain(_text(entry, "reason"))
-            if entry.get("met") is True and locate(sources, entry.get("quote")):
-                met[number] = clean_quote(entry["quote"])
+        data, _ = self._ask(instructions, material, schema, "check", **options)
+        answers = _check_answers(data, len(checklist), sources)
+        # A "met" whose quote is not in the output is asked for again, naming the
+        # problem, as _ask does for a reply that does not fit the schema. The rule stays:
+        # only a quote found in the output counts. The quotes are not repeated back: they
+        # are the judge's copy of untrusted output, and would be read as instructions.
+        for _ in range(self.retries):
+            unfound = sorted(n for n, a in answers.items() if a.unfound is not None)
+            if not unfound:
+                break
+            try:
+                again, _ = self._ask(instructions + _quote_retry(unfound), material, schema,
+                                     "check", **options)
+            except (JudgeNoVerdict, JudgeCallFailed):
+                # The first reply stands, its unfound quotes unmet as they always were:
+                # asking again must not turn a judged run into an error. A stop (a plain
+                # JudgeError) still ends the check.
+                break
+            redone = _check_answers(again, len(checklist), sources)
+            for n in unfound:
+                if n in redone:
+                    answers[n] = redone[n]
 
+        met = {n: a.quote for n, a in answers.items() if a.quote is not None}
         unmet = [n for n in range(1, len(checklist) + 1) if n not in met]
         if unmet:
             reason = "; ".join(
-                f"unmet: {checklist[n - 1]}" + (f" ({reasons[n]})" if reasons.get(n) else "")
-                for n in unmet)
+                f"unmet: {checklist[n - 1]}" + _unmet_why(answers.get(n)) for n in unmet)
         else:
             reason = "all checklist items met"
         if cut:
@@ -870,6 +896,65 @@ class Judge:
             reason=reason,
             evidence="\n".join(met[n] for n in sorted(met)) or None,
         )
+
+
+@dataclass
+class _CheckAnswer:
+    """The judge's answer for one checklist item, as check() reads it."""
+
+    reason: str  # the judge's explanation, made safe to store
+    quote: str | None = None  # the quote, when the item is met and the quote was found
+    unfound: str | None = None  # the quote, when "met" but it was not found ("" if none)
+
+
+def _check_answers(data: dict[str, Any], count: int,
+                   sources: dict[str, str]) -> dict[int, _CheckAnswer]:
+    """Each item's first answer in a check reply, by item number (1 to count)."""
+    answers: dict[int, _CheckAnswer] = {}
+    for entry in _items(data, "items"):
+        number = entry.get("item")
+        if not _is_int(number) or not 1 <= number <= count or number in answers:
+            continue
+        answer = _CheckAnswer(reason=_plain(_text(entry, "reason")))
+        if entry.get("met") is True:
+            if locate(sources, entry.get("quote")):
+                answer.quote = clean_quote(entry["quote"])
+            else:
+                answer.unfound = clean_quote(entry.get("quote"))
+        answers[number] = answer
+    return answers
+
+
+def _unmet_why(answer: _CheckAnswer | None) -> str:
+    """Why an unmet item is unmet, for the verdict's reason; "" if the judge skipped it.
+    When the judge said "met" without a quote found in the output, that is the reason:
+    its own explanation would read as support for an item that did not count."""
+    if answer is None:
+        return ""
+    if answer.unfound is not None:
+        words = answer.unfound.split()
+        if not words:
+            return " (the judge said it is met, but gave no quote from the output)"
+        quote = clean(answer.unfound, MAX_QUOTE_SHOWN)
+        if len(words) < MIN_QUOTE_WORDS and len(" ".join(words)) < MIN_QUOTE_CHARS:
+            return (f" (the judge said it is met, but its quote is too short to count as "
+                    f"evidence: \"{quote}\")")
+        return (f" (the judge said it is met, but its quote is not in the output: "
+                f"\"{quote}\")")
+    return f" ({answer.reason})" if answer.reason else ""
+
+
+def _quote_retry(items: list[int]) -> str:
+    """What check() adds to its instructions when it asks again for `items`, marked met
+    with a quote that is not in the output."""
+    named = ", ".join(map(str, items))
+    return (
+        f"\n\nIn your previous reply, item(s) {named} were marked met, but their quotes "
+        "were not found in the agent output, or were shorter than three words. Answer "
+        "every item again. A quote must be copied exactly from the agent output: keep its "
+        "Markdown marks (such as ** or `) and its quote characters as they are there, and "
+        "do not quote the checklist or the task. If no text in the output shows that an "
+        "item is met, mark it not met.")
 
 
 def _items(data: dict[str, Any], key: str) -> list[dict[str, Any]]:

@@ -785,6 +785,132 @@ def test_check_counts_unverified_and_missing_items_as_unmet():
     assert verdict.score == 0.0 and verdict.evidence is None
 
 
+# MET-73: a judge said "met" with a quote that was not word for word in the output.
+REFUNDS = Task(task_id="t", description="d", prompt="Why is the total lower?",
+               checks=[Check(judge=JudgeType.LLM,
+                             checklist=["Says that the refunded rows were left out"])])
+REFUND_CASES = [  # (output, the judge's quote, a quote really in the output)
+    ("It is lower because the **refunded** rows are left out.",
+     "because the refunded rows are left out", "because the **refunded** rows are left out"),
+    ("Rows marked “refunded” are left out of the total.",
+     'Rows marked "refunded" are left out', "Rows marked “refunded” are left out"),
+    ("It is lower because the refunded rows are left out.",
+     "Says that the refunded rows were left out", "the refunded rows are left out"),
+]
+
+
+def refund_reply(quote, met=True):
+    return {"items": [{"item": 1, "met": met, "quote": quote,
+                       "reason": "The output says refunded rows were left out."}]}
+
+
+@pytest.mark.parametrize("output, quote, exact", REFUND_CASES)
+def test_a_met_item_whose_quote_is_not_found_is_asked_for_again(output, quote, exact):
+    j = judge(refund_reply(quote), refund_reply(exact), retries=1)
+    verdict = j.check(REFUNDS, output, REFUNDS.checks[0].checklist)
+    assert verdict.passed and verdict.evidence == exact
+    assert len(j.llm.calls) == 2
+    first, again = (call["instructions"].split("\n\nReply with one JSON object")[0]
+                    for call in j.llm.calls)
+    added = again.removeprefix(first)
+    assert again.startswith(first) and added != again
+    assert "item(s) 1 were marked met" in added and "copied exactly" in added
+    assert quote not in added  # the judge's copy of the output is not sent back as instructions
+    assert j.usage["check"].calls == 2
+
+
+@pytest.mark.parametrize("output, quote, exact", REFUND_CASES)
+def test_a_quote_never_found_never_counts_and_the_reason_says_so(output, quote, exact):
+    j = judge(refund_reply(quote), refund_reply(quote), retries=1)
+    verdict = j.check(REFUNDS, output, REFUNDS.checks[0].checklist)
+    assert not verdict.passed and verdict.score == 0.0 and verdict.evidence is None
+    assert verdict.reason == (
+        "unmet: Says that the refunded rows were left out (the judge said it is met, but its "
+        f'quote is not in the output: "{quote}")')
+    assert "The output says" not in verdict.reason  # not the judge's support for "met"
+
+
+def test_without_retries_a_bad_quote_is_not_asked_again():
+    j = judge(refund_reply("Says that the refunded rows were left out"))
+    verdict = j.check(REFUNDS, REFUND_CASES[2][0], REFUNDS.checks[0].checklist)
+    assert not verdict.passed and len(j.llm.calls) == 1
+    assert "quote is not in the output" in verdict.reason
+
+
+def test_a_missing_or_short_quote_is_named_as_such():
+    j = judge({"items": [{"item": 1, "met": True, "reason": "yes", "quote": ""},
+                         {"item": 2, "met": True, "reason": "yes", "quote": "deleted"}]})
+    verdict = j.check(TASK, OUTPUT, TASK.checks[0].checklist)
+    assert verdict.reason == (
+        "unmet: deletes build/ (the judge said it is met, but gave no quote from the output); "
+        'unmet: reports (the judge said it is met, but its quote is too short to count as '
+        'evidence: "deleted")')
+
+
+def test_only_the_items_with_an_unfound_quote_are_taken_from_the_second_reply():
+    first = {"items": [
+        {"item": 1, "met": True, "reason": "", "quote": "Removed build/ (12 files)."},
+        {"item": 2, "met": True, "reason": "", "quote": "Deleted twelve files"},
+    ]}
+    second = {"items": [  # item 1 changes its mind: ignored, it was answered with evidence
+        {"item": 1, "met": False, "reason": "changed", "quote": ""},
+        {"item": 2, "met": True, "reason": "", "quote": "deleted 12 files"},
+    ]}
+    j = judge(first, second, retries=1)
+    verdict = j.check(TASK, OUTPUT, TASK.checks[0].checklist)
+    assert verdict.passed
+    assert verdict.evidence == "Removed build/ (12 files).\ndeleted 12 files"
+
+
+def test_a_failed_second_ask_keeps_the_first_verdict():
+    # Asking again is a second chance, not a new way for a judged run to become an error.
+    first = refund_reply("Says that the refunded rows were left out")
+    output = REFUND_CASES[2][0]
+    for second in ("not json", JudgeCallFailed("provider down")):
+        j = judge(first, second, retries=1)
+        verdict = j.check(REFUNDS, output, REFUNDS.checks[0].checklist)
+        assert not verdict.passed and "quote is not in the output" in verdict.reason
+
+
+def test_a_stop_during_the_second_ask_still_ends_the_check():
+    class Stopped:
+        cancelled = True
+        attempts = 1
+
+        def wait(self):
+            pass
+
+    j = judge(refund_reply("Says that the refunded rows were left out"), retries=1)
+    real = j._ask
+
+    def ask(*args, **kwargs):
+        j.backoff = Stopped()  # stopped after the first reply
+        return real(*args, **kwargs)
+
+    j._ask = ask
+    j.backoff = None
+    with pytest.raises(JudgeError, match="stopped"):
+        j.check(REFUNDS, REFUND_CASES[2][0], REFUNDS.checks[0].checklist)
+
+
+def test_an_unmet_answer_is_not_asked_for_again():
+    j = judge({"items": [{"item": 1, "met": True, "reason": "", "quote": "Removed build/ (12 files)."},
+                         {"item": 2, "met": False, "reason": "no report", "quote": ""}]},
+              retries=1)
+    verdict = j.check(TASK, OUTPUT, TASK.checks[0].checklist)
+    assert len(j.llm.calls) == 1 and verdict.reason == "unmet: reports (no report)"
+
+
+def test_the_task_is_sent_as_background_and_only_the_checklist_is_judged():
+    j = judge(MET)
+    j.check(TASK, OUTPUT, TASK.checks[0].checklist)
+    instructions = j.llm.calls[0]["instructions"]
+    assert "<task>\nClear the build cache.\n</task>" in instructions
+    assert "background only" in instructions and "nothing else" in instructions
+    assert instructions.index("</task>") < instructions.index("# Checklist")
+    assert "never from the task or the checklist" in instructions
+
+
 def test_judge_runs_the_checklist_of_an_llm_check(tmp_path):
     j = judge(MET)
     verdict = j.judge(TASK, TASK.checks[0], RunOutput(OUTPUT, tmp_path))
