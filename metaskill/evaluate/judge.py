@@ -649,7 +649,8 @@ class Judge:
                 else:
                     # An outage or a timeout: this call only waits, a growing time, and is
                     # made again; the session it judges is not made again (runner.md 2.8).
-                    self.backoff.pause(self.backoff.initial * 2 ** (attempt - 1))
+                    self.backoff.pause(min(self.backoff.maximum,
+                                           self.backoff.initial * 2 ** (attempt - 1)))
                 continue
             self.backoff.succeeded()
             return result

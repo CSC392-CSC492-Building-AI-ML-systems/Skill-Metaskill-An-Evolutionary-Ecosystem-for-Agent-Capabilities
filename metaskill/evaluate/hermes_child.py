@@ -526,7 +526,7 @@ def preload() -> None:
             pass
 
 
-def wait_for_request(stream=None, idle: float = WARM_IDLE) -> str | None:
+def wait_for_request(stream=None, idle: float | None = None) -> str | None:
     """The request file's path, as one line on stdin, or None: stdin closed (the evaluation
     ended, or the parent died) or nothing came within `idle` seconds. Read on a thread, as
     a pipe cannot be waited on with a timeout on Windows. Read as bytes and decoded as
@@ -538,7 +538,7 @@ def wait_for_request(stream=None, idle: float = WARM_IDLE) -> str | None:
     got: list[str | bytes] = []
     reader = threading.Thread(target=lambda: got.append(stream.readline()), daemon=True)
     reader.start()
-    reader.join(idle)
+    reader.join(WARM_IDLE if idle is None else idle)  # read now, so a test can shorten it
     line = got[0] if got else ""
     if isinstance(line, bytes):
         line = line.decode("utf-8", errors="replace")
@@ -550,7 +550,17 @@ def main(argv: list[str]) -> int:
         preload()
         path = wait_for_request()
         if path is None:
-            return NO_REQUEST  # not needed after all, or its request came too late
+            # Not needed after all, or its request came too late. Not `return`: after the
+            # idle limit, the reader thread is still blocked in stdin's readline, holding
+            # its buffer lock, and Python aborts at shutdown (exit -6, "could not acquire
+            # lock for <stdin>"), which HermesAgent.run would take for a failed session
+            # rather than NO_REQUEST. Nothing is left to clean up: no request was read.
+            for stream in (sys.stdout, sys.stderr):
+                try:
+                    stream.flush()
+                except (OSError, ValueError, AttributeError):
+                    pass
+            os._exit(NO_REQUEST)
         argv = [argv[0], path]
     request = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
     try:
