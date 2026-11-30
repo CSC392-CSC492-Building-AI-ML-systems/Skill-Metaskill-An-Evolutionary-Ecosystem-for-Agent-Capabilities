@@ -25,6 +25,10 @@ TIMESTAMP_FORMAT = "%Y-%m-%d-T%H-%M-%S"
 DISK_SIZE = re.compile(r"[1-9][0-9]*[kmg]")
 DEFAULT_AGENT_MAX_ITERATIONS = 30  # model turns per task session
 DEFAULT_AGENT_TIMEOUT = 600.0  # seconds per task session
+# Further tries of a run Docker, Hermes or a provider failed (evaluate.md 4.4): two, as the
+# scoring draft proposes (evaluation/scoring.md), so three in all. Each is a paid session.
+DEFAULT_INFRA_RETRIES = 2
+MAX_INFRA_RETRIES = 5
 # Task sessions run at once (runner.md 2.7). A session is mostly waiting on the model (about
 # 21 s of work per run, ~1 s of it Docker), so this sets the wall time. Runs finish in
 # waves of this many, each as long as its slowest run: 30 runs took 668 s one at a time,
@@ -305,6 +309,10 @@ class EvaluationConfig:
     # each session the ~2 s Hermes takes to import, at the cost of up to max_parallel_runs
     # idle Hermes processes. Timing only, so not part of the hash.
     prewarm_agents: bool = True
+    # Times a run that failed for an infrastructure reason (Docker, Hermes or a provider,
+    # not the task or the skill) is made again (runner.md 2.8). Fixed before the runs and
+    # part of the hash, as the evaluation.md 4.4 policy asks.
+    infra_retries: int = DEFAULT_INFRA_RETRIES
 
     def __post_init__(self) -> None:
         # Checked here, at load, since a bad value would otherwise fail in the runner or a
@@ -352,6 +360,10 @@ class EvaluationConfig:
         _check_int("max_parallel_runs", self.max_parallel_runs, 1, MAX_PARALLEL_RUNS)
         if not isinstance(self.prewarm_agents, bool):
             raise ValueError(f"prewarm_agents must be true or false, got {self.prewarm_agents!r}")
+        if (type(self.infra_retries) is not int
+                or not 0 <= self.infra_retries <= MAX_INFRA_RETRIES):
+            raise ValueError(f"infra_retries must be an integer from 0 to {MAX_INFRA_RETRIES}, "
+                             f"got {self.infra_retries!r}")
         check_weights(self.weights)
 
     def hash(self) -> str:
@@ -404,6 +416,7 @@ class EvaluationConfig:
             "agent_timeout": self.agent_timeout,
             "max_parallel_runs": self.max_parallel_runs,
             "prewarm_agents": self.prewarm_agents,
+            "infra_retries": self.infra_retries,
         }
 
     @classmethod
@@ -448,6 +461,7 @@ class EvaluationConfig:
             agent_timeout=data.get("agent_timeout", DEFAULT_AGENT_TIMEOUT),
             max_parallel_runs=data.get("max_parallel_runs", DEFAULT_MAX_PARALLEL_RUNS),
             prewarm_agents=data.get("prewarm_agents", True),
+            infra_retries=data.get("infra_retries", DEFAULT_INFRA_RETRIES),
         )
         if "weights" in data:
             weights = data["weights"]
@@ -639,6 +653,18 @@ class Metrics:
         """Every token processed, for display. Reasoning is already in output_tokens."""
         return self.reproducible_input + self.output_tokens
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
+            "cache_read_tokens": self.cache_read_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+            "llm_calls": self.llm_calls,
+            "tool_calls": self.tool_calls,
+            "seconds": self.seconds,
+        }
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Metrics:
         """Tolerant of unknown or missing keys, so a report written by another version of
@@ -687,16 +713,7 @@ class TestResult:
             "passed": self.passed,
             "score": self.score,
             "reason": self.reason,
-            "metrics": {
-                "input_tokens": self.metrics.input_tokens,
-                "output_tokens": self.metrics.output_tokens,
-                "reasoning_tokens": self.metrics.reasoning_tokens,
-                "cache_read_tokens": self.metrics.cache_read_tokens,
-                "cache_write_tokens": self.metrics.cache_write_tokens,
-                "llm_calls": self.metrics.llm_calls,
-                "tool_calls": self.metrics.tool_calls,
-                "seconds": self.metrics.seconds,
-            },
+            "metrics": self.metrics.to_dict(),
             "output": self.output,
             "evidence": self.evidence,
         }
@@ -952,6 +969,57 @@ class LocalWarning:
 
 
 @dataclass
+class RetriedAttempt:
+    """A try of a run that failed for an infrastructure reason and was made again
+    (runner.md 2.8). Kept apart from `tests`, so it is never scored: its cost is the
+    evaluation's, not the skill's."""
+
+    task_id: str
+    variant: Variant
+    run: int
+    attempt: int  # which try of the run this was, from 1
+    # The exception's type only, e.g. SandboxError: its message can hold this machine's
+    # paths (a stderr tail), so it stays in the log.
+    error: str
+    seconds: float
+    log: str  # the attempt's own log, relative to the report's folder
+    # Whether the run was made again after it; False for a run's last try, when no tries
+    # were left (the run is then in the runner's errors).
+    retried: bool = True
+    # The session's usage when it finished and what came after failed (judging it, Docker
+    # copying its folder out); None when the session itself did not finish. Never counted
+    # toward efficiency: retry costs are the evaluation's (evaluate.md 4.4).
+    metrics: Metrics | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "variant": self.variant.value,
+            "run": self.run,
+            "attempt": self.attempt,
+            "error": self.error,
+            "seconds": self.seconds,
+            "log": self.log,
+            "retried": self.retried,
+            "metrics": self.metrics.to_dict() if self.metrics else None,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RetriedAttempt:
+        return RetriedAttempt(
+            task_id=data["task_id"],
+            variant=Variant(data["variant"]),
+            run=data["run"],
+            attempt=data["attempt"],
+            error=data["error"],
+            seconds=data["seconds"],
+            log=data["log"],
+            retried=data.get("retried", True),
+            metrics=Metrics.from_dict(data["metrics"]) if data.get("metrics") else None,
+        )
+
+
+@dataclass
 class SkillResult:
     """Everything evaluated for one skill."""
 
@@ -968,6 +1036,9 @@ class SkillResult:
     # never the name, so the report records which folder is whose. Left out of to_dict() when
     # None.
     log_folder: str | None = None
+    # Tries of its runs that infrastructure failed and that were made again (runner.md 2.8).
+    # Left out of to_dict() when there are none.
+    retries: list[RetriedAttempt] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         # Also refuses NaN, which would make the ranking's order depend on input order.
@@ -985,6 +1056,7 @@ class SkillResult:
             "findings": [f.to_dict() for f in self.findings],
             "local_warnings": [w.to_dict() for w in self.local_warnings],
             **({"log_folder": self.log_folder} if self.log_folder else {}),
+            **({"retries": [r.to_dict() for r in self.retries]} if self.retries else {}),
         }
 
     @classmethod
@@ -1001,6 +1073,7 @@ class SkillResult:
             findings=[Finding.from_dict(f) for f in data["findings"]],
             local_warnings=[LocalWarning.from_dict(w) for w in data.get("local_warnings", [])],
             log_folder=data.get("log_folder"),
+            retries=[RetriedAttempt.from_dict(r) for r in data.get("retries", [])],
         )
 
 

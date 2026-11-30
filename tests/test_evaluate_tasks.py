@@ -19,7 +19,7 @@ from metaskill.evaluate.models import (MAX_AGENT_TIMEOUT, MAX_JUDGE_RETRIES, MAX
 from metaskill.evaluate.rank import make_scores
 from metaskill.evaluate.runner import AgentRun
 from metaskill.evaluate.sandbox import Problem
-from metaskill.evaluate.sandbox import RunFailed
+from metaskill.evaluate.sandbox import RunFailed, SandboxError
 from test_runner import FakeAgent, FakeLlm, FakeSandbox, writes_report_with_skill
 from test_evaluate import placeholder  # noqa: F401  (fixture: scores a dimension with a test module)
 
@@ -106,7 +106,8 @@ def test_tasks_run_once_per_skill_and_efficiency_scores_them(tmp_path, harness):
                             output_path=tmp_path / "out", tasks_path=harness.tasks)
     [agent] = harness.agents
     assert len(agent.calls) == 2 * RUNS * 2  # tasks x runs x variants
-    assert result["task_runs"] == {"tasks": 2, "sessions": 2 * RUNS * 2, "errors": 0}
+    assert result["task_runs"] == {"tasks": 2, "sessions": 2 * RUNS * 2, "errors": 0,
+                                   "retried": 0}
     skill = report(result).skills[0]
     efficiency = skill.dimensions[Dimension.EFFICIENCY]
     assert efficiency.status is Status.OK and skill.scores.efficiency > 0.5
@@ -230,6 +231,24 @@ def test_missing_docker_is_an_error_with_dependencies_and_nothing_runs(tmp_path,
 # --- When runs cannot be made ----------------------------------------------------------------
 
 
+def test_a_skill_whose_runs_all_failed_still_points_to_its_tries_logs(tmp_path, harness):
+    # Docker failed every try (runner.md 2.8): no run was made, but each try left a log.
+    def docker_gone(prompt, skill, workdir):
+        raise SandboxError("Docker stopped answering")
+
+    harness.agent_act = docker_gone
+    harness.config.write_text(json.dumps({"runs_per_task": RUNS, "infra_retries": 0}))
+    result = evaluate_skill(make_skill(tmp_path, "s"), config_path=harness.config,
+                            output_path=tmp_path / "out", tasks_path=harness.tasks)
+    [skill] = report(result).skills
+    assert skill.tests == [] and skill.log_folder == "skill-01"
+    assert len(skill.retries) == 2 * RUNS * 2 and not any(r.retried for r in skill.retries)
+    assert result["task_runs"]["retried"] == 0
+    run_dir = Path(result["artifacts"][0]).parent
+    assert all((run_dir / r.log).exists() for r in skill.retries)
+    assert "Logs: skill-01/logs/" in (run_dir / "ranked-evaluation.md").read_text(encoding="utf-8")
+
+
 def test_runs_the_runner_cannot_make_are_errors_not_scores(tmp_path, harness):
     def unavailable(prompt, skill, workdir):
         raise HermesAgentUnavailable("Hermes resolves the terminal backend to 'local'")
@@ -237,7 +256,9 @@ def test_runs_the_runner_cannot_make_are_errors_not_scores(tmp_path, harness):
     harness.agent_act = unavailable
     result = evaluate_skill(make_skill(tmp_path, "s"), config_path=harness.config,
                             output_path=tmp_path / "out", tasks_path=harness.tasks)
-    assert result["task_runs"] == {"tasks": 2, "sessions": 0, "errors": 2 * RUNS * 2}
+    # Hermes set up wrong would fail every try: not retried (runner.md 2.8).
+    assert result["task_runs"] == {"tasks": 2, "sessions": 0, "errors": 2 * RUNS * 2,
+                                   "retried": 0}
     # The response names the kind only; the message (it can hold local paths) is in the report.
     assert any("could not be made (HermesAgentUnavailable)" in w for w in result["warnings"])
     assert not any("terminal backend" in w for w in result["warnings"])
