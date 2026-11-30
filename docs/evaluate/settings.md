@@ -22,13 +22,13 @@ The settings `evaluate` and `rank` use, set once and saved, so the user does not
 
 `/metaskill settings` asks with Hermes' `ctx.ask_choice` (buttons on Telegram, Discord and Slack; a numbered list elsewhere; the clarify panel in the classic CLI, the TUI and Desktop):
 
-1. **Group menu.** "What settings would you like to change?": **Task runs**, **Models and judge**, **Safety and reports** (each with how many of its settings are saved, e.g. "Task runs (1 saved)"), then **Exit**.
+1. **Group menu.** "What settings would you like to change?": **Task runs**, **Models and judge**, **Sandbox, safety and reports** (each with how many of its settings are saved, e.g. "Task runs (1 saved)"), then **Exit**.
 2. **Setting menu.** One entry per setting in the group, `runs_per_task: 5 (saved; default 3)`, then **Back** (to the groups) and **Exit**.
 3. **Value menu.** **Default (value)**; suggested values where the range is small, the current one marked; **Custom value** for settings that take more than the suggestions; **Back**.
 4. A picked value is validated and **saved at once**, so a menu that is closed or times out loses nothing. The group's setting menu comes back, saying what was saved ("Saved runs_per_task: 3 → 5.") or why not.
 5. **Exit**, a cancel or a timeout ends the menu with the list of what changed.
 
-The settings are grouped because Hermes' pickers number rows 1 to 9 only (the classic CLI gives the 10th row `0` and later rows no number) and add an "Other" row of their own. A single list of all 15 settings left the last ones without a number, so no list holds more than 8 options (`MAX_MENU_OPTIONS`); a test checks every list.
+The settings are grouped because Hermes' pickers number rows 1 to 9 only (the classic CLI gives the 10th row `0` and later rows no number) and add an "Other" row of their own. A single list of all the settings (16 now) left the last ones without a number, so no list holds more than 8 options (`MAX_MENU_OPTIONS`); a test checks every list.
 
 Runs per task (100), judge retries (10), session length (86,400 s) and parallel sessions (16) have an upper bound (MET-67); judge characters, model turns and output characters only need to be 1 or more ([models.md](models.md) `EvaluationConfig`). So a typo cannot start weeks of sessions. Setting a value to its default saves nothing: the setting is removed from the file, as `reset` does, and `show` says "(default)".
 
@@ -57,6 +57,7 @@ Where nothing can ask (a Hermes older than v0.22.5, which has no `ask_choice` ([
 | `output_max_chars` | 2000 | — |
 | `output_dir` | `evaluation-reports` | — |
 | `sandbox_disk` | `16m` | — |
+| `infra_retries` | 2 | 0, 1, 2, 3, 5 (each further try is another paid session, made only when Docker or the provider failed a run in a way that can pass; [runner.md](runner.md) 2.8) |
 
 What each one does is in [models.md](models.md), `EvaluationConfig`.
 

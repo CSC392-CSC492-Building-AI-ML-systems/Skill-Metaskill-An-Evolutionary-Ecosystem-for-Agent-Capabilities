@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .models import (
-    MAX_AGENT_TIMEOUT, MAX_JUDGE_RETRIES,
+    MAX_AGENT_TIMEOUT, MAX_INFRA_RETRIES, MAX_JUDGE_RETRIES,
     MAX_PARALLEL_RUNS, MAX_RUNS_PER_TASK, EvaluationConfig)
 
 USAGE = ("Usage: /metaskill settings [show | set <setting> <value> | reset [<setting>]]\n"
@@ -76,6 +76,11 @@ SETTINGS: tuple[Setting, ...] = (
             "characters of a run's output kept in the report, 1 or more"),
     Setting("output_dir", "text", "folder the reports go in, from the session's folder"),
     Setting("sandbox_disk", "size", "size of each run's folder, e.g. 16m"),
+    # MET-50 (#84). Each further try is another paid session, made only when Docker or the
+    # agent's provider failed it in a way that can pass (runner.md 2.8).
+    Setting("infra_retries", "int",
+            f"times a run Docker or the provider broke is made again, 0 to {MAX_INFRA_RETRIES}",
+            False, (0, 1, 2, 3, 5)),
 )
 BY_NAME = {s.name: s for s in SETTINGS}
 # What a value costs, shown next to it in the menu and in `show`.
@@ -88,10 +93,11 @@ VALUE_NOTES: dict[tuple[str, Any], str] = {
 MAX_MENU_OPTIONS = 8
 MENU_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("runs", "Task runs", ("runs_per_task", "max_parallel_runs", "prewarm_agents",
-                           "agent_max_iterations", "agent_timeout", "sandbox_disk")),
+                           "agent_max_iterations", "agent_timeout", "infra_retries")),
     ("models", "Models and judge", ("agent_model", "agent_provider", "judge_model",
                                     "judge_provider", "judge_retries", "judge_max_chars")),
-    ("reports", "Safety and reports", ("safety_tier", "output_max_chars", "output_dir")),
+    ("reports", "Sandbox, safety and reports", ("sandbox_disk", "safety_tier",
+                                                "output_max_chars", "output_dir")),
 )
 NOT_SETTINGS = {
     "weights": ("the weights of overall are a team decision (docs/evaluate.md, open question "

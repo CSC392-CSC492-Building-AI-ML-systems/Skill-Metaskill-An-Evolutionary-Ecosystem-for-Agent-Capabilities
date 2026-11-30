@@ -605,3 +605,38 @@ def test_a_plan_still_refuses_anything_but_override(command, skills, extra):
     command("configure skills/adder, skills/summer --name Sums")
     command("approve Sums")
     assert "takes nothing else, but --override" in command(f"rank Sums {extra}")
+
+
+# --- infra_retries (MET-50, #84) ---------------------------------------------------------
+
+
+def test_infra_retries_is_a_setting_in_the_task_runs_menu(saved_file):
+    ask = Asker("runs", "infra_retries", "0", settings.EXIT)
+    settings.menu(ask)
+    assert "infra_retries" in [c["value"] for c in ask.asked[1][1]]
+    assert [c["value"] for c in ask.asked[2][1]] == [
+        settings.DEFAULT, "0", "1", "2", "3", "5", settings.CUSTOM, settings.BACK]
+    assert json.loads(saved_file.read_text()) == {"infra_retries": 0}
+    assert "infra_retries: 0 (saved; default 2)" in settings.show()
+    config, sources, _ = evaluate._config(None, None)
+    assert config.infra_retries == 0 and sources == {"infra_retries": "saved"}
+
+
+@pytest.mark.parametrize("value, why", [("6", "infra_retries must be an integer from 0 to 5"),
+                                        ("-1", "infra_retries must be an integer from 0 to 5"),
+                                        ("two", "infra_retries must be a whole number")])
+def test_a_bad_infra_retries_is_refused(saved_file, value, why):
+    with pytest.raises(settings.SettingsError, match=why):
+        settings.set_value("infra_retries", value)
+    assert not saved_file.exists()
+
+
+def test_a_bad_infra_retries_in_a_config_file_says_why(tmp_path):
+    """It was a plain ValueError, so evaluate gave no reason; now a ConfigError, as the
+    other settings' are, naming the setting but not the value."""
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"infra_retries": 99}))
+    result = evaluate.evaluate_skill(make_skill(tmp_path, "a"), config_path=path,
+                                     output_path=tmp_path / "o")
+    assert result["error"] == ("config_path is not a valid evaluation config: infra_retries "
+                               "must be an integer from 0 to 5, got a number out of range")
