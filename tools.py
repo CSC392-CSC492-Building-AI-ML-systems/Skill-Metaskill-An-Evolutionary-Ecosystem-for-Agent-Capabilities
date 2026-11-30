@@ -407,7 +407,7 @@ def _parse_command(request):
 _PREVIEW = re.compile(r"\s+--preview(?=\s|$)")
 # Anything that was meant as the flag, whether or not it was read as one: `--preview=yes`,
 # or the dash a phone writes for two hyphens.
-_PREVIEW_MEANT = re.compile(r"(?:--|[\u2013\u2014])preview", re.IGNORECASE)
+_PREVIEW_MEANT = re.compile(r"(?:^|\s)(?:--|[\u2013\u2014])preview", re.IGNORECASE)
 _PREVIEW_USAGE = ("Nothing was run. To preview: /metaskill evaluate <skill> [--tasks <file>] "
                   "[--config <file>] --preview, or rank <skill>, <skill> with the same options "
                   "(each once).")
@@ -824,6 +824,8 @@ def make_command_handler(ctx):
                 rest, preview = _take_preview(f" {rest}")
                 rest = rest.strip()
                 request = f"{command} {rest}".strip()
+                if preview_meant and not preview:  # e.g. --preview=yes: run nothing
+                    return _PREVIEW_USAGE
                 try:
                     planned = _plan_request(rest, cwd)
                 except _plans_module().PlanError as e:

@@ -230,6 +230,9 @@ def test_the_quality_pilot_has_no_preview(tmp_path):
     "rank s --preview --tasks tasks.json --tasks tasks.json",
     "rank s --config c.json --config c.json --preview",
     "evaluate s --tasks tasks.json --tasks tasks.json --preview=yes",
+    "evaluate s --preview=yes",
+    "evaluate s \u2014preview",
+    "rank s --tasks tasks.json --PREVIEW",
     "rank s --tasks tasks.json --tasks tasks.json --Preview",
     "rank s --tasks tasks.json --tasks tasks.json \u2014preview",
 ])
@@ -288,3 +291,18 @@ def test_a_linked_folder_beside_the_skill_counts_as_another(tmp_path):
     except OSError:
         pytest.skip("cannot create symlinks here")
     assert find_task_file(skill) == (None, None)
+
+
+def test_a_skill_with_preview_in_its_folder_name_is_still_evaluated(tmp_path):
+    make_skill(tmp_path / "site--preview", "s")
+    output = command(tmp_path, llm=None)("evaluate site--preview/s")
+    assert output.startswith("Scanned s in ")
+
+
+def test_a_preview_where_no_task_would_run_says_only_that(tmp_path):
+    make_skill(tmp_path, "s")
+    write_tasks(tmp_path / "tasks.json", {"tasks": [TASKS["tasks"][0]]})  # has an LLM check
+    output = command(tmp_path, llm=None)("evaluate s --tasks tasks.json --preview")
+    assert "No task would run, so there would be no agent sessions." in output
+    for absent in ("0 agent sessions", "Agent model", "session(s) at once", "Docker"):
+        assert absent not in output
