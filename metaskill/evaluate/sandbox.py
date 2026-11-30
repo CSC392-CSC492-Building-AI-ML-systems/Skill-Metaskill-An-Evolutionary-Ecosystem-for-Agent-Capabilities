@@ -339,7 +339,9 @@ class DockerSandbox:
         out.join()
         err.join()
         if out.error is not None:
-            raise SandboxError(f"could not keep the sandbox's output: {out.error}")
+            # out.error is this machine failing to keep the output (e.g. a full disk while
+            # writing the export to a local file), not Docker: not retried (runner.md 2.8).
+            raise JudgeError(f"could not keep the sandbox's output: {out.error}")
         return Streamed(code, bytes(out.data), bytes(err.data), out.overflow)
 
 

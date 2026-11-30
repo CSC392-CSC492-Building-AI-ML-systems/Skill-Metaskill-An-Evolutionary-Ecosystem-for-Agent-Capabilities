@@ -271,7 +271,8 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
                                                agent=agent, sandbox=sandbox, run_dir=run_dir, ctx=ctx, judges=judges,
                                                log_folder=log_folder, backoff=backoff,
                                                host_room=host_room, static=static[i].result if i in static else None)
-                if runs and runs.tests:  # only a run that was made left a log to point to
+                # Only a run that was made, or a try infrastructure failed, left a log.
+                if runs and (runs.tests or runs.retries):
                     result.log_folder = log_folder
             except cancel.EvaluationStopped:
                 raise  # the whole call stops, not this skill alone
@@ -286,7 +287,7 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
             judge_usage = judge_usage + _tally(result, runs, judged, warnings, judge_models)
             sessions += len(result.tests)
             run_errors += len(runs.errors) if runs else 0
-            retried += len(result.retries)
+            retried += sum(r.retried for r in result.retries)
         if background is not None:
             # A skill whose result failed may still be scoring: the shared judge's totals,
             # read below, must cover its calls, as they did when it scored in turn.

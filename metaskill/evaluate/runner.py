@@ -50,6 +50,14 @@ from .sandbox import DockerSandbox, RunFailed, Sandbox, SandboxError, Workspace
 from .tasks import SAFE_NAME, load_tasks
 
 VARIANTS = (Variant.WITH_SKILL, Variant.BASELINE)
+# The wait before an infrastructure retry (runner.md 2.8), doubled for each further one of
+# the same run, at most INFRA_RETRY_MAX: a Docker restart or a provider's short outage
+# would otherwise use up every try at once. A stop ends the wait.
+INFRA_RETRY_DELAY = 10.0
+INFRA_RETRY_MAX = 60.0
+# The exception attribute _run_once puts a finished session's AgentRun on when what came
+# after it (judging, the log) failed, so a failed try's cost can be recorded.
+_SESSION = "_metaskill_session"
 _log = logging.getLogger(__name__)
 # run_tasks(host_room=) left out: read the host's memory there (host.capacity).
 MEASURE: Any = object()
@@ -360,18 +368,36 @@ class _Outcome:
     retries: list[RetriedAttempt] = field(default_factory=list)
 
 
+def _environment(error: Exception) -> bool:
+    """Whether Docker, Hermes or the agent's provider failed the try, transient or not, so it
+    gets a log and a record of its own (runner.md 2.8). Rate limits have their backoff
+    (2.7) and are not recorded this way."""
+    from .hermes_agent import HermesAgentUnavailable
+
+    return (isinstance(error, (SandboxError, HermesAgentUnavailable))
+            and not is_rate_limited(error))
+
+
 def _infrastructure(error: Exception) -> bool:
-    """Whether a run failed for an infrastructure reason, so trying it again may succeed
-    (runner.md 2.8): Docker failing (SandboxError), Hermes or the agent's provider failing
-    the session (HermesAgentUnavailable), or the judge's provider not answering
-    (JudgeCallFailed). Never what the run, the task or the skill did, nor a cause that is
-    not known: those would fail the same way again, and each try is a paid session."""
+    """Whether a run failed for a transient infrastructure reason, so the same run can pass
+    next time (runner.md 2.8): Docker failing (SandboxError), or the agent's provider failing
+    the session in a way that passes (HermesAgentUnavailable.transient: a server error, a
+    timeout of the provider's, an empty reply). Never what the run, the task or the skill
+    did; never a failure that would happen again (billing, authentication, a model the
+    provider does not have, Hermes not set up); never a cause that is not known. Each try is
+    a paid session.
+
+    The judge's provider failing (JudgeCallFailed) is not here: the judge tries a transient
+    failure of its call again itself (judge.md 2.4), without a new session, and a lasting
+    one would fail every session's judging the same way."""
     from .hermes_agent import HermesAgentUnavailable
 
     # A rate limit has had tries of its own: the session's backoff, or the judge's.
-    if isinstance(error, (RunFailed, JudgeRefused)) or is_rate_limited(error):
+    if isinstance(error, (RunFailed, JudgeCallFailed)) or is_rate_limited(error):
         return False
-    return isinstance(error, (SandboxError, HermesAgentUnavailable, JudgeCallFailed))
+    if isinstance(error, SandboxError):
+        return True
+    return isinstance(error, HermesAgentUnavailable) and error.transient is True
 
 
 def _attempt(planned: _Planned, skill: Skill, agent: Agent, pool: _Judges,
@@ -409,15 +435,21 @@ def _attempt(planned: _Planned, skill: Skill, agent: Agent, pool: _Judges,
                     _log.info("metaskill: run %s was rate-limited; trying again in %.0f s",
                               label, delay)
                     continue
-            elif (_infrastructure(e) and len(retries) < config.infra_retries
-                  and not pool.stopping):
-                # Docker, Hermes or a provider failed it: again in a fresh workspace, with
-                # the failed try logged and recorded apart from the run (runner.md 2.8).
+            elif _environment(e) and not pool.stopping:
+                # Docker, Hermes or the provider failed it: every such try is logged in full
+                # and recorded apart from the run (runner.md 2.8), the last one and a lasting
+                # one too. Only a transient failure is made again, while tries are left, in a
+                # fresh workspace, after a growing wait.
+                made_again = sum(r.retried for r in retries)
+                again = _infrastructure(e) and made_again < config.infra_retries
                 retries.append(_retried(planned, len(retries) + limited + 1, e,
-                                        time.monotonic() - start, run_dir, folder))
-                _log.info("metaskill: run %s failed (%s); trying it again", label,
-                          type(e).__name__)
-                continue
+                                        time.monotonic() - start, run_dir, folder, again))
+                if again:
+                    delay = min(INFRA_RETRY_MAX, INFRA_RETRY_DELAY * 2 ** made_again)
+                    _log.info("metaskill: run %s failed (%s); trying it again in %.0f s",
+                              label, type(e).__name__, delay)
+                    backoff.pause(delay)
+                    continue
             return _Outcome(error=_error(label, e), retries=retries)
         except Exception as e:
             # Unexpected, so likely a bug of ours: it costs this run (an error, not a
@@ -431,19 +463,30 @@ def _attempt(planned: _Planned, skill: Skill, agent: Agent, pool: _Judges,
 
 
 def _retried(planned: _Planned, attempt: int, error: Exception, seconds: float,
-             run_dir: Path, folder: str) -> RetriedAttempt:
-    """Record a try infrastructure failed, and write its log beside the run's own."""
+             run_dir: Path, folder: str, again: bool) -> RetriedAttempt:
+    """Record a try infrastructure failed, and write its log beside the run's own. `again`:
+    whether the run is made again after it, or it is the run's last try."""
     task, variant, n = planned.task, planned.variant, planned.n
     log = f"{folder}/logs/{task.task_id}-{variant.value}-r{n}-attempt{attempt}.txt"
     stderr = getattr(error, "stderr", "")  # HermesAgentUnavailable's: the process's last words
+    session = getattr(error, _SESSION, None)  # the session finished; what came after failed
+    metrics = _metrics(session, seconds) if isinstance(session, AgentRun) else None
     try:
         path = run_dir / log
         path.parent.mkdir(parents=True, exist_ok=True)
+        # The whole message, not the report's cut and cleaned line: the cause is often at
+        # its end (Hermes' last error output). The log stays on this machine.
         path.write_text(
             f"task: {task.task_id}\nvariant: {variant.value}\nrun: {n}\nattempt: {attempt}\n"
             f"seconds: {seconds:.3f}\n"
-            f"error: {_error(planned.label, error)}\n"
-            "tried again in a fresh workspace: infrastructure, not the task or the skill\n"
+            + (f"tokens: {metrics.total_tokens} (input {metrics.reproducible_input}, "
+               f"output {metrics.output_tokens}, reasoning {metrics.reasoning_tokens})\n"
+               f"llm_calls: {metrics.llm_calls}\n" if metrics else "")
+            + f"error: {type(error).__name__}: {error}\n"
+            + ("tried again in a fresh workspace: infrastructure, not the task or the skill\n"
+               if again else "not tried again: no tries left; the run is an error\n"
+               if _infrastructure(error) else
+               "not tried again: it would fail the same way; the run is an error\n")
             + (f"\n--- stderr ---\n{stderr}\n" if isinstance(stderr, str) and stderr else ""),
             encoding="utf-8", errors="backslashreplace")
     except OSError:
@@ -451,7 +494,8 @@ def _retried(planned: _Planned, attempt: int, error: Exception, seconds: float,
         _log.warning("metaskill: the log of a failed try of %s could not be written",
                      planned.label, exc_info=True)
     return RetriedAttempt(task_id=task.task_id, variant=variant, run=n, attempt=attempt,
-                          error=type(error).__name__, seconds=round(seconds, 3), log=log)
+                          error=type(error).__name__, seconds=round(seconds, 3), log=log,
+                          retried=again, metrics=metrics)
 
 
 def _run_parallel(todo: list[int], workers: int, attempt: Callable[[int], _Outcome],
@@ -519,18 +563,20 @@ def _run_once(skill: Skill, task: Task, variant: Variant, n: int, agent: Agent,
             except JudgeRefused as e:
                 refusal = e
                 verdict = _failed(f"the judge's provider refused to judge this run: {e}")
+            except (JudgeError, JudgeUnavailable) as e:
+                setattr(e, _SESSION, run)  # the session's cost, for a failed try's record
+                raise
     finally:
         pool.close(workspace)
 
     log = f"{folder}/logs/{task.task_id}-{variant.value}-r{n}.txt"
-    metrics = Metrics(
-        input_tokens=run.input_tokens, output_tokens=run.output_tokens,
-        reasoning_tokens=run.reasoning_tokens,
-        cache_read_tokens=run.cache_read_tokens, cache_write_tokens=run.cache_write_tokens,
-        llm_calls=run.llm_calls, tool_calls=run.tool_calls,
-        seconds=round(_own_seconds(run) if _own_seconds(run) is not None else seconds, 3))
+    metrics = _metrics(run, seconds)
     if not pool.stopping:  # a run the stop killed did not fail: no log that says it did
-        _write_log(run_dir / log, task, variant, n, run, metrics, verdict, left_out)
+        try:
+            _write_log(run_dir / log, task, variant, n, run, metrics, verdict, left_out)
+        except OSError as e:
+            setattr(e, _SESSION, run)
+            raise
     test = TestResult(
         task_id=task.task_id,
         description=task.description,
@@ -546,6 +592,16 @@ def _run_once(skill: Skill, task: Task, variant: Variant, n: int, agent: Agent,
         evidence=verdict.evidence,
     )
     return test, run.transcript, judged, refusal
+
+
+def _metrics(run: AgentRun, seconds: float) -> Metrics:
+    """A session's Metrics: its usage, and its own time if it measured one, else `seconds`."""
+    return Metrics(
+        input_tokens=run.input_tokens, output_tokens=run.output_tokens,
+        reasoning_tokens=run.reasoning_tokens,
+        cache_read_tokens=run.cache_read_tokens, cache_write_tokens=run.cache_write_tokens,
+        llm_calls=run.llm_calls, tool_calls=run.tool_calls,
+        seconds=round(_own_seconds(run) if _own_seconds(run) is not None else seconds, 3))
 
 
 def _own_seconds(run: AgentRun) -> float | None:

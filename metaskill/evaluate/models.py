@@ -535,6 +535,18 @@ class Metrics:
         """Every token processed, for display. Reasoning is already in output_tokens."""
         return self.reproducible_input + self.output_tokens
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
+            "cache_read_tokens": self.cache_read_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+            "llm_calls": self.llm_calls,
+            "tool_calls": self.tool_calls,
+            "seconds": self.seconds,
+        }
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Metrics:
         """Tolerant of unknown or missing keys, so a report written by another version of
@@ -583,16 +595,7 @@ class TestResult:
             "passed": self.passed,
             "score": self.score,
             "reason": self.reason,
-            "metrics": {
-                "input_tokens": self.metrics.input_tokens,
-                "output_tokens": self.metrics.output_tokens,
-                "reasoning_tokens": self.metrics.reasoning_tokens,
-                "cache_read_tokens": self.metrics.cache_read_tokens,
-                "cache_write_tokens": self.metrics.cache_write_tokens,
-                "llm_calls": self.metrics.llm_calls,
-                "tool_calls": self.metrics.tool_calls,
-                "seconds": self.metrics.seconds,
-            },
+            "metrics": self.metrics.to_dict(),
             "output": self.output,
             "evidence": self.evidence,
         }
@@ -862,6 +865,13 @@ class RetriedAttempt:
     error: str
     seconds: float
     log: str  # the attempt's own log, relative to the report's folder
+    # Whether the run was made again after it; False for a run's last try, when no tries
+    # were left (the run is then in the runner's errors).
+    retried: bool = True
+    # The session's usage when it finished and what came after failed (judging it, Docker
+    # copying its folder out); None when the session itself did not finish. Never counted
+    # toward efficiency: retry costs are the evaluation's (evaluate.md 4.4).
+    metrics: Metrics | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -872,6 +882,8 @@ class RetriedAttempt:
             "error": self.error,
             "seconds": self.seconds,
             "log": self.log,
+            "retried": self.retried,
+            "metrics": self.metrics.to_dict() if self.metrics else None,
         }
 
     @classmethod
@@ -884,6 +896,8 @@ class RetriedAttempt:
             error=data["error"],
             seconds=data["seconds"],
             log=data["log"],
+            retried=data.get("retried", True),
+            metrics=Metrics.from_dict(data["metrics"]) if data.get("metrics") else None,
         )
 
 

@@ -56,7 +56,7 @@ A zero means observed poor performance. A null means no valid dimension score. A
 
 ### Runtime infrastructure retries
 
-**[PROPOSED]** A run with no valid outcome because of a confirmed transient harness or service failure may be retried up to `runtime_retries` additional times. Fix the limit before execution, record it with run settings, and apply it equally to baseline and with-skill runs. A proposed initial limit is two additional attempts (three attempts total); this is distinct from the three planned repeated runs per task.
+**[IMPLEMENTED]** in the runner as `infra_retries` ([evaluate/runner.md](../evaluate/runner.md) 2.8). A run with no valid outcome because of a confirmed transient harness or service failure may be retried up to `infra_retries` additional times. Fix the limit before execution, record it with run settings, and apply it equally to baseline and with-skill runs. A proposed initial limit is two additional attempts (three attempts total); this is distinct from the three planned repeated runs per task.
 
 Classify the cause before retrying. Service connection failure or a harness startup fault may qualify. A completed task failure, malformed candidate output, candidate-caused crash, or task timeout does not qualify merely because it is inconvenient. Unknown causes are retained for diagnosis rather than presumed infrastructure failures.
 
@@ -66,7 +66,7 @@ Retain every attempt's classification, error, timing, resource measurements wher
 
 Score Quality, Robustness, and task Efficiency from accepted valid runs. Report additional retry costs separately so measured task efficiency does not hide the actual expense of evaluation. If retries are exhausted, mark the affected dimension(s) errored with null scores and retain available evidence.
 
-`runtime_retries` and structured attempt history are proposed runner extensions, not existing model fields. The existing `TestResult` shape remains unchanged. Before implementing configuration or structured retry metadata, update `EvaluationConfig`, its serialization/hash, `models.py`, and their documentation together. This documentation-only PR defines the policy; it does not claim retry support is implemented.
+`infra_retries` is an `EvaluationConfig` setting (hashed), and the attempt history is the report's per-skill `retries` (`RetriedAttempt`: classification, error kind, timing, log path and, when a session finished, its usage). The existing `TestResult` shape is unchanged.
 
 ## Task-Level Scoring
 

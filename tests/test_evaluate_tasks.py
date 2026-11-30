@@ -16,7 +16,7 @@ from metaskill.evaluate.hermes_agent import HermesAgentUnavailable
 from metaskill.evaluate.models import Dimension, EvaluationConfig, Report, Status, Variant
 from metaskill.evaluate.runner import AgentRun
 from metaskill.evaluate.sandbox import Problem
-from metaskill.evaluate.sandbox import RunFailed
+from metaskill.evaluate.sandbox import RunFailed, SandboxError
 from test_runner import FakeAgent, FakeLlm, FakeSandbox, writes_report_with_skill
 from test_evaluate import placeholder  # noqa: F401  (fixture: scores a dimension with a test module)
 
@@ -235,9 +235,9 @@ def test_runs_the_runner_cannot_make_are_errors_not_scores(tmp_path, harness):
     harness.agent_act = unavailable
     result = evaluate_skill(make_skill(tmp_path, "s"), config_path=harness.config,
                             output_path=tmp_path / "out", tasks_path=harness.tasks)
-    # Hermes failing is infrastructure: each run was tried infra_retries (2) more times.
+    # Hermes set up wrong would fail every try: not retried (runner.md 2.8).
     assert result["task_runs"] == {"tasks": 2, "sessions": 0, "errors": 2 * RUNS * 2,
-                                   "retried": 2 * RUNS * 2 * 2}
+                                   "retried": 0}
     # The response names the kind only; the message (it can hold local paths) is in the report.
     assert any("could not be made (HermesAgentUnavailable)" in w for w in result["warnings"])
     assert not any("terminal backend" in w for w in result["warnings"])
@@ -677,6 +677,24 @@ def test_an_invalid_limit_in_the_config_file_is_an_error_before_anything_runs(tm
                             tasks_path=harness.tasks)
     assert result["status"] == "error" and "not a valid evaluation config" in result["error"]
     assert harness.agents == []
+
+
+def test_a_skill_whose_runs_all_failed_still_points_to_its_tries_logs(tmp_path, harness):
+    # Docker failed every try (runner.md 2.8): no run was made, but each try left a log.
+    def docker_gone(prompt, skill, workdir):
+        raise SandboxError("Docker stopped answering")
+
+    harness.agent_act = docker_gone
+    harness.config.write_text(json.dumps({"runs_per_task": RUNS, "infra_retries": 0}))
+    result = evaluate_skill(make_skill(tmp_path, "s"), config_path=harness.config,
+                            output_path=tmp_path / "out", tasks_path=harness.tasks)
+    [skill] = report(result).skills
+    assert skill.tests == [] and skill.log_folder == "skill-01"
+    assert len(skill.retries) == 2 * RUNS * 2 and not any(r.retried for r in skill.retries)
+    assert result["task_runs"]["retried"] == 0
+    run_dir = Path(result["artifacts"][0]).parent
+    assert all((run_dir / r.log).exists() for r in skill.retries)
+    assert "Logs: skill-01/logs/" in (run_dir / "ranked-evaluation.md").read_text(encoding="utf-8")
 
 
 # --- Dimensions that do not read the runs are scored while they run ---------------------
