@@ -31,7 +31,7 @@ Annotations were made from the files, not from detector output: every Markdown f
 
 ## Current result
 
-On commit `8ba3b79`: 1 of 1 expected values detected with the expected action, 2 false replacements (placeholder addresses on `company.com`, which the detector does not treat as an example domain) and 14 unexpected reviews (public repository URLs, provider mail hosts and example addresses).
+On commit `d93e7b7`: 1 of 1 expected values detected with the expected action, 0 false replacements and 15 unexpected reviews (7 public repository URLs, 4 provider mail hosts and 4 example or department addresses such as `boss@company.com` and `accounting@company.com`).
 
 ## Limitations
 
