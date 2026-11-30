@@ -143,11 +143,12 @@ Output paths that escape the chosen destination are rejected. Secrets are never 
 
 Decisions in v1:
 
-- **Validation:** every problem is reported at once and nothing is written. A blank value counts as missing, values must be strings without line breaks or control characters, and `email` and `uri` are the supported formats. `uri` accepts the repository forms detection finds: URLs, `git@host:owner/repo` and `host/owner/repo`.
+- **Validation:** every problem is reported at once and nothing is written. A blank value counts as missing, values must be strings without line breaks or control characters (the C1 controls and the Unicode line and paragraph separators included, which YAML 1.1 parsers read as line breaks in frontmatter), and `email` and `uri` are the supported formats. `uri` accepts the repository forms detection finds: URLs, `git@host:owner/repo` and `host/owner/repo`.
 - **Placeholders the schema does not declare:** text such as `{{config.x}}` already present in the original skill is indistinguishable from a placeholder, so undeclared ones are left unchanged and listed as unresolved with a warning rather than failing the run.
 - **Existing output:** the output must be a new or empty directory outside the generalized skill. A rerun never overwrites an earlier result. The result is built beside the output and renamed into place, so a failed run leaves nothing behind.
+- **Shell scripts:** a value used in a shell script (a `.sh`, `.bash`, `.zsh`, `.ksh` or `.dash` file, or one whose `#!` line runs one of those shells) must not hold what a shell would run as code or what ends a quoted string: quotes, a backslash, a backtick, `;`, `|`, `&`, `<`, `>`, or a `$` other than a `$NAME` or `${NAME}` reference. Substitution stays literal, so such a value would become part of the script's code; it is refused instead, naming the field and the script. Other languages' files are not checked.
 - **Environment-variable references:** a value such as `${GITHUB_TOKEN}` is inserted as written and resolved by the skill at run time; personalization never reads the environment itself.
-- **Files:** UTF-8 files are substituted with their line endings and byte-order mark preserved. Binary, non-UTF-8 and over-limit files are copied unchanged, with a warning if they contain placeholders. Permissions are preserved and symlinks are skipped.
+- **Files:** UTF-8 files are substituted with their line endings and byte-order mark preserved. Binary, non-UTF-8 and over-limit files are copied unchanged, with a warning if they contain placeholders. Permissions are preserved, except that on Linux and macOS a file a `sensitive` value was written into keeps only its owner's permission bits, and a warning names it (Windows permissions are ACLs, which this does not change). Symlinks are skipped.
 
 ## 5. Round-trip and correctness expectations
 

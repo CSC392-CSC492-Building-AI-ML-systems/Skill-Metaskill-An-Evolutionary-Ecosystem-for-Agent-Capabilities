@@ -12,19 +12,21 @@ import os
 import shutil
 import tempfile
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..generalize.inventory import MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES
 from .config import PersonalizeError, load_json, load_schema, validate_config
 from .transform import substitute
-from .validate import check_output_dir, destination
+from .validate import check_output_dir, destination, is_shell_script, runs_as_shell_code
 
 TEMPLATE_DIR = "generalized-skill"
 SCHEMA_FILE = "config.schema.json"
 SKILL_DIR = "personalized-skill"
 REPORT_FILE = "personalize-report.json"
 _MARKER = b"{{config."
+# The permission bits a file holding a sensitive value keeps: the owner's only.
+_OWNER_ONLY = 0o700
 
 __all__ = ["PersonalizeError", "personalize_skill"]
 
@@ -59,6 +61,9 @@ def _personalize(skill_path: Path, config_path: Path, output: Path) -> dict:
     resolved: Counter = Counter()
     unresolved: list[dict] = []
     rendered: list[tuple[_TemplateFile, bytes]] = []
+    sensitive = {name for name, spec in schema.fields.items() if spec.sensitive}
+    shell_code: set[tuple[str, str]] = set()  # (field, file) a value would run as code in
+    owner_only: list[str] = []
     for file in files:
         data, warning = file.data, None
         if b"\x00" in data or len(data) > MAX_FILE_BYTES:
@@ -71,11 +76,30 @@ def _personalize(skill_path: Path, config_path: Path, output: Path) -> dict:
             else:
                 data = result.text.encode("utf-8")
                 resolved.update(result.resolved)
+                # Literal substitution would make such a value part of the script's code
+                # (design.md section 4: never shell fragments), so it is refused.
+                if is_shell_script(file.path, file.data):
+                    shell_code |= {(key, file.path) for key in result.resolved
+                                   if runs_as_shell_code(values[key])}
+                # Not on Windows, where chmod sets only the read-only flag, not who can read.
+                if (os.name != "nt" and sensitive & set(result.resolved)
+                        and file.mode & ~_OWNER_ONLY):
+                    file = replace(file, mode=file.mode & _OWNER_ONLY)
+                    owner_only.append(file.path)
                 unresolved += [{"file": file.path, "line": line, "placeholder": key}
                                for key, line in result.unresolved]
         if warning and _MARKER in data:
             warnings.append(f"{file.path}: copied unchanged, {warning}")
         rendered.append((file, data))
+
+    if shell_code:
+        raise PersonalizeError([
+            f"config: {key!r} contains characters a shell would run as code ({path} is a "
+            "shell script); quote-free values and $NAME or ${NAME} references are allowed"
+            for key, path in sorted(shell_code)])
+    if owner_only:
+        warnings.append("files holding a sensitive value were made readable by you only: "
+                        + ", ".join(owner_only))
 
     undeclared = sorted({u["placeholder"] for u in unresolved} - set(schema.fields))
     if undeclared:

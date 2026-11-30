@@ -15,7 +15,11 @@ from urllib.parse import urlsplit
 MAX_JSON_BYTES = 1024 * 1024
 
 _KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")  # the key syntax of {{config.<key>}}
-_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")  # anything but tab could break a file's structure
+# Anything but tab could break a file's structure. That includes the C1 controls and the
+# Unicode line and paragraph separators: YAML 1.1 parsers (PyYAML) read NEL (U+0085),
+# U+2028 and U+2029 as line breaks, so one in a value could add a key to SKILL.md's
+# frontmatter.
+_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _SCP_URI = re.compile(r"[\w.-]+@[\w.-]+:\S+")  # git@github.com:owner/repo
 _BARE_URI = re.compile(r"[\w-]+(?:\.[\w-]+)+/\S+")  # github.com/owner/repo

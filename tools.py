@@ -53,8 +53,15 @@ def _skill_name(skill_path):
 
 
 def default_output_path(operation, skill_path):
-    suffix = "template" if operation == "generalize" else "personalized"
-    return os.path.join(DEFAULT_OUTPUT_DIR, f"{_skill_name(skill_path)}-{suffix}")
+    name = _skill_name(skill_path)
+    if operation == "generalize":
+        return os.path.join(DEFAULT_OUTPUT_DIR, f"{name}-template")
+    # personalize reads generalize's output, gcp-template or its generalized-skill folder:
+    # either is the gcp skill, so the result is gcp-personalized.
+    if name == "generalized-skill":
+        name = _skill_name(os.path.dirname(os.path.normpath(skill_path)))
+    name = name.removesuffix("-template") or name
+    return os.path.join(DEFAULT_OUTPUT_DIR, f"{name}-personalized")
 
 
 def _load_entry_point(operation):

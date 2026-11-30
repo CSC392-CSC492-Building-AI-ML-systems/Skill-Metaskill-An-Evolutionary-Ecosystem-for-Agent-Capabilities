@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import re
+from pathlib import Path, PurePosixPath
 
 from .config import PersonalizeError
 
@@ -21,6 +22,26 @@ def check_output_dir(output: Path, source: Path) -> None:
         raise PersonalizeError(["output path: must be outside the generalized skill"])
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise PersonalizeError(["output path: already exists and is not an empty directory"])
+
+
+_SHELL_SUFFIXES = frozenset({".sh", ".bash", ".zsh", ".ksh", ".dash"})
+_SHELL_SHEBANG = re.compile(rb"#![^\n]*\b(?:sh|bash|zsh|ksh|dash)\b")
+# What a shell runs as code, or what ends a quoted string, wherever a placeholder stands in
+# the script: quotes, backslash, backtick, ; | & < >, and $ other than an environment-variable
+# reference ($NAME or ${NAME}), which section 4 supports for credentials.
+_SHELL_CODE = re.compile(r"[`\"'\\;|&<>]|\$(?!\{?[A-Za-z_][A-Za-z0-9_]*\}?)")
+
+
+def is_shell_script(relative: str, data: bytes) -> bool:
+    """Whether a template file is a shell script: by its extension, or its #! line."""
+    if PurePosixPath(relative).suffix.lower() in _SHELL_SUFFIXES:
+        return True
+    return bool(data.startswith(b"#!") and _SHELL_SHEBANG.match(data.split(b"\n", 1)[0]))
+
+
+def runs_as_shell_code(value: str) -> bool:
+    """Whether a value put into a shell script could run as code there, or break the script."""
+    return _SHELL_CODE.search(value) is not None
 
 
 def destination(root: Path, relative: str) -> Path:
