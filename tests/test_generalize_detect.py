@@ -79,6 +79,8 @@ def test_valid_emails(email):
     "name@domain.c",
     "@scope/package",
     'email = "you@gmail.com"',  # placeholder name
+    'email = "work@company.com"',  # labels an account, not a mailbox
+    "personal@company.com",
 ])
 def test_email_like_strings_are_not_emails(text):
     assert values("SKILL.md", text, Category.EMAIL) == []
@@ -669,6 +671,8 @@ def test_host_takes_the_configuration_name():
 
 @pytest.mark.parametrize("path, text, rule", [
     ("SKILL.md", "Write to privacy@company.com", "role_email"),
+    ("SKILL.md", "from:accounting@company.com has:attachment", "role_email"),
+    ("SKILL.md", "Send the form to hr@company.com", "role_email"),
     ("SKILL.md", "Invite alice@co.com", "sample_email"),
     ("SKILL.md", "Email: john.smith@email.com", "sample_email"),
     ("SKILL.md", "Run `ssh deploy@build.company.com`", "ssh_destination"),

@@ -399,7 +399,7 @@ _RESERVED_EMAIL_DOMAINS = ("example.com", "example.org", "example.net")
 _RESERVED_EMAIL_TLDS = frozenset({"example", "test", "invalid", "localhost"})
 _PLACEHOLDER_LOCAL_PARTS = frozenset({
     "you", "your", "yourname", "your.name", "your_name", "youremail", "your.email",
-    "username", "name", "someone", "somebody", "me", "email",
+    "username", "name", "someone", "somebody", "me", "email", "work", "personal",
 })
 # Shared mailboxes of an organization, usually published, rather than a person's address.
 _ROLE_LOCAL_PARTS = frozenset({
@@ -409,6 +409,7 @@ _ROLE_LOCAL_PARTS = frozenset({
     "optout", "opt-out", "careers", "jobs", "team", "admin", "office", "marketing",
     "partners", "notifications", "alerts", "service", "enquiries", "inquiries",
     "customer-service", "customerservice", "customer.service", "privacy-request",
+    "accounting", "accounts", "finance", "hr", "payroll",
 })
 # Stock names used in documentation and tests.
 _SAMPLE_LOCAL_PARTS = frozenset({
