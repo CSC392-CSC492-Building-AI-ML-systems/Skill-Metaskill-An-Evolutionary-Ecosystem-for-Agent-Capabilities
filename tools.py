@@ -409,12 +409,13 @@ def _settings(rest, ctx):
             return settings.show()
         if action == "set" and len(words) == 3:
             old, new = settings.set_value(words[1], words[2])
-            text = (f"{words[1]}: {old} \u2192 {new}. Saved in {settings.settings_file()}"
-                    if old != new else f"{words[1]} is already {new}.")
-            cost = settings.note_for(words[1])  # e.g. runs_per_task 1 skips Robustness
+            name = settings.setting(words[1]).name  # as defined, whatever case was typed
+            text = (f"{name}: {old} \u2192 {new}. Saved in {settings.settings_file()}"
+                    if old != new else f"{name} is already {new}.")
+            cost = settings.note_for(name)  # e.g. runs_per_task 1 skips Robustness
             return f"{text}\nNote: {cost}." if cost else text
         if action == "reset" and len(words) <= 2:
-            name = words[1] if len(words) == 2 else None
+            name = settings.setting(words[1]).name if len(words) == 2 else None
             done = settings.reset(name)
             if name is None:
                 return ("Every setting is back to its default." if done

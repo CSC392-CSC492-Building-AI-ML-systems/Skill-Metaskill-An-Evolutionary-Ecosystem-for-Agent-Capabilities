@@ -44,6 +44,10 @@ When Docker is not installed, the image is listed too, so the user sees both ste
 
 The runner still checks the sandbox itself once before running anything (runner.md 2.6). That is a second line of defence if Docker stops between this check and the run: no run starts, and nothing runs on the host.
 
+## Hermes' `ctx.ask_choice` (the settings menu)
+
+`/metaskill settings` asks with `ctx.ask_choice` ([settings.md](settings.md) 2), which Hermes added in **v0.22.5** (commit `49520132f4`, "plugin slash commands can ask the user to pick an option"). It is not listed by `missing_dependencies()`: on an older Hermes the command prints the settings and the one-line commands instead of the menu, and nothing else needs it.
+
 ## In the tool
 
 Without a task file (`tasks_path`), no task runs, so `evaluate` and `rank` need no sandbox and do not call this module: Docker would be asked for with nothing to run in it. They call `safety.missing_dependencies()` and return the list as `dependencies` in the tool's response, for the agent to show the user. Nothing there is required, so the evaluation goes ahead.

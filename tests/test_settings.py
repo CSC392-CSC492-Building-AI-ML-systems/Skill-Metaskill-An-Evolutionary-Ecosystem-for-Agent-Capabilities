@@ -70,18 +70,51 @@ def test_set_validates_saves_and_shows_the_change(saved_file):
 
 
 @pytest.mark.parametrize("name, value, why", [
-    ("runs_per_task", "0", "runs_per_task must be >= 1"),
+    ("runs_per_task", "0", "runs_per_task must be from 1 to 20"),
     ("runs_per_task", "five", "whole number"),
     ("max_parallel_runs", "40", "from 1 to 16"),
     ("safety_tier", "loud", "one of static, deep"),
     ("prewarm_agents", "maybe", "on or off"),
     ("sandbox_disk", "lots", "a size like 16m"),
     ("agent_model", "a\x1bb", "printable"),
+    ("output_max_chars", "0", "output_max_chars must be from 1 to 50,000"),
+    ("output_max_chars", "-5", "output_max_chars must be from 1 to 50,000"),
+    # Caps: a typo with extra zeros must not start days of sessions or fill the disk.
+    ("runs_per_task", "21", "runs_per_task must be from 1 to 20, got 21"),
+    ("judge_retries", "6", "judge_retries must be from 0 to 5"),
+    ("judge_max_chars", "500001", "judge_max_chars must be from 1 to 500,000"),
+    ("output_max_chars", "50001", "output_max_chars must be from 1 to 50,000"),
+    ("agent_max_iterations", "201", "agent_max_iterations must be from 1 to 200"),
+    ("agent_timeout", "3601", "at most 3600"),
+    ("max_parallel_runs", "17", "from 1 to 16"),
 ])
 def test_an_invalid_value_is_refused_and_nothing_is_saved(saved_file, name, value, why):
     with pytest.raises(settings.SettingsError, match=why):
         settings.set_value(name, value)
     assert not saved_file.exists()
+
+
+@pytest.mark.parametrize("name, value", [
+    ("runs_per_task", "20"), ("judge_retries", "5"), ("judge_max_chars", "500000"),
+    ("output_max_chars", "50000"), ("agent_max_iterations", "200"), ("agent_timeout", "3600"),
+])
+def test_each_cap_itself_is_allowed(saved_file, name, value):
+    settings.set_value(name, value)
+    assert name in json.loads(saved_file.read_text())
+
+
+def test_setting_the_default_saves_nothing(saved_file):
+    assert settings.set_value("runs_per_task", "3") == ("3", "3")
+    assert not saved_file.exists()  # nothing written for a default
+    assert "runs_per_task: 3 (default)" in settings.show()
+    settings.set_value("runs_per_task", "5")
+    settings.set_value("agent_timeout", "300")
+    # Back to the default: removed from the file, as reset would; the others stay.
+    assert settings.set_value("runs_per_task", "3") == ("5", "3")
+    assert settings.set_value("agent_timeout", "600s") == ("300 s", "600 s")
+    assert json.loads(saved_file.read_text()) == {}
+    assert "runs_per_task: 3 (default)" in settings.show()
+    assert handler()("settings set runs_per_task 3") == "runs_per_task is already 3."
 
 
 @pytest.mark.parametrize("name, why", [
@@ -119,6 +152,73 @@ def test_an_invalid_hand_edited_value_is_named(saved_file):
     saved_file.write_text(json.dumps({"runs_per_task": 0}))
     with pytest.raises(settings.SettingsError, match="cannot be used: runs_per_task"):
         settings.load_saved()
+
+
+@pytest.mark.parametrize("value, why", [
+    ({"runs_per_task": 2.5}, "runs_per_task must be a whole number"),
+    ({"runs_per_task": True}, "runs_per_task must be a whole number"),
+    ({"judge_retries": "1"}, "judge_retries must be a whole number"),
+    ({"output_max_chars": -1}, "output_max_chars must be from 1 to 50,000"),
+    ({"runs_per_task": 1000}, "runs_per_task must be from 1 to 20"),
+    ({"agent_model": 5}, "agent_model must be text"),
+    ({"judge_provider": ["x"]}, "judge_provider must be text"),
+    ({"agent_model": "a]0;x"}, "agent_model must be text of 1 to 200 printable"),
+    ({"output_dir": "x" * 201}, "output_dir must be text of 1 to 200"),
+])
+def test_a_hand_edited_value_of_the_wrong_type_is_named(saved_file, value, why):
+    """set never saves these, so they come from editing the file; they must fail when read,
+    naming the file, not during a run."""
+    saved_file.parent.mkdir(parents=True, exist_ok=True)
+    saved_file.write_text(json.dumps(value))
+    with pytest.raises(settings.SettingsError, match=why) as e:
+        settings.load_saved()
+    assert str(saved_file) in str(e.value)
+
+
+def test_a_value_saved_before_the_caps_can_be_fixed_on_its_own(saved_file):
+    """A file from before the caps (runs_per_task 50) stops runs and show, naming the file;
+    set or reset of that one setting fixes it without losing the others."""
+    saved_file.parent.mkdir(parents=True, exist_ok=True)
+    saved_file.write_text(json.dumps({"runs_per_task": 50, "agent_model": "m"}))
+    with pytest.raises(settings.SettingsError, match="settings set <setting> <value>"):
+        settings.show()
+    # Another setting is refused while the bad one is there, and says why.
+    with pytest.raises(settings.SettingsError, match="also holds a setting that cannot be used"):
+        settings.set_value("judge_retries", "2")
+    assert settings.set_value("runs_per_task", "5") == ("50", "5")
+    assert json.loads(saved_file.read_text()) == {"agent_model": "m", "runs_per_task": 5}
+    saved_file.write_text(json.dumps({"runs_per_task": 50, "agent_model": "m"}))
+    assert settings.reset("runs_per_task") == ["runs_per_task"]
+    assert json.loads(saved_file.read_text()) == {"agent_model": "m"}
+
+
+def test_a_wrong_type_old_value_is_shown_as_it_is(saved_file):
+    saved_file.parent.mkdir(parents=True, exist_ok=True)
+    saved_file.write_text(json.dumps({"agent_timeout": "abc"}))
+    assert settings.set_value("agent_timeout", "300") == ("abc", "300 s")
+
+
+def test_keys_that_are_not_settings_are_kept_when_saving(saved_file):
+    """They are ignored with a warning, not deleted: they may be the user's own."""
+    saved_file.parent.mkdir(parents=True, exist_ok=True)
+    saved_file.write_text(json.dumps({"weights": {"safety": 9}, "my_note": "x"}))
+    settings.set_value("runs_per_task", "5")
+    settings.reset("runs_per_task")
+    assert json.loads(saved_file.read_text()) == {"my_note": "x", "weights": {"safety": 9}}
+
+
+def test_picking_the_current_value_in_the_menu_says_so(saved_file):
+    ask = Asker("runs", "runs_per_task", "3", settings.EXIT)
+    out = settings.menu(ask)
+    assert ask.asked[3][0].startswith("runs_per_task is already 3.")
+    assert out == "No settings changed." and not saved_file.exists()
+
+
+def test_a_setting_name_in_any_case_is_that_setting(saved_file):
+    assert settings.set_value("RUNS_PER_TASK", "5") == ("3", "5")
+    assert json.loads(saved_file.read_text()) == {"runs_per_task": 5}
+    assert handler()("settings set Runs_Per_Task 2").startswith("runs_per_task: 5 → 2.")
+    assert handler()("settings reset RUNS_PER_TASK") == "runs_per_task is back to its default."
 
 
 def test_weights_or_an_unknown_key_in_the_saved_file_are_ignored_with_a_warning(saved_file):
@@ -382,6 +482,32 @@ def test_override_takes_a_config_file_too(command, skills, tmp_path):
     command("rank Sums --override --config mine.json")
     meta = _report(tmp_path)["meta"]
     assert meta["settings"]["judge_retries"] == {"value": 2, "source": "--config"}
+
+
+def test_override_runs_the_plans_own_tasks_and_records_the_plan(command, skills, tmp_path):
+    """Only a plan runs its tasks (plans, da655ab): --override passes the plan, so its
+    tasks run, and a tasks_path in the user's --config does not replace them."""
+    command("configure skills/adder, skills/summer --name Sums")
+    command("approve Sums")
+    (tmp_path / "mine.json").write_text(json.dumps({"tasks_path": "elsewhere.json"}))
+    out = command("rank Sums --override --config mine.json")
+    assert "belongs to an evaluation plan" not in out and "not a usable task file" not in out
+    report = _report(tmp_path)
+    assert report["meta"]["plan_id"].startswith("plan-")
+    assert report["meta"]["settings_override"] is True
+    assert any(r["tests"] for r in report["skills"])  # the plan's tasks ran
+
+
+def test_override_does_not_skip_approval(command, skills, tmp_path):
+    """--override changes the settings, never whether the plan may run."""
+    command("configure skills/adder, skills/summer --name Sums")  # a draft
+    assert "is a draft, so its tasks are not run" in command("rank Sums --override")
+    command("approve Sums")
+    plan_json = next((tmp_path / "plans").rglob("plan.json"))  # the root fixture's folder
+    data = json.loads(plan_json.read_text(encoding="utf-8"))
+    data["skills"].pop()  # edited after approval
+    plan_json.write_text(json.dumps(data), encoding="utf-8")
+    assert "changed after it was approved" in command("rank Sums --override")
 
 
 @pytest.mark.parametrize("extra", ["--config c.json", "--tasks t.json", "--override extra"])

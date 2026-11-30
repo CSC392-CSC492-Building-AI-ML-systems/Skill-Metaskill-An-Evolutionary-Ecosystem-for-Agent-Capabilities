@@ -24,7 +24,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from .models import MAX_PARALLEL_RUNS, EvaluationConfig
+from .models import (
+    MAX_AGENT_ITERATIONS, MAX_AGENT_TIMEOUT, MAX_JUDGE_CHARS, MAX_JUDGE_RETRIES,
+    MAX_OUTPUT_CHARS, MAX_PARALLEL_RUNS, MAX_RUNS_PER_TASK, EvaluationConfig)
 
 USAGE = ("Usage: /metaskill settings [show | set <setting> <value> | reset [<setting>]]\n"
          "  /metaskill settings            the settings menu\n"
@@ -48,8 +50,8 @@ class Setting:
 
 
 SETTINGS: tuple[Setting, ...] = (
-    Setting("runs_per_task", "int", "times each task runs per variant", True,
-            (1, 2, 3, 5, 10)),
+    Setting("runs_per_task", "int", f"times each task runs per variant, 1 to {MAX_RUNS_PER_TASK}",
+            True, (1, 2, 3, 5, 10)),
     Setting("max_parallel_runs", "int", f"task sessions at once, 1 to {MAX_PARALLEL_RUNS}",
             True, (1, 2, 4, 8, 16)),
     Setting("prewarm_agents", "bool", "start Hermes ahead of each session", True,
@@ -58,15 +60,19 @@ SETTINGS: tuple[Setting, ...] = (
             ("static", "deep")),
     Setting("agent_model", "text", "model the task sessions use", True),
     Setting("agent_provider", "text", "provider the task sessions use", True),
-    Setting("agent_max_iterations", "int", "model turns per task session", True,
-            (15, 30, 60)),
-    Setting("agent_timeout", "seconds", "seconds per task session", True, (300, 600, 1200)),
+    Setting("agent_max_iterations", "int",
+            f"model turns per task session, 1 to {MAX_AGENT_ITERATIONS}", True, (15, 30, 60)),
+    Setting("agent_timeout", "seconds",
+            f"seconds per task session, at most {MAX_AGENT_TIMEOUT:g}", True, (300, 600, 1200)),
     Setting("judge_model", "text", "model of the LLM judge"),
     Setting("judge_provider", "text", "provider of the LLM judge"),
-    Setting("judge_retries", "int", "times an unusable judge reply is asked again", False,
+    Setting("judge_retries", "int",
+            f"times an unusable judge reply is asked again, 0 to {MAX_JUDGE_RETRIES}", False,
             (0, 1, 2, 3)),
-    Setting("judge_max_chars", "int", "characters of a skill the judge is sent"),
-    Setting("output_max_chars", "int", "characters of a run's output kept in the report"),
+    Setting("judge_max_chars", "int",
+            f"characters of a skill the judge is sent, 1 to {MAX_JUDGE_CHARS:,}"),
+    Setting("output_max_chars", "int",
+            f"characters of a run's output kept in the report, 1 to {MAX_OUTPUT_CHARS:,}"),
     Setting("output_dir", "text", "folder the reports go in, from the session's folder"),
     Setting("sandbox_disk", "size", "size of each run's folder, e.g. 16m"),
 )
@@ -114,17 +120,7 @@ def load_saved(path: Path | None = None) -> tuple[dict[str, Any], list[str]]:
     """The saved settings, and warnings for what in the file is ignored. Raises
     SettingsError, naming the file, if it cannot be read or holds an invalid value."""
     path = path or settings_file()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
-        return {}, []
-    except (OSError, ValueError) as e:
-        raise SettingsError(f"the saved settings in {path} cannot be read "
-                            f"({type(e).__name__}); fix the file, or remove it with "
-                            "/metaskill settings reset") from None
-    if not isinstance(data, dict):
-        raise SettingsError(f"the saved settings in {path} are not a JSON object; fix the "
-                            "file, or remove it with /metaskill settings reset")
+    data = _read(path)
     values, warnings = {}, []
     for key, value in data.items():
         if key in BY_NAME:
@@ -134,11 +130,45 @@ def load_saved(path: Path | None = None) -> tuple[dict[str, Any], list[str]]:
         else:
             warnings.append(f"{_shown_key(key)} in {path} is not a setting and is ignored")
     try:
-        _check(values)
+        _validate(values)
     except SettingsError as e:
-        raise SettingsError(f"the saved settings in {path} cannot be used: {e}; change it "
-                            "with /metaskill settings, or reset it") from None
+        # set and reset of one setting work on such a file (they read it with _read), so
+        # the user can fix the one value rather than lose every setting.
+        raise SettingsError(f"the saved settings in {path} cannot be used: {e}; fix it with "
+                            "/metaskill settings set <setting> <value>, or "
+                            "/metaskill settings reset <setting>") from None
     return values, warnings
+
+
+def _read(path: Path) -> dict[str, Any]:
+    """The saved file as it is, every key kept, or {} if there is none. Raises
+    SettingsError, naming the file, if it is not a readable JSON object."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise SettingsError(f"the saved settings in {path} cannot be read "
+                            f"({type(e).__name__}); fix the file, or remove it with "
+                            "/metaskill settings reset") from None
+    if not isinstance(data, dict):
+        raise SettingsError(f"the saved settings in {path} are not a JSON object; fix the "
+                            "file, or remove it with /metaskill settings reset")
+    return data
+
+
+def _validate(values: dict[str, Any]) -> None:
+    """SettingsError if these settings (names from SETTINGS) are not usable."""
+    for key, value in values.items():  # text as `set` would take it: printed by show
+        if BY_NAME[key].kind == "text" and value != "" and (
+                not isinstance(value, str) or parse(BY_NAME[key], value) != value):
+            raise SettingsError(f"{key} must be text of 1 to {MAX_TEXT_CHARS} printable "
+                                "characters")
+    _check(values)
+
+
+def _known(data: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in data.items() if key in BY_NAME}
 
 
 def _save(values: dict[str, Any], path: Path) -> None:
@@ -163,7 +193,8 @@ def defaults() -> dict[str, Any]:
 
 
 def setting(name: str) -> Setting:
-    """The setting called `name`, or SettingsError saying why there is none."""
+    """The setting called `name` (any case), or SettingsError saying why there is none."""
+    name = name.strip().lower()
     if name in BY_NAME:
         return BY_NAME[name]
     if name in NOT_SETTINGS:
@@ -217,11 +248,15 @@ def _check(values: dict[str, Any]) -> None:
 
 
 def shown(item: Setting, value: Any) -> str:
-    """A value as the user reads it."""
+    """A value as the user reads it. A hand-edited value of the wrong type is shown as it
+    is, rather than failing: `set` shows the old value it replaces."""
     if item.kind == "bool":
         return "on" if value else "off"
     if item.kind == "seconds":
-        return f"{float(value):g} s"
+        try:
+            return f"{float(value):g} s"
+        except (TypeError, ValueError):
+            return _shown_key(value)
     if value == "":
         return "Hermes' own" if item.name.endswith(("_model", "_provider")) else "(empty)"
     return str(value)
@@ -237,15 +272,31 @@ def _shown_key(key: object) -> str:
 
 
 def set_value(name: str, text: str, path: Path | None = None) -> tuple[str, str]:
-    """Validate and save one setting; (old value, new value) as shown."""
+    """Validate and save one setting; (old value, new value) as shown. The default value is
+    not saved: setting it removes the setting from the file, as reset does, so `show` says
+    "(default)" rather than "(saved; default ...)" and the file is not created for it."""
     path = path or settings_file()
     item = setting(name)
     value = parse(item, text)
-    saved, _ = load_saved(path)
-    old = saved.get(item.name, defaults()[item.name])
-    _check({**saved, item.name: value})
-    saved[item.name] = value
-    _save(saved, path)
+    _validate({item.name: value})  # this value on its own: its error is about what was typed
+    # The file as it is: one invalid setting in it must not stop the user fixing it, and
+    # keys that are not settings (a hand-written note, weights) are kept, not dropped.
+    data = _read(path)
+    default = defaults()[item.name]
+    old = data.get(item.name, default)
+    rest = {k: v for k, v in _known(data).items() if k != item.name}
+    try:
+        _validate({**rest, item.name: value})
+    except SettingsError as e:  # another saved setting is the problem
+        raise SettingsError(f"not saved: {path} also holds a setting that cannot be used "
+                            f"({e}); fix that one first, with set or reset") from None
+    changed = dict(data)
+    if value == default:  # parse gives each kind its own type, so 600 == 600.0 is the point
+        changed.pop(item.name, None)  # the default is not saved, as reset would leave it
+    else:
+        changed[item.name] = value
+    if changed != data:
+        _save(changed, path)
     return shown(item, old), shown(item, value)
 
 
@@ -265,11 +316,11 @@ def reset(name: str | None = None, path: Path | None = None) -> list[str]:
                                 f"({type(e).__name__})") from None
         return saved
     item = setting(name)
-    saved, _ = load_saved(path)
-    if item.name not in saved:
+    data = _read(path)  # not validated: resetting the one bad setting is how it is fixed
+    if item.name not in data:
         return []
-    del saved[item.name]
-    _save(saved, path)
+    del data[item.name]
+    _save(data, path)
     return [item.name]
 
 
@@ -384,7 +435,8 @@ def menu(ask: Ask, path: Path | None = None) -> str | None:
         if old != new:
             changes.append(f"{item.name}: {old} → {new}")
         cost = note_for(item.name, path)
-        note = f"Saved {item.name}: {old} → {new}" + (f" ({cost})" if cost else "") + ". "
+        note = (f"Saved {item.name}: {old} → {new}" if old != new
+                else f"{item.name} is already {new}") + (f" ({cost})" if cost else "") + ". "
     edits = [c for c in changes if not c.startswith("For a custom")]
     lines = (["Settings changed:", *(f"  {c}" for c in edits), f"Saved in {path}"]
              if edits else ["No settings changed."])

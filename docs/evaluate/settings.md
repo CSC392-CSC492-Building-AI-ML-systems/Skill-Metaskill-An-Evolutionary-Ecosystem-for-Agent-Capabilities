@@ -30,11 +30,13 @@ The settings `evaluate` and `rank` use, set once and saved, so the user does not
 
 The settings are grouped because Hermes' pickers number rows 1 to 9 only (the classic CLI gives the 10th row `0` and later rows no number) and add an "Other" row of their own. A single list of all 15 settings left the last ones without a number, so no list holds more than 8 options (`MAX_MENU_OPTIONS`); a test checks every list.
 
+Every number has an upper bound (runs per task 20, judge retries 5, judge characters 500,000, output characters 50,000, model turns 200, session 3,600 s, parallel sessions 16; [models.md](models.md) `EvaluationConfig`), so a typo cannot start days of sessions. Setting a value to its default saves nothing: the setting is removed from the file, as `reset` does, and `show` says "(default)".
+
 A value with a cost says so where it is offered, in `show`, and after `set`: `runs_per_task` 1 reads "1 (skips Robustness, which compares at least two runs of a task)" (`VALUE_NOTES`; [evaluate-robustness.md](../evaluate-robustness.md)).
 
 **Custom value** ends the menu and prints the command to type, `/metaskill settings set agent_model <value>`: `ask_choice` returns only one of its options, so it cannot take a model name or a size. This is open question 1 of the ticket: a free-text prompt (`ctx.ask_text`) would be asked of Hermes upstream.
 
-Where nothing can ask (an older Hermes without `ask_choice`, or one that answers `None` at once: a cron job, a hook, `hermes -z`), the command prints the settings and the usage instead.
+Where nothing can ask (a Hermes older than v0.22.5, which has no `ask_choice` ([dependencies.md](dependencies.md)), or one that answers `None` at once: a cron job, a hook, `hermes -z`), the command prints the settings and the usage instead.
 
 ## 3. The settings
 

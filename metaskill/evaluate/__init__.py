@@ -33,6 +33,7 @@ import importlib
 import importlib.util
 import json
 import logging
+import re
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict
@@ -432,6 +433,21 @@ def _config(config_path: str | Path | None, output_path: str | Path | None,
     if tasks_path:
         config.tasks_path = Path(tasks_path)
     return config, sources, warnings
+
+
+# EvaluationConfig's messages: "<setting> must be <rule>, got <value>" (or weights[<dim>]).
+_RULE = re.compile(r"(?P<name>[a-z_]+)(?:\[[a-z_]+\])? must be (?P<rule>[^,\n]{1,120})(?:, got |$)")
+
+
+def _config_rule(error: BaseException) -> str:
+    """'<setting> must be <rule>' from EvaluationConfig's check, without the value, which
+    came from the file; "" for any other error."""
+    if type(error) is not ValueError:
+        return ""
+    match = _RULE.match(str(error))
+    if not match or match["name"] not in settings.CONFIG_KEYS:
+        return ""
+    return match[0].removesuffix(", got ").strip()
 
 
 def _error_kind(error: str) -> str:
