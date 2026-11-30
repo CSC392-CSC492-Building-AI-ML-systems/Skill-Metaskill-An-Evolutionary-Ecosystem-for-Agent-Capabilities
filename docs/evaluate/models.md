@@ -51,7 +51,7 @@ A skill loaded from disk. Every scoring module takes one.
 
 ### `EvaluationConfig`
 
-Settings for one `evaluate` or `rank` call.
+Settings for one `evaluate` or `rank` call. A call starts from the user's saved settings ([settings.md](settings.md)), then a `--config` file's, setting by setting.
 
 | Field | Default | Description |
 |---|---|---|
@@ -62,7 +62,7 @@ Settings for one `evaluate` or `rank` call.
 | `judge_max_chars` | `100000` | Characters of a skill sent to the judge; larger skills are cut ([judge.md](judge.md) 2.3). An integer ≥ 1 |
 | `safety_tier` | `static` | Safety scan depth. A `SafetyTier` |
 | `weights` | `DEFAULT_WEIGHTS`: safety 4, quality 3, robustness 3, clarity 2, efficiency 2, config cleanliness 1 | Relative weight of each dimension in `overall` (evaluate.md 5.1), divided by their sum. `weights` must be a mapping. Each must be a number (not text or `true`/`false`, as a config file could give), ≥ 0 and finite (an integer too large for a float is refused), with at least one above 0 and a finite sum, taken as floats as `overall` takes them (two integer weights of 10**308 sum to infinity), since `overall` divides by it, and each key must be a `Dimension` (`check_weights`, which raises `ConfigError`). A dimension left out weighs 0, but still needs a score: without one, `overall` is `None`. `DEFAULT_WEIGHTS` is read-only; each config gets its own copy |
-| `output_max_chars` | `2000` | Truncation length for `TestResult.output`; the full output is in the run's log ([runner.md](runner.md) 2.4). An integer ≥ 0 |
+| `output_max_chars` | `2000` | Truncation length for `TestResult.output`; the full output is in the run's log ([runner.md](runner.md) 2.4). An integer ≥ 1: 0 would keep none of the output for the report or Robustness, and a negative count would cut the end off instead |
 | `sandbox_disk` | `16m` | Size of each run's folder in the sandbox ([runner.md](runner.md) 2.6); the task's fixtures must fit in it too. A number and `k`, `m` or `g`, nothing else, since it goes into the volume's mount options. Must be under the sandbox's 512 MB memory limit, which the folder counts against |
 | `output_dir` | `evaluation-reports` | Each run writes `[timestamp]/` here. Non-empty text in a config file: `""` is refused rather than taken as the current folder |
 | `tasks_path` | `None` | The task file every skill of the call runs ([evaluate.md](../evaluate.md) 7). `None` runs no tasks, and the task-based dimensions are `skipped`. Non-empty text or `null` in a config file: `false` or `""` is refused rather than taken as no task file |
@@ -204,6 +204,9 @@ The settings a run used, so a reader can tell what produced the scores. It is a 
 | `agent_model` | The model(s) the task sessions ran on, as Hermes resolved them; empty if no task ran |
 | `judge_usage` | Tokens and calls the judge(s) used (`input_tokens`, `output_tokens`, `calls`): the task runs' LLM checks, the run's shared judge (Clarity), and any dimension that built its own (`DimensionScore.judge_usage`, the deep safety tier); empty if no model judged |
 | `clarity_rubric_version` | `clarity.RUBRIC_VERSION` for the run; empty in reports written before it was recorded |
+| `plan_id` | The evaluation plan the run used ([plans.md](plans.md)); left out without one |
+| `settings` | Each setting that was not its default, `{name: {value, source}}`, the source being `saved`, `--config` or `plan` ([settings.md](settings.md) 6); left out when empty |
+| `settings_override` | `true` for a plan run with the user's settings (`--override`); left out otherwise |
 | `overall_version` | `models.OVERALL_VERSION`, the version of the `overall` formula: `1` the plain weighted mean, `2` with Robustness scaled by the with-skill pass rate (MET-60). `config` hashes the weights, not the formula, so the same config hash with different versions gives different `overall` for the same runs. Empty in reports written before it was recorded |
 
 ### `Report`

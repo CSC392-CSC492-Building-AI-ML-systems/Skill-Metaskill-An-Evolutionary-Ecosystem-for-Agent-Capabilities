@@ -30,6 +30,7 @@ def require_dependencies(sandbox: DockerSandbox | None = None) -> None: ...  # r
 | `required` | `True`: evaluate does not run without it. `False`: it runs with less |
 | `install_url` | Where to get it, when no command installs it |
 | `reason` | What is wrong, from the check |
+| `installed` | `True` when it is installed but cannot be used now (Docker not started, or on Linux no access to its socket), so the user starts it rather than installing it. The tool then shows it as "Not running or not reachable", not "Not installed" |
 
 | Situation (`DockerSandbox.check()`) | Listed | Required |
 |---|---|---|
@@ -42,6 +43,10 @@ def require_dependencies(sandbox: DockerSandbox | None = None) -> None: ...  # r
 When Docker is not installed, the image is listed too, so the user sees both steps at once instead of one per attempt.
 
 The runner still checks the sandbox itself once before running anything (runner.md 2.6). That is a second line of defence if Docker stops between this check and the run: no run starts, and nothing runs on the host.
+
+## Hermes' `ctx.ask_choice` (the settings menu)
+
+`/metaskill settings` asks with `ctx.ask_choice` ([settings.md](settings.md) 2), which Hermes added in **v0.22.5** (commit `49520132f4`, "plugin slash commands can ask the user to pick an option"). It is not listed by `missing_dependencies()`: on an older Hermes the command prints the settings and the one-line commands instead of the menu, and nothing else needs it.
 
 ## In the tool
 

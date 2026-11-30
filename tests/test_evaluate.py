@@ -298,6 +298,12 @@ def test_a_config_that_is_not_json_is_an_error_that_does_not_echo_it(tmp_path, o
 @pytest.mark.parametrize("text, named", [
     ("[1]", "must be a JSON object"),
     ('{"runs_per_task": 0}', "runs_per_task must be an integer from 1 to 100"),
+    # Every capped setting, and output_max_chars, which must be at least 1 (MET-70).
+    ('{"runs_per_task": 101}', "runs_per_task must be an integer from 1 to 100"),
+    ('{"judge_retries": 11}', "judge_retries must be an integer from 0 to 10"),
+    ('{"output_max_chars": 0}', "output_max_chars must be an integer >= 1"),
+    ('{"agent_timeout": 86401}', "agent_timeout must be a number of seconds > 0 and at most 86400"),
+    ('{"max_parallel_runs": 17}', "max_parallel_runs must be an integer from 1 to 16"),
     ('{"weights": {"safety": "4"}}', "weights[safety] must be a number, got text"),
     ('{"weights": 1}', "weights must be a mapping"),
     ('{"judge_model": ["sk-abc123"]}', "judge_model must be text, got a list"),

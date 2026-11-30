@@ -320,13 +320,12 @@ class EvaluationConfig:
         _check_int("runs_per_task", self.runs_per_task, 1, MAX_RUNS_PER_TASK)
         _check_int("judge_retries", self.judge_retries, 0, MAX_JUDGE_RETRIES)
         _check_int("judge_max_chars", self.judge_max_chars, 1)
-        # 0 keeps none of the output, only the path to its log; a negative count would cut
-        # from the end instead.
-        _check_int("output_max_chars", self.output_max_chars, 0)
+        # 1 or more: 0 would keep none of the output for the report or for Robustness to
+        # compare, and a negative count would cut from the end instead. The full output is
+        # in the run's log either way.
+        _check_int("output_max_chars", self.output_max_chars, 1)
         for name in ("judge_provider", "judge_model", "agent_model", "agent_provider"):
             _check_str(name, getattr(self, name))
-        # Here, so it is a ConfigError; the check of it further down is then never reached,
-        # and goes once MET-50 (#84), which adds a setting beside it, is merged.
         if not isinstance(self.prewarm_agents, bool):
             raise ConfigError(f"prewarm_agents must be true or false, got {_kind(self.prewarm_agents)}")
         if not isinstance(self.safety_tier, SafetyTier):
@@ -358,12 +357,8 @@ class EvaluationConfig:
         # 600 and 600.0 are the same limit, so they must be the same in the hash.
         self.agent_timeout = float(self.agent_timeout)
         _check_int("max_parallel_runs", self.max_parallel_runs, 1, MAX_PARALLEL_RUNS)
-        if not isinstance(self.prewarm_agents, bool):
-            raise ValueError(f"prewarm_agents must be true or false, got {self.prewarm_agents!r}")
-        if (type(self.infra_retries) is not int
-                or not 0 <= self.infra_retries <= MAX_INFRA_RETRIES):
-            raise ValueError(f"infra_retries must be an integer from 0 to {MAX_INFRA_RETRIES}, "
-                             f"got {self.infra_retries!r}")
+        # A ConfigError, as the other settings' are, so evaluate shows why without the value.
+        _check_int("infra_retries", self.infra_retries, 0, MAX_INFRA_RETRIES)
         check_weights(self.weights)
 
     def hash(self) -> str:
@@ -579,10 +574,18 @@ class ReportMeta:
     # OVERALL_VERSION; empty in reports written before it was recorded. overall from
     # different versions does not compare, even with the same config hash.
     overall_version: str = ""
+    # Each setting that was not its default: {name: {"value", "source"}}, the source being
+    # saved, --config or plan (settings.py). Left out of to_dict() when empty.
+    settings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # A plan run with the user's settings instead of its own (--override).
+    settings_override: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             **({"plan_id": self.plan_id} if self.plan_id else {}),
+            **({"settings_override": True} if self.settings_override else {}),
+            **({"settings": {k: dict(v) for k, v in self.settings.items()}}
+               if self.settings else {}),
             "timestamp": self.timestamp,
             "skills": self.skills,
             "config": self.config,
@@ -614,6 +617,9 @@ class ReportMeta:
             clarity_rubric_version=data.get("clarity_rubric_version", ""),
             plan_id=data.get("plan_id", ""),
             overall_version=data.get("overall_version", ""),
+            settings={str(k): dict(v) for k, v in (data.get("settings") or {}).items()
+                      if isinstance(v, dict)},
+            settings_override=data.get("settings_override") is True,
         )
 
 

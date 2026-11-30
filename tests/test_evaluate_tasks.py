@@ -710,7 +710,8 @@ def test_an_invalid_limit_in_the_config_file_is_an_error_before_anything_runs(tm
     ("judge_retries", MAX_JUDGE_RETRIES + 1),
     ("judge_max_chars", 0), ("judge_max_chars", 1.5), ("judge_max_chars", True),
     ("judge_max_chars", "100"),
-    ("output_max_chars", -5), ("output_max_chars", "x"), ("output_max_chars", 2.0),
+    ("output_max_chars", -5), ("output_max_chars", 0), ("output_max_chars", "x"),
+    ("output_max_chars", 2.0),
     ("output_max_chars", True), ("output_max_chars", None),
     ("judge_provider", 1), ("judge_provider", None),
     ("judge_model", 4), ("judge_model", ["m"]),
@@ -727,7 +728,7 @@ def test_invalid_settings_are_rejected_naming_the_field(field, value):
 @pytest.mark.parametrize("field, value", [
     ("runs_per_task", 1), ("runs_per_task", MAX_RUNS_PER_TASK),
     ("judge_retries", 0), ("judge_retries", MAX_JUDGE_RETRIES),
-    ("judge_max_chars", 1), ("output_max_chars", 0),
+    ("judge_max_chars", 1), ("output_max_chars", 1),
     ("judge_model", "provider/model"), ("agent_provider", ""),
 ])
 def test_settings_at_their_bounds_are_accepted(field, value):

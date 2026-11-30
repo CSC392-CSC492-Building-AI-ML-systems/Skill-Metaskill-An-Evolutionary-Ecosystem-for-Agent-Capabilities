@@ -39,6 +39,30 @@ def test_quality_pilot_command_reports_paired_completions(tmp_path, monkeypatch)
         assert run["metrics"]["llm_calls"] == 1
 
 
+def test_the_quality_pilot_ignores_the_users_saved_settings(tmp_path, monkeypatch):
+    """Its results must not depend on who runs it (MET-70 review): the same 3 runs with
+    and without the skill, and no saved setting in the report, whatever is saved."""
+    from metaskill.evaluate import settings
+    settings.set_value("runs_per_task", "1")
+    settings.set_value("judge_retries", "3")
+    monkeypatch.setattr(evaluate, "_make_sandbox", lambda config: FakeSandbox())
+    gold = (PILOT_ROOT / "expected/normal.json").read_text(encoding="utf-8")
+    calls = []
+
+    def complete(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(text=gold, provider="test", model="fixed",
+                               usage=SimpleNamespace(input_tokens=30, output_tokens=12))
+
+    ctx = SimpleNamespace(session_cwd=lambda: str(tmp_path),
+                          llm=SimpleNamespace(complete=complete))
+    make_command_handler(ctx)("quality-pilot")
+    assert len(calls) == 6  # 3 runs x 2 variants: the default, not the saved 1
+    [path] = (tmp_path / "evaluation-reports").glob("*/ranked-evaluation.json")
+    meta = json.loads(path.read_text(encoding="utf-8"))["meta"]
+    assert meta["runs_per_task"] == 3 and "settings" not in meta
+
+
 def test_quality_pilot_provider_failure_is_missing_evidence(tmp_path, monkeypatch):
     monkeypatch.setattr(evaluate, "_make_sandbox", lambda config: FakeSandbox())
 
