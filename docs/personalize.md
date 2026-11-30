@@ -4,7 +4,7 @@ How to fill a generalized skill's placeholders with your own values, what the co
 
 ## 1. Current state
 
-`personalize` is implemented. `generalize` does not yet write a generalized skill (MET-12, see [generalize-report.md](generalize-report.md)), so the only template to personalize today is the test fixture `tests/fixtures/personalize/deploy-helper/generalized/`, or one written by hand in the same layout (section 3).
+`personalize` is implemented. Its input is the output directory of `generalize` (see [generalize-report.md](generalize-report.md)), the test fixture `tests/fixtures/personalize/deploy-helper/generalized/`, or a template written by hand in the same layout (section 3).
 
 ## 2. How to run it
 
@@ -175,8 +175,7 @@ An error that names a key prints it only if it is a valid field name, so a value
 
 ## 8. Limitations
 
-- Until generalize writes templates (MET-12), there is nothing real to personalize except the fixture.
 - Only string fields and the `email` and `uri` formats are supported; no enums, patterns, or numbers.
 - `sensitive` is recorded but has no effect, because no value is reported in the first place.
 - The personalized skill contains your values in clear, as it must to work. Treat it like the config file: do not share it.
-- Personalization does not check that the skill still works with your values. Round-trip tests (generalize, personalize, compare) come with MET-12.
+- Personalization does not check that the skill still works with your values. There are no round-trip tests (generalize, personalize, compare) yet.

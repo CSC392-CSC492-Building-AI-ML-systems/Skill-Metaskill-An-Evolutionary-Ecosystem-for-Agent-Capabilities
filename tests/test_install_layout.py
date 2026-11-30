@@ -68,7 +68,8 @@ def _generalize(tmp_path, with_addon: bool) -> dict:
 def test_generalize_loads_when_installed_as_a_package(tmp_path):
     result = _generalize(tmp_path, with_addon=False)
     # "not implemented yet" would mean the generalize entry point failed to import.
-    assert result["status"] == "partial", result
+    assert result["status"] == "ok", result  # the one email was replaced
+    assert len(result["artifacts"]) == 4
     assert result["detectors"] == ["regex"]
     assert result["counts"]["by_category"] == {"email": 1}
     assert "metaskill-laya" in result["note"]
