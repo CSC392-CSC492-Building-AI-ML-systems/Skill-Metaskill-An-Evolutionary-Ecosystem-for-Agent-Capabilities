@@ -33,7 +33,6 @@ import importlib
 import importlib.util
 import json
 import logging
-import re
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict
@@ -99,9 +98,9 @@ def evaluate_skill(skill_path: str | Path, *, config_path: str | Path | None = N
                    settings_mode: str = "user") -> dict[str, Any]:
     """Score one skill, a folder or its SKILL.md, and write its report. With tasks_path,
     its tasks run first (real model calls). plan_id is recorded in the report (plans.py).
-    settings_mode says which settings apply (settings.py): "user", the saved settings and
+    settings_mode says which settings apply (SETTINGS_MODES): "user", the saved settings and
     then config_path's; "plan", config_path's only (a plan's config.json); "override", the
-    user's for a plan (--override)."""
+    user's for a plan (--override); "fixed", never the saved settings (the Quality pilot)."""
     return _evaluate([skill_path], config_path, output_path, tasks_path, ctx, agent, sandbox,
                      judges, plan_id, settings_mode)
 
@@ -421,33 +420,46 @@ def _config(config_path: str | Path | None, output_path: str | Path | None,
     the user's saved settings (not for a plan's own settings), then config_path's, setting
     by setting, then the command's options. Raises SettingsError for unusable saved
     settings, and OSError or ValueError for an unusable config file."""
-    if settings_mode not in ("user", "plan", "override"):
-        raise ValueError(f"settings_mode must be user, plan or override, not {settings_mode!r}")
+    if settings_mode not in SETTINGS_MODES:
+        raise ValueError(f"settings_mode must be one of {', '.join(SETTINGS_MODES)}, "
+                         f"not {settings_mode!r}")
     data = json.loads(Path(config_path).read_text(encoding="utf-8-sig")) if config_path else None
     merged, sources, warnings = settings.effective(
-        data, use_saved=settings_mode != "plan",
+        data, use_saved=settings_mode in ("user", "override"),
         file_source="plan" if settings_mode == "plan" else "--config")
     config = EvaluationConfig.from_dict(merged)
     if output_path:
         config.output_dir = Path(output_path)
     if tasks_path:
         config.tasks_path = Path(tasks_path)
+    # "~" is the user's home, as a shell reads it: a saved output_dir of ~/reports would
+    # otherwise be a folder named "~" in the session's folder.
+    config.output_dir = _home(config.output_dir)
+    if config.tasks_path is not None:
+        config.tasks_path = _home(config.tasks_path)
     return config, sources, warnings
 
 
-# EvaluationConfig's messages: "<setting> must be <rule>, got <value>" (or weights[<dim>]).
-_RULE = re.compile(r"(?P<name>[a-z_]+)(?:\[[a-z_]+\])? must be (?P<rule>[^,\n]{1,120})(?:, got |$)")
+def _home(path: Path) -> Path:
+    """path with a leading ~ as the user's home; as it is where no home can be found (a
+    service without HOME), rather than failing the call."""
+    try:
+        return path.expanduser()
+    except RuntimeError:
+        return path
+
+
+# Which settings a call uses (settings.py): "user", the saved settings and then
+# config_path's; "plan", config_path's only (a plan's config.json); "override", the user's
+# for a plan (--override); "fixed", the defaults and config_path's only, for a run whose
+# results must not depend on who runs it (the Quality pilot).
+SETTINGS_MODES = ("user", "plan", "override", "fixed")
 
 
 def _config_rule(error: BaseException) -> str:
     """'<setting> must be <rule>' from EvaluationConfig's check, without the value, which
     came from the file; "" for any other error."""
-    if type(error) is not ValueError:
-        return ""
-    match = _RULE.match(str(error))
-    if not match or match["name"] not in settings.CONFIG_KEYS:
-        return ""
-    return match[0].removesuffix(", got ").strip()
+    return settings.rule(str(error)) if type(error) is ValueError else ""
 
 
 def _error_kind(error: str) -> str:

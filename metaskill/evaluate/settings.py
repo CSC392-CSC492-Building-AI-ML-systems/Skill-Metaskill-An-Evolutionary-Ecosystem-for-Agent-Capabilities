@@ -20,13 +20,14 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 from .models import (
     MAX_AGENT_ITERATIONS, MAX_AGENT_TIMEOUT, MAX_JUDGE_CHARS, MAX_JUDGE_RETRIES,
-    MAX_OUTPUT_CHARS, MAX_PARALLEL_RUNS, MAX_RUNS_PER_TASK, EvaluationConfig)
+    MAX_PARALLEL_RUNS, MAX_RUNS_PER_TASK, EvaluationConfig)
 
 USAGE = ("Usage: /metaskill settings [show | set <setting> <value> | reset [<setting>]]\n"
          "  /metaskill settings            the settings menu\n"
@@ -63,7 +64,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("agent_max_iterations", "int",
             f"model turns per task session, 1 to {MAX_AGENT_ITERATIONS}", True, (15, 30, 60)),
     Setting("agent_timeout", "seconds",
-            f"seconds per task session, at most {MAX_AGENT_TIMEOUT:g}", True, (300, 600, 1200)),
+            f"seconds per task session, at most {MAX_AGENT_TIMEOUT:,.0f}", True, (300, 600, 1200)),
     Setting("judge_model", "text", "model of the LLM judge"),
     Setting("judge_provider", "text", "provider of the LLM judge"),
     Setting("judge_retries", "int",
@@ -72,7 +73,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("judge_max_chars", "int",
             f"characters of a skill the judge is sent, 1 to {MAX_JUDGE_CHARS:,}"),
     Setting("output_max_chars", "int",
-            f"characters of a run's output kept in the report, 1 to {MAX_OUTPUT_CHARS:,}"),
+            "characters of a run's output kept in the report, 1 or more"),
     Setting("output_dir", "text", "folder the reports go in, from the session's folder"),
     Setting("sandbox_disk", "size", "size of each run's folder, e.g. 16m"),
 )
@@ -145,7 +146,10 @@ def _read(path: Path) -> dict[str, Any]:
     SettingsError, naming the file, if it is not a readable JSON object."""
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
+        # Nothing saved there. Where part of the path is a file, Windows says the file is
+        # not found and Linux that a folder is not one: the same either way, and a save
+        # there then fails and says so.
         return {}
     except (OSError, ValueError) as e:
         raise SettingsError(f"the saved settings in {path} cannot be read "
@@ -158,13 +162,37 @@ def _read(path: Path) -> dict[str, Any]:
 
 
 def _validate(values: dict[str, Any]) -> None:
-    """SettingsError if these settings (names from SETTINGS) are not usable."""
-    for key, value in values.items():  # text as `set` would take it: printed by show
-        if BY_NAME[key].kind == "text" and value != "" and (
+    """SettingsError if these settings (names from SETTINGS, from the saved file) are not
+    usable. The message names the setting and its rule but never the value, which comes
+    from the file and may be long or anything at all."""
+    for key, value in values.items():
+        if BY_NAME[key].kind == "text" and value != "" and (  # text as `set` would take it
                 not isinstance(value, str) or parse(BY_NAME[key], value) != value):
             raise SettingsError(f"{key} must be text of 1 to {MAX_TEXT_CHARS} printable "
                                 "characters")
-    _check(values)
+        try:
+            _check({key: value})
+        except SettingsError as e:
+            raise SettingsError(rule(str(e)) or f"{key} has a value that cannot be used") from None
+    try:
+        _check(values)  # together, in case one setting ever limits another
+    except SettingsError as e:
+        raise SettingsError(rule(str(e)) or "the settings cannot be used together") from None
+
+
+# EvaluationConfig's messages: "<setting> must be <rule>, got <value>" (or weights[<dim>]).
+# The rule may hold commas of its own ("from 1 to 500,000"), so it ends at ", got ".
+_RULE = re.compile(r"(?P<name>[a-z_]+)(?:\[[a-z_]+\])? must be (?P<rule>[^\n]{1,160}?)"
+                   r"(?:, got |\s*$)")
+
+
+def rule(message: str) -> str:
+    """'<setting> must be <rule>' from one of EvaluationConfig's messages, without the value
+    it ends with; "" if the message is not one of them (it may then echo a value)."""
+    match = _RULE.match(message)
+    if not match or match["name"] not in CONFIG_KEYS:
+        return ""
+    return match[0].removesuffix(", got ").strip()
 
 
 def _known(data: dict[str, Any]) -> dict[str, Any]:
@@ -278,18 +306,12 @@ def set_value(name: str, text: str, path: Path | None = None) -> tuple[str, str]
     path = path or settings_file()
     item = setting(name)
     value = parse(item, text)
-    _validate({item.name: value})  # this value on its own: its error is about what was typed
-    # The file as it is: one invalid setting in it must not stop the user fixing it, and
-    # keys that are not settings (a hand-written note, weights) are kept, not dropped.
+    _check({item.name: value})  # what was typed, on its own: its message may show it
+    # The file as it is: an invalid setting in it must not stop the user fixing this one,
+    # and keys that are not settings (a hand-written note, weights) are kept, not dropped.
     data = _read(path)
     default = defaults()[item.name]
     old = data.get(item.name, default)
-    rest = {k: v for k, v in _known(data).items() if k != item.name}
-    try:
-        _validate({**rest, item.name: value})
-    except SettingsError as e:  # another saved setting is the problem
-        raise SettingsError(f"not saved: {path} also holds a setting that cannot be used "
-                            f"({e}); fix that one first, with set or reset") from None
     changed = dict(data)
     if value == default:  # parse gives each kind its own type, so 600 == 600.0 is the point
         changed.pop(item.name, None)  # the default is not saved, as reset would leave it
@@ -297,24 +319,41 @@ def set_value(name: str, text: str, path: Path | None = None) -> tuple[str, str]
         changed[item.name] = value
     if changed != data:
         _save(changed, path)
+    try:
+        _validate(_known(changed))
+    except SettingsError as e:  # another saved setting is still invalid: say which
+        raise SettingsError(f"saved {item.name}: {shown(item, old)} → "
+                            f"{shown(item, value)}, but {path} still holds a setting that "
+                            f"cannot be used ({e}); fix it with /metaskill settings set "
+                            "<setting> <value>, or reset <setting>") from None
     return shown(item, old), shown(item, value)
 
 
 def reset(name: str | None = None, path: Path | None = None) -> list[str]:
-    """Remove one saved setting, or all of them; the names reset. Resetting all works even
-    when the saved file cannot be read, as that is how it is repaired."""
+    """Remove one saved setting, or all of them; the names reset. Keys in the file that are
+    not settings (a hand-written note, weights) are kept, as `set` keeps them. Resetting
+    all works even when the saved file cannot be read, as that is how it is repaired: the
+    unreadable file is removed."""
     path = path or settings_file()
     if name is None:
         try:
-            saved = list(load_saved(path)[0])
-        except SettingsError:
-            saved = ["(an unreadable file)"]
+            data = _read(path)
+        except SettingsError:  # unreadable: nothing in it can be kept
+            data = None
+        if data is not None:
+            kept = {k: v for k, v in data.items() if k not in BY_NAME}
+            if kept:
+                if kept != data:
+                    _save(kept, path)
+                return [k for k in data if k in BY_NAME]
         try:
             path.unlink(missing_ok=True)
+        except NotADirectoryError:  # part of the path is a file: nothing is saved there
+            pass
         except OSError as e:
             raise SettingsError(f"the settings in {path} could not be removed "
                                 f"({type(e).__name__})") from None
-        return saved
+        return ["(an unreadable file)"] if data is None else [k for k in data if k in BY_NAME]
     item = setting(name)
     data = _read(path)  # not validated: resetting the one bad setting is how it is fixed
     if item.name not in data:

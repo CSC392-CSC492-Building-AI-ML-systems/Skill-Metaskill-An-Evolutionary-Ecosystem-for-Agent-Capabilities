@@ -266,7 +266,7 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
                   "tasks_path": tasks_path, "ctx": ctx}
         if plan_id:
             kwargs["plan_id"] = plan_id
-        if settings_mode:  # metaskill/evaluate/settings.py: user, plan or override
+        if settings_mode:  # evaluate.SETTINGS_MODES: user, plan, override or fixed
             kwargs["settings_mode"] = settings_mode
     else:
         # From the resolved path: skill_path can be a list, which has no name to take.

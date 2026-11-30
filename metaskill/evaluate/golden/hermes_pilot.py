@@ -68,6 +68,11 @@ class PilotCompletionAgent:
             raise JudgeError(f"Quality pilot completion unavailable ({type(exc).__name__})") from None
 
 
+# The pilot uses fixed settings (docs/evaluate/settings.md): never the user's saved ones, so
+# its results do not depend on who runs it (a saved runs_per_task 1 or safety_tier deep).
+PILOT_SETTINGS = "fixed"
+
+
 def run_quality_pilot(ctx, skill_path=None):
     selected = Path(skill_path or REFERENCE).resolve()
     if selected.name.lower() == "skill.md":
@@ -96,6 +101,7 @@ def run_quality_pilot(ctx, skill_path=None):
                 selected, ctx=ctx, tasks_path=tasks_file,
                 agent=PilotCompletionAgent(complete, {}),
                 judges={JudgeType.DETERMINISTIC: PilotJsonJudge(expected)},
+                settings_mode=PILOT_SETTINGS,
             )
     with TemporaryDirectory(prefix="metaskill-quality-pilot-") as folder:
         pilot = prepare_pilot(Path(folder) / "staged")
@@ -109,4 +115,5 @@ def run_quality_pilot(ctx, skill_path=None):
             tasks_path=pilot.tasks_file,
             agent=PilotCompletionAgent(complete, public_inputs),
             judges={JudgeType.DETERMINISTIC: pilot.judge},
+            settings_mode=PILOT_SETTINGS,
         )

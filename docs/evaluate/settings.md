@@ -30,7 +30,7 @@ The settings `evaluate` and `rank` use, set once and saved, so the user does not
 
 The settings are grouped because Hermes' pickers number rows 1 to 9 only (the classic CLI gives the 10th row `0` and later rows no number) and add an "Other" row of their own. A single list of all 15 settings left the last ones without a number, so no list holds more than 8 options (`MAX_MENU_OPTIONS`); a test checks every list.
 
-Every number has an upper bound (runs per task 20, judge retries 5, judge characters 500,000, output characters 50,000, model turns 200, session 3,600 s, parallel sessions 16; [models.md](models.md) `EvaluationConfig`), so a typo cannot start days of sessions. Setting a value to its default saves nothing: the setting is removed from the file, as `reset` does, and `show` says "(default)".
+Every number but `output_max_chars` (1 or more) has an upper bound (runs per task 100, judge retries 10, judge characters 500,000, model turns 200, session 86,400 s, parallel sessions 16; [models.md](models.md) `EvaluationConfig`), so a typo cannot start days of sessions. Setting a value to its default saves nothing: the setting is removed from the file, as `reset` does, and `show` says "(default)".
 
 A value with a cost says so where it is offered, in `show`, and after `set`: `runs_per_task` 1 reads "1 (skips Robustness, which compares at least two runs of a task)" (`VALUE_NOTES`; [evaluate-robustness.md](../evaluate-robustness.md)).
 
@@ -69,7 +69,11 @@ Not settings:
 
 `metaskill/settings/evaluate.json` under the Hermes home of the current profile (`hermes_constants.get_hermes_home()`), so each profile has its own. It has the format a `--config` file has, holding only the saved settings, so it can be passed with `--config` or shared. It is written through a temporary file and a rename.
 
-A file that cannot be read, or holds an invalid value (edited by hand), stops each evaluate or rank with an error naming the file. `/metaskill settings reset` removes it even then. Keys that are not settings are ignored with a warning.
+A file that cannot be read, or holds an invalid value (edited by hand, or saved before a limit existed), stops each evaluate or rank with an error naming the file and the setting, and the rule it breaks, but never its value, which may be long or anything at all. `set` and `reset` of one setting work on such a file, so each bad value can be fixed on its own: `set` saves the value it is given even while another saved value is still invalid, and then names that one. `/metaskill settings reset` with no setting removes an unreadable file.
+
+Keys that are not settings (a hand-edited `weights`, the user's own notes) are ignored with a warning, and kept: `set`, `reset <setting>` and `reset` leave them in the file.
+
+A part of the path that is a file, not a folder, means nothing is saved: Linux reports it as "not a directory" and Windows as "not found", and both read as no saved settings. Saving there then fails, naming the file.
 
 ## 5. Which settings a run uses
 
@@ -81,6 +85,10 @@ Later sources win, setting by setting:
 4. The command's options (`--tasks`, the output path)
 
 **Plans** ([plans.md](plans.md) 4) run with their own `config.json` and ignore the saved settings, so an approved plan always runs as it was approved. `/metaskill rank <plan> --override` (or `evaluate`) runs it with the user's settings instead, with `--config <file>` too if given; the plan's tasks are used either way. Such a run says so in its output and in the report.
+
+**The Quality pilot** (`quality-pilot`) runs with fixed settings (`settings_mode="fixed"`): the defaults only, never the saved settings, so its results do not depend on who runs it.
+
+`output_dir` and `--tasks` may start with `~`, the user's home folder, as in a shell. A relative folder is from the session's folder.
 
 ## 6. Reports
 
