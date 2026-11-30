@@ -103,7 +103,8 @@ def test_tasks_run_once_per_skill_and_efficiency_scores_them(tmp_path, harness):
                             output_path=tmp_path / "out", tasks_path=harness.tasks)
     [agent] = harness.agents
     assert len(agent.calls) == 2 * RUNS * 2  # tasks x runs x variants
-    assert result["task_runs"] == {"tasks": 2, "sessions": 2 * RUNS * 2, "errors": 0}
+    assert result["task_runs"] == {"tasks": 2, "sessions": 2 * RUNS * 2, "errors": 0,
+                                   "retried": 0}
     skill = report(result).skills[0]
     efficiency = skill.dimensions[Dimension.EFFICIENCY]
     assert efficiency.status is Status.OK and skill.scores.efficiency > 0.5
@@ -234,7 +235,9 @@ def test_runs_the_runner_cannot_make_are_errors_not_scores(tmp_path, harness):
     harness.agent_act = unavailable
     result = evaluate_skill(make_skill(tmp_path, "s"), config_path=harness.config,
                             output_path=tmp_path / "out", tasks_path=harness.tasks)
-    assert result["task_runs"] == {"tasks": 2, "sessions": 0, "errors": 2 * RUNS * 2}
+    # Hermes failing is infrastructure: each run was tried infra_retries (2) more times.
+    assert result["task_runs"] == {"tasks": 2, "sessions": 0, "errors": 2 * RUNS * 2,
+                                   "retried": 2 * RUNS * 2 * 2}
     # The response names the kind only; the message (it can hold local paths) is in the report.
     assert any("could not be made (HermesAgentUnavailable)" in w for w in result["warnings"])
     assert not any("terminal backend" in w for w in result["warnings"])

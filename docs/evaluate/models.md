@@ -70,9 +70,10 @@ Settings for one `evaluate` or `rank` call.
 | `agent_max_iterations` | `30` | Model turns the agent may take in one task session. An integer >= 1; a boolean, a float or a string is refused |
 | `agent_timeout` | `600.0` | Seconds for a whole task session, after which the session and everything it started are stopped. A number > 0, finite; `600` and `600.0` are the same limit and hash alike |
 | `max_parallel_runs` | `16` | Task sessions of one skill run at once ([runner.md](runner.md) 2.7), an integer from 1 to 16; capped at what Docker has room for, and at what the host's available memory holds at about 300 MB a session (`host.capacity`). 1 runs them one at a time. Not hashed: it changes how long runs take, not their results |
+| `infra_retries` | `2` | Times a run that infrastructure failed (Docker, Hermes or a provider, never the task or the skill) is made again ([runner.md](runner.md) 2.8). An integer from 0 to 5. Hashed |
 | `prewarm_agents` | `true` | Start the Hermes process of upcoming sessions ahead of them, so each skips Hermes' ~2 s import ([hermes_agent.md](hermes_agent.md), warm start). Costs up to `max_parallel_runs` idle Hermes processes. A boolean. Not hashed |
 
-- `hash()` returns the first 16 hex characters of a SHA-256 over every setting except `output_dir`, `tasks_path`, `max_parallel_runs` and `prewarm_agents` (so it covers `agent_max_iterations` and `agent_timeout`: a lower limit can turn a pass into a failure), since where the reports and the task file are does not affect scores (the tasks do, and the agent model is hashed). The result becomes `ReportMeta.config`.
+- `hash()` returns the first 16 hex characters of a SHA-256 over every setting (`infra_retries` included) except `output_dir`, `tasks_path`, `max_parallel_runs` and `prewarm_agents` (so it covers `agent_max_iterations` and `agent_timeout`: a lower limit can turn a pass into a failure), since where the reports and the task file are does not affect scores (the tasks do, and the agent model is hashed). The result becomes `ReportMeta.config`.
 - `to_meta(timestamp, skills, scanner_version, checks_version, clarity_rubric_version="")` builds the `ReportMeta` for a run. It sets `overall_version` to `OVERALL_VERSION` itself, since the formula belongs to the code, not to the config.
 - `from_dict` re-validates `weights` after loading them.
 
@@ -182,6 +183,7 @@ Everything evaluated for one skill.
 | `lift` | `pass_rate(with_skill) - pass_rate(baseline)`, in `[-1, 1]` (evaluate.md 4.1), or `None` if no tasks ran, as `0` would say the skill adds nothing. Checked on construction; NaN is refused |
 | `dimensions` | `{Dimension: DimensionStatus}` |
 | `tests`, `rubric`, `findings` | All `TestResult`s, `RubricRating`s and `Finding`s for the skill |
+| `retries` | `RetriedAttempt`s: tries infrastructure failed and that were made again ([runner.md](runner.md) 2.8). Never scored. Left out of `to_dict()` when empty |
 
 ### `ReportMeta`
 

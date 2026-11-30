@@ -68,8 +68,8 @@ def no_waiting(monkeypatch):
     return slept
 
 
-def config(runs=3, parallel=4):
-    return EvaluationConfig(runs_per_task=runs, max_parallel_runs=parallel)
+def config(runs=3, parallel=4, **kwargs):
+    return EvaluationConfig(runs_per_task=runs, max_parallel_runs=parallel, **kwargs)
 
 
 def jittery(prompt, skill, workdir):
@@ -321,10 +321,15 @@ def test_a_session_still_limited_after_every_attempt_is_an_error(skill, tmp_path
     assert no_waiting[:3] == [5.0, 10.0, 20.0]
 
 
-def test_other_provider_failures_are_not_retried(skill, tmp_path, no_waiting):
+def test_other_provider_failures_are_tried_again_without_a_pause(skill, tmp_path, no_waiting):
+    # Infrastructure, so config.infra_retries more tries each (runner.md 2.8), but no backoff.
     agent = FakeAgent(lambda p, s, w: (_ for _ in ()).throw(HermesAgentUnavailable("billing")))
     result = run_tasks(skill, [task("a")], agent, config=config(runs=1, parallel=1), run_dir=tmp_path)
-    assert len(agent.calls) == 2 and len(result.errors) == 2 and no_waiting == []
+    assert len(agent.calls) == 2 * 3 and len(result.errors) == 2 and no_waiting == []
+    agent = FakeAgent(lambda p, s, w: (_ for _ in ()).throw(HermesAgentUnavailable("billing")))
+    result = run_tasks(skill, [task("a")], agent, config=config(runs=1, parallel=1, infra_retries=0),
+                       run_dir=tmp_path)
+    assert len(agent.calls) == 2 and len(result.errors) == 2 and result.retries == []
 
 
 def test_a_hermes_rate_limit_is_flagged_and_billing_is_not():
