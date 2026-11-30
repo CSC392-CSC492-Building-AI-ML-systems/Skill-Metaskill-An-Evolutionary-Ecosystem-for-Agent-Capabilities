@@ -32,8 +32,8 @@ Running tasks also needs Python 3.12.11, 3.13.4 or later, and enough memory for 
 ```text
 /metaskill generalize <skill>
 /metaskill personalize <skill> --config <file>
-/metaskill evaluate <skill>
-/metaskill rank <skill>, <skill>
+/metaskill evaluate <skill> [--tasks <file>] [--config <file>] [--preview]
+/metaskill rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview]
 /metaskill skills [text]
 /metaskill stop
 /metaskill settings
@@ -42,6 +42,8 @@ Running tasks also needs Python 3.12.11, 3.13.4 or later, and enough memory for 
 /metaskill plans
 /metaskill rank <plan>
 ```
+
+Without tasks, Quality, Robustness and Efficiency are skipped, so no skill is ranked: give a task file with `--tasks`, or make a plan. `--preview` says what a call would run (sessions, models) and runs nothing.
 
 **Evaluation plans** save writing a task file by hand. `configure` has a model draft tasks for the skills, checks them in the sandbox and shows every check command; after you review the files, `approve` them, then `rank <plan>` (or `evaluate <plan>` for one skill) runs the same tasks every time ([docs/evaluate/plans.md](docs/evaluate/plans.md)).
 

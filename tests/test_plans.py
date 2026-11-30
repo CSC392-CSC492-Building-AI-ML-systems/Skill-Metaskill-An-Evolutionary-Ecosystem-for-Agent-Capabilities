@@ -661,3 +661,12 @@ def test_configure_takes_a_folder_with_two_dashes_in_its_name(command, tmp_path)
     (folder / "SKILL.md").write_text("# s\n", encoding="utf-8")
     assert "Usage:" not in command("configure my--skill")
     assert "Usage:" in command("configure my--skill --bogus")
+
+
+def test_a_plan_can_be_previewed(command, skills, tmp_path):
+    command("configure skills/adder, skills/summer --name Sums")
+    assert "is a draft" in command("rank Sums --preview")  # approval is not skipped
+    command("approve Sums")
+    output = command("rank Sums --preview")
+    assert "Preview: nothing was run." in output and "agent sessions" in output
+    assert not list(tmp_path.rglob("ranked-evaluation.json"))

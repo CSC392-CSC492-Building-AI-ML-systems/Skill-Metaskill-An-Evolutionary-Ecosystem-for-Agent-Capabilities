@@ -25,13 +25,16 @@ SKILL_HELP = (
     "or a path. /metaskill skills [text] lists the ones you can use."
 )
 USAGE = (
-    "usage: /metaskill evaluate <skill> [--tasks <file>] [--quality-pilot] | rank <skill>, <skill> [--tasks <file>] | "
+    "usage: /metaskill evaluate <skill> [--tasks <file>] [--config <file>] [--preview] [--quality-pilot] | "
+    "rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview] | "
     "generalize <skill> | "
     "personalize <skill> --config <file> | skills [text] | quality-pilot | "
     "stop (stops running evaluations; Ctrl-C does not) | "
     "settings [show | set <setting> <value> | reset [<setting>]] (evaluate's settings)\n"
     "Plans: configure <skill>, <skill> [--name <name>] [--note <text>] | approve <plan> | plans | "
-    f"evaluate <plan> | rank <plan> (a plan is its name or ID)\n{SKILL_HELP}"
+    "evaluate <plan> | rank <plan> (a plan is its name or ID)\n"
+    "--preview says what evaluate or rank would run, and runs nothing\n"
+    f"{SKILL_HELP}"
 )
 
 # operation -> (module, entry point)
@@ -235,7 +238,7 @@ def _list_skills(text, cwd):
 
 
 def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tasks_path=None,
-        plan_id=None, settings_mode=None):
+        plan_id=None, settings_mode=None, preview=False):
     """Validate arguments, route to the pipeline, and return a response dict."""
     if operation not in _ENTRY_POINTS:
         return _error(operation, f"unknown operation; expected one of {', '.join(_ENTRY_POINTS)}")
@@ -282,6 +285,8 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
             kwargs["plan_id"] = plan_id
         if settings_mode:  # evaluate.SETTINGS_MODES: user, plan, override or fixed
             kwargs["settings_mode"] = settings_mode
+        if preview:
+            kwargs["preview"] = True
     else:
         # From the resolved path: skill_path can be a list, which has no name to take.
         default = os.path.join(cwd, default_output_path(operation, target))
@@ -308,7 +313,43 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
     response.update(result or {})
     response["operation"] = operation
     response["elapsed_seconds"] = elapsed
+    # One skill evaluated with no tasks, which a task file beside it could have given. For
+    # rank, every skill must run the same tasks, so none is picked for the user.
+    if (operation == "evaluate" and not tasks_path and not preview
+            and response["status"] == "ok" and "task_runs" not in response):
+        response["hints"] = _task_file_hints(paths[0], config_path)
+        if not response["hints"]:
+            del response["hints"]
     return response
+
+
+def _task_file_hints(skill, config_path):
+    """What to tell the user about a task file beside or inside `skill` (a folder or its
+    SKILL.md). Nothing runs it: task runs are paid model calls, and the file holds check
+    commands, so the user reads it and chooses."""
+    try:
+        module = "metaskill.evaluate.first_run"
+        if __package__:
+            module = f"{__package__}.{module}"
+        folder, name = os.path.split(skill.rstrip("/" + os.sep))
+        if name.lower() != "skill.md":
+            folder = skill
+        found, inside = importlib.import_module(module).find_task_file(folder)
+    except Exception:  # a hint must not cost the result
+        return []
+    hints = []
+    if found is not None:
+        config = f' --config "{config_path}"' if config_path else ""
+        hints.append(
+            f"There is a task file beside this skill, which was not run: {found}. Read it, "
+            "then see what running it would do with: /metaskill evaluate "
+            f'"{folder}" --tasks "{found}"{config} --preview')
+    elif inside is not None:
+        hints.append(
+            f"There is a task file inside this skill's folder, which cannot be used: {inside}. "
+            "The agent would read the checks there. Move it outside the folder, then pass it "
+            "with --tasks <file>.")
+    return [_printable(hint).replace("\n", " ") for hint in hints]
 
 
 def metaskill(args, ctx=None, **kwargs):
@@ -363,6 +404,15 @@ def _parse_command(request):
     return operation, skills.strip("\"'"), options.get("config"), options.get("tasks")
 
 
+_PREVIEW = re.compile(r"\s+--preview(?=\s|$)")
+
+
+def _take_preview(request):
+    """(request without `--preview`, whether it was there)."""
+    rest, found = _PREVIEW.subn("", request)
+    return rest, bool(found)
+
+
 def _parse_evaluate_command(request):
     """Parse evaluation options while preserving quoted Windows paths."""
     import argparse
@@ -382,7 +432,8 @@ def _parse_evaluate_command(request):
             raise ValueError("Unknown evaluation option or extra argument.")
     except (ValueError, argparse.ArgumentError, SystemExit):
         raise ValueError(
-            "Usage: /metaskill evaluate <skill> [--config <file>] [--tasks <file>] [--quality-pilot]"
+            "Usage: /metaskill evaluate <skill> [--config <file>] [--tasks <file>] [--preview] "
+            "[--quality-pilot]"
         ) from None
     return (
         ("evaluate", " ".join(part.strip("\"'") for part in args.skill),
@@ -530,11 +581,13 @@ def _run_plan(operation, reference, plan_id, extra, ctx, cwd):
         hint = "" if reference == plan_id else f" For the plan, use its ID: {plan_id}."
         return (f"{reference} is both a skill and a plan, so nothing was run.{hint} For the "
                 f"skill, give a path such as ./{reference}.")
+    extra, preview = _take_preview(f" {extra}")
     override, user_config = _plan_options(extra)
     if override is None:
         return (f"A plan brings its own tasks and settings: /metaskill {operation} {reference} "
                 "takes nothing else, but --override to run it with your settings "
-                "(/metaskill settings), with --config <file> if you like.")
+                "(/metaskill settings), with --config <file> if you like, and --preview to "
+                "see what it would run.")
     plans = _plans_module()
     try:
         plan, warnings = plans.ready(plan_id, operation)
@@ -545,7 +598,7 @@ def _run_plan(operation, reference, plan_id, extra, ctx, cwd):
     result = run(operation, paths if operation == "rank" else paths[0],
                  config_path=user_config if override else str(plan.folder / "config.json"),
                  ctx=ctx, tasks_path=str(plan.folder / "tasks.json"), plan_id=plan.id,
-                 settings_mode="override" if override else "plan")
+                 settings_mode="override" if override else "plan", preview=preview)
     result["warnings"] = [*warnings, *result.get("warnings", [])]
     heading = (f"Plan {plan.id}, with your settings instead of the plan's (--override)"
                if override else f"Plan {plan.id}")
@@ -645,6 +698,8 @@ def _summary(result, paths=()):
     paths are the skills that ran."""
     if result["status"] == "error":
         lines = [f"metaskill {result['operation']} failed: {result['error']}"]
+    elif result.get("preview"):
+        lines = ["Preview: nothing was run.", *map(_printable, result["preview"])]
     else:
         lines = [_scanned(paths)] if paths else []
         lines.append(_plain(result["table"]) if result.get("table")
@@ -657,8 +712,9 @@ def _summary(result, paths=()):
         lines.append(f"{label}: {missing['package']}" + (f" ({how})" if how else ""))
     if result.get("unresolved"):
         lines.append(f"Unresolved: {len(result['unresolved'])}")
+    lines += result.get("hints", [])
     lines += _saved(result.get("artifacts", []))
-    if isinstance(result.get("elapsed_seconds"), (int, float)):
+    if not result.get("preview") and isinstance(result.get("elapsed_seconds"), (int, float)):
         lines.append(f"Took {_duration(result['elapsed_seconds'])}.")
     return "\n".join(lines)
 
@@ -765,7 +821,9 @@ def make_command_handler(ctx):
                     return _run_plan(command, *planned, ctx, cwd)
             if request in _ENTRY_POINTS:
                 return f"metaskill {request}: which skill?\n{SKILL_HELP}\n{where}"
-            quality_pilot = False
+            quality_pilot, preview = False, False
+            if command in EVALUATION:
+                request, preview = _take_preview(request)
             if command == "evaluate":
                 try:
                     parsed, quality_pilot = _parse_evaluate_command(request)
@@ -782,6 +840,8 @@ def make_command_handler(ctx):
                 if quality_pilot:
                     if config_path or tasks_path:
                         return "The Quality pilot uses fixed settings; omit --config and --tasks."
+                    if preview:
+                        return "The Quality pilot has no preview; omit --preview."
                     module = "metaskill.evaluate.golden.hermes_pilot"
                     if __package__:
                         module = f"{__package__}.{module}"
@@ -790,7 +850,7 @@ def make_command_handler(ctx):
                               "operation": "evaluate"}
                     return "Text-only Quality pilot (no agent tools).\n" + _summary(result, paths)
                 result = run(operation, target, config_path=config_path, ctx=ctx,
-                             tasks_path=tasks_path)
+                             tasks_path=tasks_path, preview=preview)
                 return _summary(result, paths)
             if len(request.split()) == 1:
                 return _one_word(request, where)
