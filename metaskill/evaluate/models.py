@@ -44,8 +44,9 @@ MAX_JUDGE_RETRIES = 10
 # 1e10 s raises OverflowError on Linux), and no task session needs longer.
 MAX_AGENT_TIMEOUT = 86_400.0
 # Why a task dimension is skipped, and the ways out: the user sees it in the report's notes.
-NO_TASKS = ("no tasks were given: add --tasks <file> (the tool's tasks_path), or draft them "
-            "with /metaskill configure <skill>")
+# The same text for each task dimension, so a ranking's note names them together.
+NO_TASKS = ("needs task runs; no tasks were given: add --tasks <file>, or draft them with "
+            "/metaskill configure <skill>")
 SANDBOX_MEMORY = "512m"  # the sandbox's memory limit, which its run folder counts against
 
 

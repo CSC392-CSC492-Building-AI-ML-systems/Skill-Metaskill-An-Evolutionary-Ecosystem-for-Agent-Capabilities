@@ -6,8 +6,10 @@ Nothing here runs a task or calls a model.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
+from ..links import is_link
 from .models import EvaluationConfig, JudgeType, SafetyTier, Task
 from .tasks import TaskError, load_tasks
 
@@ -51,23 +53,40 @@ def find_task_file(skill: Path) -> tuple[Path | None, Path | None]:
 
 
 def _only_skill(skill: Path) -> bool:
-    """Whether `skill` is the only skill in its folder, and that folder is not one itself."""
+    """Whether `skill` is the only skill in its folder, and that folder is not one itself.
+    A linked folder beside it counts as another skill: it is not looked into (links.py), and
+    it may be one. Files are passed over without a further look, so a big folder is quick."""
     parent = skill.parent
     if (parent / "SKILL.md").is_file():
         return False
-    return not any(child != skill and (child / "SKILL.md").is_file()
-                   for child in (p.resolve() for p in parent.iterdir()))
+    own = os.path.normcase(skill.name)
+    with os.scandir(parent) as entries:
+        for entry in entries:
+            if os.path.normcase(entry.name) == own or not entry.is_dir():
+                continue
+            if is_link(entry.path) or os.path.isfile(os.path.join(entry.path, "SKILL.md")):
+                return False
+    return True
 
 
-def preview(skills: list[str], config: EvaluationConfig, tasks: list[Task] | None) -> list[str]:
+def preview(skills: list[str], config: EvaluationConfig, tasks: list[Task] | None,
+            judge_available: bool) -> list[str]:
     """What evaluate or rank would do with these settings, in lines for the user.
-    `skills` are the names of the skills that load; `tasks` is None with no task file."""
+    `skills` are the names of the skills that load; `tasks` is None with no task file;
+    `judge_available` is whether Hermes gives model access for the judge."""
     lines = [f"{len(skills)} skill(s): {', '.join(skills)}"]
     if tasks is None:
         lines.append("No task file: no agent sessions, and Quality, Robustness and Efficiency "
                      "would be skipped. Add --tasks <file>, or draft tasks with "
                      "/metaskill configure <skill>.")
     else:
+        # Without a judge, the runner makes no run of a task that has an LLM check.
+        unjudged = [] if judge_available else [
+            t for t in tasks if any(c.judge is JudgeType.LLM for c in t.checks)]
+        tasks = [t for t in tasks if t not in unjudged]
+        if unjudged:
+            lines.append(f"{len(unjudged)} task(s) with LLM checks would not run: no judge "
+                         "model is available here.")
         runs = config.runs_per_task
         each = len(tasks) * 2 * runs  # one skill's sessions: with and without it
         sessions = each * len(skills)
@@ -85,10 +104,14 @@ def preview(skills: list[str], config: EvaluationConfig, tasks: list[Task] | Non
                          "checks.")
         lines.append("A session ended by a rate limit or a passing infrastructure failure is "
                      "made again, which adds sessions.")
-    judge = _model(config.judge_provider, config.judge_model)
-    deep = (", and the deep safety tier makes model calls for each skill"
-            if config.safety_tier is SafetyTier.DEEP else "")
-    lines.append(f"Clarity asks the judge ({judge}) about each skill{deep}.")
+    deep = config.safety_tier is SafetyTier.DEEP
+    if judge_available:
+        judge = _model(config.judge_provider, config.judge_model)
+        also = ", and the deep safety tier makes model calls for each skill" if deep else ""
+        lines.append(f"Clarity asks the judge ({judge}) about each skill{also}.")
+    else:
+        also = ", and the deep safety tier would run without its LLM review" if deep else ""
+        lines.append(f"No judge model is available here, so Clarity would be skipped{also}.")
     return lines
 
 

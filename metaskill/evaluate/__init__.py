@@ -245,7 +245,8 @@ def _preview(paths: list[str | Path], config_path: str | Path | None,
     if not names:
         return {"status": "error", "error": "no skill could be evaluated",
                 "warnings": warnings}
-    return {"status": "ok", "preview": first_run.preview(names, config, tasks),
+    judge = _judge(ctx, config) is not None  # made, not called
+    return {"status": "ok", "preview": first_run.preview(names, config, tasks, judge),
             "warnings": warnings}
 
 
@@ -755,7 +756,7 @@ def _score(dimension: Dimension, skill: Skill, config: EvaluationConfig,
         if dimension in TASK_DIMENSIONS:
             if runs is None:
                 return DimensionScore(dimension, None, Status.SKIPPED, reason="Not scored",
-                                      detail=f"{dimension.value} needs task runs; {NO_TASKS}")
+                                      detail=NO_TASKS)
             return scorer.score_runs(skill, config, runs)
         extra: dict[str, Any] = {"judge": judge} if dimension in JUDGED else {}
         if dimension in TASKED and task:

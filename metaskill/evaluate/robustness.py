@@ -84,7 +84,7 @@ class TaskConsistency:
 def score(skill: Skill, config: EvaluationConfig, llm: Any = None) -> DimensionScore:
     """Robustness without task runs: skipped. Evaluate calls score_runs when it ran tasks."""
     return _unscored(Status.SKIPPED,
-                     f"robustness needs task runs; {NO_TASKS}")
+                     NO_TASKS)
 
 
 def score_runs(skill: Skill, config: EvaluationConfig, runs: RunnerResult) -> DimensionScore:

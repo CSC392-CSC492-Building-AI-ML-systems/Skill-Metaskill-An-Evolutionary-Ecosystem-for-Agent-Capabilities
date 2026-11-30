@@ -46,8 +46,17 @@ def write_tasks(path, data=TASKS):
     return path
 
 
-def command(tmp_path):
-    ctx = SimpleNamespace(session_cwd=lambda: str(tmp_path), llm=None)
+def command(tmp_path, llm=object(), sent=None):
+    """The /metaskill handler. `llm` stands for Hermes' model access, never called by a
+    preview; what goes to the agent is added to `sent`."""
+    def inject_message(message):
+        if sent is None:
+            raise AssertionError(f"sent to the agent: {message}")
+        sent.append(message)
+        return True
+
+    ctx = SimpleNamespace(session_cwd=lambda: str(tmp_path), llm=llm,
+                          inject_message=inject_message)
     return tools.make_command_handler(ctx)
 
 
@@ -61,7 +70,7 @@ def test_each_task_dimension_names_both_ways_to_give_tasks(tmp_path):
         dimensions = Report.from_dict(json.load(f)).skills[0].dimensions
     for dimension in (Dimension.QUALITY, Dimension.ROBUSTNESS, Dimension.EFFICIENCY):
         detail = dimensions[dimension].detail
-        assert detail.startswith(f"{dimension.value} needs task runs; no tasks were given")
+        assert detail.startswith("needs task runs; no tasks were given")
         assert "--tasks <file>" in detail and "/metaskill configure <skill>" in detail
 
 
@@ -168,7 +177,8 @@ def test_a_preview_counts_the_sessions_and_judge_calls_and_makes_nothing(tmp_pat
     config.write_text(json.dumps({"runs_per_task": 4, "agent_model": "m",
                                   "safety_tier": "deep"}), encoding="utf-8")
     result = rank_skills(skills, tasks_path=tasks, config_path=config,
-                         output_path=tmp_path / "out", preview=True)
+                         output_path=tmp_path / "out", preview=True,
+                         ctx=SimpleNamespace(llm=object()))
     text = "\n".join(result["preview"])
     # 2 tasks x 4 runs x 2 variants x 2 skills; one LLM check x 4 x 2 x 2.
     assert "32 agent sessions" in text and "16 judge calls" in text
@@ -180,6 +190,7 @@ def test_a_preview_counts_the_sessions_and_judge_calls_and_makes_nothing(tmp_pat
 def test_a_preview_without_tasks_says_what_would_be_skipped(tmp_path):
     make_skill(tmp_path, "s")
     output = command(tmp_path)("evaluate s --preview")
+    assert "would be skipped" in output
     assert output.startswith("Preview: nothing was run.")
     assert "No task file: no agent sessions" in output and "Clarity asks the judge" in output
     assert "Saved" not in output and not (tmp_path / "evaluation-reports").exists()
@@ -212,3 +223,68 @@ def test_the_quality_pilot_has_no_preview(tmp_path):
     make_skill(tmp_path, "s")
     output = command(tmp_path)("evaluate s --quality-pilot --preview")
     assert output == "The Quality pilot has no preview; omit --preview."
+
+
+@pytest.mark.parametrize("line", [
+    "evaluate s --tasks tasks.json --tasks tasks.json --preview",
+    "rank s --preview --tasks tasks.json --tasks tasks.json",
+    "rank s --config c.json --config c.json --preview",
+    "evaluate s --tasks tasks.json --tasks tasks.json --preview=yes",
+    "rank s --tasks tasks.json --tasks tasks.json --Preview",
+    "rank s --tasks tasks.json --tasks tasks.json \u2014preview",
+])
+def test_a_preview_that_cannot_be_read_never_goes_to_the_agent(tmp_path, line):
+    make_skill(tmp_path, "s")
+    write_tasks(tmp_path / "tasks.json")
+    sent = []
+    output = command(tmp_path, sent=sent)(line)
+    assert sent == [] and output.startswith("Nothing was run. To preview:")
+
+
+@pytest.mark.parametrize("operation", ["evaluate", "rank"])
+def test_a_preview_with_no_skill_asks_which(tmp_path, operation):
+    assert f"metaskill {operation}: which skill?" in command(tmp_path)(f"{operation} --preview")
+
+
+def test_preview_before_the_skill(tmp_path):
+    make_skill(tmp_path, "s")
+    assert command(tmp_path)("evaluate --preview s").startswith("Preview: nothing was run.")
+
+
+def test_task_files_beside_and_inside_a_skill_are_both_named(tmp_path):
+    skill = make_skill(tmp_path / "demo", "skill")
+    write_tasks(tmp_path / "demo" / "tasks.json")
+    write_tasks(skill / "tasks.json")
+    output = command(tmp_path)("evaluate demo/skill")
+    assert "task file beside this skill" in output
+    assert "inside this skill's folder, which cannot be used" in output
+
+
+def test_the_ranking_names_the_task_dimensions_together(tmp_path):
+    make_skill(tmp_path, "s")
+    output = command(tmp_path, llm=None)("rank s")
+    assert "quality, robustness, efficiency (skipped: needs task runs;" in output
+    assert output.count("--tasks <file>") == 1
+
+
+def test_a_preview_without_a_judge_says_what_would_not_run(tmp_path):
+    make_skill(tmp_path, "s")
+    write_tasks(tmp_path / "tasks.json")
+    config = tmp_path / "c.json"
+    config.write_text('{"safety_tier": "deep"}', encoding="utf-8")
+    output = command(tmp_path, llm=None)("evaluate s --tasks tasks.json --config c.json --preview")
+    # One of the two tasks has an LLM check: 1 task x 3 runs x 2 variants.
+    assert "1 task(s) with LLM checks would not run" in output and "6 agent sessions" in output
+    assert "judge calls" not in output and "Clarity would be skipped" in output
+    assert "without its LLM review" in output
+
+
+def test_a_linked_folder_beside_the_skill_counts_as_another(tmp_path):
+    skill = make_skill(tmp_path / "demo", "skill")
+    write_tasks(tmp_path / "demo" / "tasks.json")
+    other = make_skill(tmp_path / "elsewhere", "other")
+    try:
+        (tmp_path / "demo" / "linked").symlink_to(other, target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot create symlinks here")
+    assert find_task_file(skill) == (None, None)

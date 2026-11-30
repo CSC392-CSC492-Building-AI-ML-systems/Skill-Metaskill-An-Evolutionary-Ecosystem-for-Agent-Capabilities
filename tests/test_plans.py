@@ -667,6 +667,7 @@ def test_a_plan_can_be_previewed(command, skills, tmp_path):
     command("configure skills/adder, skills/summer --name Sums")
     assert "is a draft" in command("rank Sums --preview")  # approval is not skipped
     command("approve Sums")
+    assert "Preview: nothing was run." in command("rank --preview Sums")
     output = command("rank Sums --preview")
     assert "Preview: nothing was run." in output and "agent sessions" in output
     assert not list(tmp_path.rglob("ranked-evaluation.json"))

@@ -344,7 +344,7 @@ def _task_file_hints(skill, config_path):
             f"There is a task file beside this skill, which was not run: {found}. Read it, "
             "then see what running it would do with: /metaskill evaluate "
             f'"{folder}" --tasks "{found}"{config} --preview')
-    elif inside is not None:
+    if inside is not None:
         hints.append(
             f"There is a task file inside this skill's folder, which cannot be used: {inside}. "
             "The agent would read the checks there. Move it outside the folder, then pass it "
@@ -405,6 +405,12 @@ def _parse_command(request):
 
 
 _PREVIEW = re.compile(r"\s+--preview(?=\s|$)")
+# Anything that was meant as the flag, whether or not it was read as one: `--preview=yes`,
+# or the dash a phone writes for two hyphens.
+_PREVIEW_MEANT = re.compile(r"(?:--|[\u2013\u2014])preview", re.IGNORECASE)
+_PREVIEW_USAGE = ("Nothing was run. To preview: /metaskill evaluate <skill> [--tasks <file>] "
+                  "[--config <file>] --preview, or rank <skill>, <skill> with the same options "
+                  "(each once).")
 
 
 def _take_preview(request):
@@ -574,14 +580,13 @@ def _plan_request(rest, cwd):
     return None if plan_id is None else (reference, plan_id, extra)
 
 
-def _run_plan(operation, reference, plan_id, extra, ctx, cwd):
+def _run_plan(operation, reference, plan_id, extra, ctx, cwd, preview=False):
     """`/metaskill evaluate|rank <plan>`: run an approved plan."""
     if os.path.exists(_in_session(cwd, reference)) or any(
             reference.casefold() in names for _, _, names in _installed_skills()):
         hint = "" if reference == plan_id else f" For the plan, use its ID: {plan_id}."
         return (f"{reference} is both a skill and a plan, so nothing was run.{hint} For the "
                 f"skill, give a path such as ./{reference}.")
-    extra, preview = _take_preview(f" {extra}")
     override, user_config = _plan_options(extra)
     if override is None:
         return (f"A plan brings its own tasks and settings: /metaskill {operation} {reference} "
@@ -812,18 +817,22 @@ def make_command_handler(ctx):
                 if rest.strip():
                     return "Usage: /metaskill plans"
                 return _list_plans()
+            # Taken out first, wherever it is, so that it never hides a skill or a plan.
+            preview, preview_meant = False, False
             if command in EVALUATION:
+                preview_meant = _PREVIEW_MEANT.search(rest) is not None
+                rest, preview = _take_preview(f" {rest}")
+                rest = rest.strip()
+                request = f"{command} {rest}".strip()
                 try:
-                    planned = _plan_request(rest.strip(), cwd)
+                    planned = _plan_request(rest, cwd)
                 except _plans_module().PlanError as e:
                     return f"metaskill {command} failed: {e}"
                 if planned:
-                    return _run_plan(command, *planned, ctx, cwd)
+                    return _run_plan(command, *planned, ctx, cwd, preview)
             if request in _ENTRY_POINTS:
                 return f"metaskill {request}: which skill?\n{SKILL_HELP}\n{where}"
-            quality_pilot, preview = False, False
-            if command in EVALUATION:
-                request, preview = _take_preview(request)
+            quality_pilot = False
             if command == "evaluate":
                 try:
                     parsed, quality_pilot = _parse_evaluate_command(request)
@@ -852,6 +861,9 @@ def make_command_handler(ctx):
                 result = run(operation, target, config_path=config_path, ctx=ctx,
                              tasks_path=tasks_path, preview=preview)
                 return _summary(result, paths)
+            # A preview is free; the agent, asked instead, could start paid task runs.
+            if preview_meant:
+                return _PREVIEW_USAGE
             if len(request.split()) == 1:
                 return _one_word(request, where)
             if not ctx.inject_message(f"Use the metaskill tool to: {request}"):

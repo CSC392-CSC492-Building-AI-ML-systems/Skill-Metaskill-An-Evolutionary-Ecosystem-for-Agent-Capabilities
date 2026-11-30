@@ -41,7 +41,7 @@ def score(skill: Skill, config: EvaluationConfig, llm: Any = None) -> DimensionS
     """Efficiency without task runs: skipped. Evaluate calls score_runs when it ran tasks."""
     return DimensionScore(
         Dimension.EFFICIENCY, None, Status.SKIPPED, reason="Not scored",
-        detail=f"efficiency needs task runs; {NO_TASKS}")
+        detail=NO_TASKS)
 
 
 def score_runs(skill: Skill, config: EvaluationConfig, runs: RunnerResult) -> DimensionScore:
