@@ -64,6 +64,8 @@ plugins:
       allow_gateway_injection: true
 ```
 
+`personalize` fills a generalized skill's placeholders from a JSON config and writes a new copy; the config format, every error and the safety rules are in [docs/personalize.md](docs/personalize.md).
+
 `evaluate` and `rank` print a table and write a report to `evaluation-reports/[timestamp]/`. Only the Safety dimension is built so far. The others are left empty, so every skill is listed as unranked and none is recommended ([docs/evaluate.md](docs/evaluate.md), section 7).
 
 ### Optional add-on: Cisco skill scanner
