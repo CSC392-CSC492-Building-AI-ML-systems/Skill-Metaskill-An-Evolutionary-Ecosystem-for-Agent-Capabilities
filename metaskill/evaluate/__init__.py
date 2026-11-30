@@ -226,7 +226,23 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
         # Before any warm child starts: they would count as used memory (host.py).
         host_room = host.capacity()
         _prewarm(agent, config, tasks, sandbox, host_room)  # starts while the check below runs
-        problem = _check_agent(agent, sandbox)
+        # /metaskill stop during the check: cancel the agent, which kills the check's
+        # Hermes process and the warm children, rather than wait for it (up to
+        # agent_timeout if it hangs). The check then fails, which is the stop, not a
+        # problem with the agent.
+        cancel_agent = getattr(agent, "cancel", None)
+
+        def stop_check() -> None:
+            if callable(cancel_agent):
+                cancel_agent()
+
+        watcher = cancel.watch(stop_check) if callable(cancel_agent) else None
+        try:
+            problem = _check_agent(agent, sandbox)
+        finally:
+            if watcher is not None:
+                watcher.close()
+        cancel.check()  # stopped during the check: no runs, no report
         if problem:  # one clear error now, not one per run
             return {"status": "error",
                     "error": clean(f"the task agent (Hermes) could not be set up, so nothing was "

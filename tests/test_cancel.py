@@ -204,6 +204,48 @@ def test_a_stopped_evaluate_stops_as_a_rank_does(tmp_path, monkeypatch):
     assert all(w.closed for w in sandbox.opened) and agent.cancelled >= 1
 
 
+def test_a_stop_during_the_agent_check_cancels_it_at_once(tmp_path, monkeypatch):
+    # The pre-flight check (HermesAgent.check) can hang up to agent_timeout: a stop must
+    # kill it, and say the call stopped, not that the agent could not be set up.
+    import json
+
+    import metaskill.evaluate as evaluate
+    from metaskill.evaluate.hermes_agent import HermesAgentUnavailable
+    from test_evaluate_tasks import ReadySandbox, make_skill
+
+    class HangingCheck(BlockingAgent):
+        def __init__(self):
+            super().__init__()
+            self.checking = threading.Event()
+
+        def check(self, workspace):
+            self.checking.set()
+            if not self.stop.wait(30):
+                raise AssertionError("the check was never cancelled")
+            raise HermesAgentUnavailable("the Hermes check exited -9 without a result")
+
+    agent = HangingCheck()
+    sandbox = ReadySandbox()
+    monkeypatch.setattr(evaluate, "_make_agent", lambda config: agent)
+    monkeypatch.setattr(evaluate, "_make_sandbox", lambda config: sandbox)
+    tasks = tmp_path / "evals" / "tasks.json"
+    tasks.parent.mkdir()
+    tasks.write_text(json.dumps({"tasks": [
+        {"task_id": "t1", "description": "d", "prompt": "p",
+         "checks": [{"judge": "deterministic", "kind": "file_exists", "target": "x"}]}]}))
+    threading.Thread(target=lambda: (agent.checking.wait(10), cancel.stop_all()),
+                     daemon=True).start()
+    start = time.monotonic()
+    result = evaluate.evaluate_skill(make_skill(tmp_path, "a"), output_path=tmp_path / "out",
+                                     tasks_path=tasks)
+    assert time.monotonic() - start < 10
+    assert result["status"] == "error" and result["stopped"] is True
+    assert "could not be set up" not in result["error"]
+    assert agent.cancelled >= 1 and agent.calls == []  # no session ran
+    assert all(w.closed for w in sandbox.opened)
+    assert not (tmp_path / "out").exists() or not list((tmp_path / "out").rglob("*.json"))
+
+
 def test_the_stop_command_reports_what_it_stopped():
     import tools
 

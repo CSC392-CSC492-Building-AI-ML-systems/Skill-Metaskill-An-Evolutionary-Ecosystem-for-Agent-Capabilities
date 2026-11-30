@@ -636,6 +636,29 @@ def test_call_gives_up_after_its_attempts():
     assert len(tries) == 3
 
 
+def test_a_call_limited_for_a_whole_minute_outlasts_it():
+    # With 4 tries a call paused 5, 10 and 20 s and gave up at 35 s, inside the window.
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    gate = Backoff(sleep=sleep, clock=lambda: now[0], jitter=0)
+
+    def limited_for_a_minute():
+        if now[0] < 60:
+            raise RateLimitError("429")
+        return "ok"
+
+    assert gate.call(limited_for_a_minute) == "ok"
+    # Its pauses alone outlast a minute-long window with room to spare.
+    total, delay = 0.0, backoff_module.INITIAL_DELAY
+    for _ in range(backoff_module.ATTEMPTS - 1):
+        total += min(delay, backoff_module.MAX_DELAY)
+        delay *= 2
+    assert total >= 2 * 60
+
+
 def test_a_backed_off_llm_retries_ctx_llm_and_passes_the_rest_through():
     class Llm:
         name = "ctx.llm"

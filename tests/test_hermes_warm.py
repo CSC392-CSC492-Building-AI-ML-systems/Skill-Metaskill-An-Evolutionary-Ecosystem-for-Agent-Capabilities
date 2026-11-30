@@ -96,6 +96,34 @@ def test_the_child_gives_up_on_eof_or_when_idle_too_long():
         never.released.set()
 
 
+def test_a_warm_child_past_its_idle_limit_exits_with_no_request():
+    # A real process with stdin left open, as the parent keeps it: the reader thread is
+    # still blocked in readline at exit, which made Python abort (-6) instead of exiting.
+    import subprocess
+
+    script = (
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('hermes_child', sys.argv[1])\n"
+        "child = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(child)\n"
+        "child.WARM_IDLE = 0.3\n"
+        "child.preload = lambda: None  # no Hermes here\n"
+        "sys.exit(child.main(['hermes_child', child.WARM]))\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", script, hermes_child.__file__],
+                            stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        code = proc.wait(timeout=30)  # stdin stays open: no EOF, only the idle limit ends it
+        stderr = proc.stderr.read()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdin.close()
+        proc.stderr.close()
+    assert code == hermes_child.NO_REQUEST, stderr.decode(errors="replace")
+    assert b"Fatal Python error" not in stderr
+
+
 def test_preload_skips_what_will_not_import(monkeypatch):
     monkeypatch.setattr(hermes_child, "_PRELOAD", ("json", "no_such_module_anywhere"))
     hermes_child.preload()  # no raise: the session reports it, as a cold one would
