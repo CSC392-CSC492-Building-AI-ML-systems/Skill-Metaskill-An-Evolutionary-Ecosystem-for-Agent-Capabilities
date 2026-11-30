@@ -85,7 +85,7 @@ they contain a recognized script shebang.
 
 **Limits (v1 defaults):** at most 500 files, 1 MiB per file, and 25 MiB total. A file over the size limit is skipped and listed in the findings report. A project over the file-count or total-size limit is rejected with a clear error rather than partially scanned.
 
-Ignore version-control internals, caches, generated output, and binary files by default. List unsupported files in the findings report. Symlinks are never followed. They, and any path resolving outside the selected root, are skipped and listed in the findings report.
+Ignore version-control internals, caches, generated output, and binary files by default. List unsupported files in the findings report. Symlinks, and on Windows directory junctions (which are not symlinks, and which `os.walk` walks into), are never followed (`metaskill/links.py`). They, and any path resolving outside the selected root, are skipped and listed in the findings report.
 
 ### 3.2 Detection and transformation
 
@@ -147,7 +147,7 @@ Decisions in v1:
 - **Placeholders the schema does not declare:** text such as `{{config.x}}` already present in the original skill is indistinguishable from a placeholder, so undeclared ones are left unchanged and listed as unresolved with a warning rather than failing the run.
 - **Existing output:** the output must be a new or empty directory outside the generalized skill. A rerun never overwrites an earlier result. The result is built beside the output and renamed into place, so a failed run leaves nothing behind.
 - **Environment-variable references:** a value such as `${GITHUB_TOKEN}` is inserted as written and resolved by the skill at run time; personalization never reads the environment itself.
-- **Files:** UTF-8 files are substituted with their line endings and byte-order mark preserved. Binary, non-UTF-8 and over-limit files are copied unchanged, with a warning if they contain placeholders. Permissions are preserved and symlinks are skipped.
+- **Files:** UTF-8 files are substituted with their line endings and byte-order mark preserved. Binary, non-UTF-8 and over-limit files are copied unchanged, with a warning if they contain placeholders. Permissions are preserved and symlinks and Windows junctions are skipped, so nothing outside the template is copied into the output.
 
 ## 5. Round-trip and correctness expectations
 
