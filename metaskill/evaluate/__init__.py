@@ -41,8 +41,8 @@ from pathlib import Path
 from typing import Any
 
 from .judge import (
-    JUDGE_TASK, MAX_REASON_CHARS, Judge, JudgeCallFailed, JudgeError, JudgeUnavailable,
-    TokenUsage, clean)
+    CHECK_PROMPT_VERSION, JUDGE_TASK, MAX_REASON_CHARS, Judge, JudgeCallFailed, JudgeError,
+    JudgeUnavailable, TokenUsage, clean)
 from .models import (
     ConfigError,
     Dimension,
@@ -363,6 +363,8 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
         meta.judge_usage = asdict(judge_usage)
     if agent is not None:  # the model(s) the sessions actually ran on
         meta.agent_model = ", ".join(sorted(getattr(agent, "models_used", ())))
+    if tasks is not None:  # their LLM checks, if any, were judged this way
+        meta.check_prompt_version = CHECK_PROMPT_VERSION
     artifacts = _write(Report(meta, [e.result for e in ranking.entries]), ranking, run_dir)
     response = {
         "artifacts": artifacts,

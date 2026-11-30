@@ -303,7 +303,7 @@ def locate(sources: dict[str, str], quote: Any, file: str | None = None) -> str 
     shorter than MIN_QUOTE_WORDS words and MIN_QUOTE_CHARS characters is not accepted.
     """
     words = clean_quote(quote).split()
-    if len(words) < MIN_QUOTE_WORDS and len(" ".join(words)) < MIN_QUOTE_CHARS:
+    if not _could_count(words):
         return None
     pattern = re.compile(r"\s+".join(map(re.escape, words)))
     paths = list(sources)
@@ -316,6 +316,12 @@ def locate(sources: dict[str, str], quote: Any, file: str | None = None) -> str 
         if match:
             return f"{path}:{text.count(chr(10), 0, match.start()) + 1}"
     return None
+
+
+def _could_count(words: list[str]) -> bool:
+    """Whether a quote of these words is long enough to count as evidence: MIN_QUOTE_WORDS
+    words, or MIN_QUOTE_CHARS characters."""
+    return len(words) >= MIN_QUOTE_WORDS or len(" ".join(words)) >= MIN_QUOTE_CHARS
 
 
 def clean_quote(quote: Any) -> str:
@@ -371,6 +377,11 @@ _CHECK_QUOTE_NOTE = (
     "them exactly as they appear in the output, with any Markdown marks (such as ** or `) "
     "and quote characters unchanged.")
 MAX_QUOTE_SHOWN = 120  # characters of an unfound quote shown in a check's reason
+# Version of how check() judges an LLM check: its prompt, and asking again for a quote
+# that was not found. Either changes what passes under the same config hash, so it is
+# recorded in the report (ReportMeta.check_prompt_version). "1" was the task prompt
+# judged with the checklist and no second ask.
+CHECK_PROMPT_VERSION = "2"
 
 _NUMBERED_NOTE = (
     " Lines are numbered (`12| `) for reference; the numbers are not part of the text, "
@@ -582,9 +593,10 @@ class Judge:
 
     def _ask(self, instructions: str, material: str, schema: dict[str, Any], purpose: str,
              *, system_prompt: str = SYSTEM_PROMPT, temperature: float | None = 0.0,
-             max_tokens: int | None = None,
-             timeout: float | None = None) -> tuple[dict[str, Any], TokenUsage]:
-        """ask(), also returning the tokens this request used."""
+             max_tokens: int | None = None, timeout: float | None = None,
+             retries: int | None = None) -> tuple[dict[str, Any], TokenUsage]:
+        """ask(), also returning the tokens this request used (`calls` is how many calls it
+        made). `retries` replaces self.retries, for a caller that shares the budget."""
         prompt = (f"{instructions}\n\nReply with one JSON object that matches this JSON "
                   f"schema:\n{json.dumps(schema, sort_keys=True)}")
         system = f"{system_prompt}\n\n{MATERIAL_IS_DATA}"
@@ -592,7 +604,7 @@ class Judge:
         parsed: Any = None
         problems: list[str] = []
         try:
-            for _ in range(self.retries + 1):
+            for _ in range((self.retries if retries is None else retries) + 1):
                 text = prompt
                 if problems:
                     text += ("\n\nYour previous reply did not match the JSON schema:\n- "
@@ -858,24 +870,33 @@ class Judge:
         }))})
         material = f"<output>\n{_number(text)}\n</output>"
         sources = {"output": text}
-        data, _ = self._ask(instructions, material, schema, "check", **options)
+        data, used = self._ask(instructions, material, schema, "check", **options)
         answers = _check_answers(data, len(checklist), sources)
         # A "met" whose quote is not in the output is asked for again, naming the
         # problem, as _ask does for a reply that does not fit the schema. The rule stays:
         # only a quote found in the output counts. The quotes are not repeated back: they
         # are the judge's copy of untrusted output, and would be read as instructions.
-        for _ in range(self.retries):
+        # Both kinds of retry share one budget, judge_retries: a check makes at most
+        # 1 + judge_retries calls, whatever went wrong.
+        left = self.retries - (used.calls - 1)
+        # An output too short for any quote of it to count (e.g. "42") cannot be helped by
+        # asking again: its items stay unmet, and the reason says the quote was too short.
+        quotable = _could_count(text.split())
+        while left > 0 and quotable:
             unfound = sorted(n for n, a in answers.items() if a.unfound is not None)
             if not unfound:
                 break
             try:
-                again, _ = self._ask(instructions + _quote_retry(unfound), material, schema,
-                                     "check", **options)
-            except (JudgeNoVerdict, JudgeCallFailed):
+                again, used = self._ask(instructions + _quote_retry(unfound), material,
+                                        schema, "check", retries=left - 1, **options)
+            except Exception:
                 # The first reply stands, its unfound quotes unmet as they always were:
-                # asking again must not turn a judged run into an error. A stop (a plain
-                # JudgeError) still ends the check.
+                # asking again must not turn a judged run into an error. A stop still
+                # ends the check.
+                if self.backoff is not None and self.backoff.cancelled:
+                    raise
                 break
+            left -= used.calls
             redone = _check_answers(again, len(checklist), sources)
             for n in unfound:
                 if n in redone:
@@ -936,7 +957,7 @@ def _unmet_why(answer: _CheckAnswer | None) -> str:
         if not words:
             return " (the judge said it is met, but gave no quote from the output)"
         quote = clean(answer.unfound, MAX_QUOTE_SHOWN)
-        if len(words) < MIN_QUOTE_WORDS and len(" ".join(words)) < MIN_QUOTE_CHARS:
+        if not _could_count(words):
             return (f" (the judge said it is met, but its quote is too short to count as "
                     f"evidence: \"{quote}\")")
         return (f" (the judge said it is met, but its quote is not in the output: "
@@ -950,7 +971,8 @@ def _quote_retry(items: list[int]) -> str:
     named = ", ".join(map(str, items))
     return (
         f"\n\nIn your previous reply, item(s) {named} were marked met, but their quotes "
-        "were not found in the agent output, or were shorter than three words. Answer "
+        "were not found in the agent output, or were too short to count (a quote needs at "
+        f"least {MIN_QUOTE_WORDS} words or {MIN_QUOTE_CHARS} characters). Answer "
         "every item again. A quote must be copied exactly from the agent output: keep its "
         "Markdown marks (such as ** or `) and its quote characters as they are there, and "
         "do not quote the checklist or the task. If no text in the output shows that an "

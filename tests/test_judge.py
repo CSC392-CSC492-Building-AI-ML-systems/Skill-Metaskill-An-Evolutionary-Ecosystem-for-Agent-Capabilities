@@ -872,6 +872,15 @@ def test_a_failed_second_ask_keeps_the_first_verdict():
         assert not verdict.passed and "quote is not in the output" in verdict.reason
 
 
+@pytest.mark.parametrize("error", [ValueError("bad value"), RuntimeError("odd"),
+                                   JudgeUnavailable("gone")])
+def test_any_failure_of_the_second_ask_keeps_the_first_verdict(error):
+    j = judge(refund_reply("Says that the refunded rows were left out"), error, retries=1)
+    verdict = j.check(REFUNDS, REFUND_CASES[2][0], REFUNDS.checks[0].checklist)
+    assert not verdict.passed and "quote is not in the output" in verdict.reason
+    assert len(j.llm.calls) == 2
+
+
 def test_a_stop_during_the_second_ask_still_ends_the_check():
     class Stopped:
         cancelled = True
@@ -880,17 +889,54 @@ def test_a_stop_during_the_second_ask_still_ends_the_check():
         def wait(self):
             pass
 
-    j = judge(refund_reply("Says that the refunded rows were left out"), retries=1)
-    real = j._ask
+    # The first request is answered; the stop comes before the second one.
+    j = judge(refund_reply("Says that the refunded rows were left out"),
+              refund_reply("the refunded rows are left out"), retries=1)
+    real, asked = j._ask, []
 
     def ask(*args, **kwargs):
-        j.backoff = Stopped()  # stopped after the first reply
+        asked.append(1)
+        if len(asked) == 2:
+            j.backoff = Stopped()
         return real(*args, **kwargs)
 
     j._ask = ask
-    j.backoff = None
     with pytest.raises(JudgeError, match="stopped"):
         j.check(REFUNDS, REFUND_CASES[2][0], REFUNDS.checks[0].checklist)
+    assert len(asked) == 2 and len(j.llm.calls) == 1  # the second ask made no model call
+
+
+@pytest.mark.parametrize("retries", [0, 1, 3, 10])
+def test_both_kinds_of_retry_share_one_budget(retries):
+    # A judge that never quotes right, after a reply that did not fit the schema: at most
+    # 1 + judge_retries calls in all, not judge_retries schema retries per quote retry.
+    bad = refund_reply("Says that the refunded rows were left out")
+    j = judge("not json", *[bad] * 30, retries=retries)
+    try:
+        j.check(REFUNDS, REFUND_CASES[2][0], REFUNDS.checks[0].checklist)
+    except JudgeNoVerdict:
+        assert retries == 0  # the first request alone had no JSON object
+    assert len(j.llm.calls) == 1 + retries
+    j = judge(*[bad] * 30, retries=retries)
+    j.check(REFUNDS, REFUND_CASES[2][0], REFUNDS.checks[0].checklist)
+    assert len(j.llm.calls) == 1 + retries
+
+
+def test_an_output_too_short_to_quote_is_not_asked_again():
+    # No quote of "42" can count, so asking again cannot help.
+    task = Task(task_id="t", description="d", prompt="What is 6 x 7?",
+                checks=[Check(judge=JudgeType.LLM, checklist=["Answers 42"])])
+    j = judge({"items": [{"item": 1, "met": True, "reason": "", "quote": "42"}]}, retries=3)
+    verdict = j.check(task, "42", task.checks[0].checklist)
+    assert len(j.llm.calls) == 1 and not verdict.passed
+    assert "too short to count as evidence" in verdict.reason
+
+
+def test_the_retry_states_the_length_rule():
+    j = judge(refund_reply("Says that the refunded rows were left out"),
+              refund_reply("the refunded rows are left out"), retries=1)
+    j.check(REFUNDS, REFUND_CASES[2][0], REFUNDS.checks[0].checklist)
+    assert "at least 3 words or 15 characters" in j.llm.calls[1]["instructions"]
 
 
 def test_an_unmet_answer_is_not_asked_for_again():

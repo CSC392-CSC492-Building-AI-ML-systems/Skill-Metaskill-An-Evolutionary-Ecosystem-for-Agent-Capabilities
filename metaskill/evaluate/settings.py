@@ -68,7 +68,8 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("judge_model", "text", "model of the LLM judge"),
     Setting("judge_provider", "text", "provider of the LLM judge"),
     Setting("judge_retries", "int",
-            f"times an unusable judge reply is asked again, 0 to {MAX_JUDGE_RETRIES}", False,
+            f"times a judge reply is asked again (unusable, or an LLM check's quote not "
+            f"in the output), shared per call, 0 to {MAX_JUDGE_RETRIES}", False,
             (0, 1, 2, 3)),
     Setting("judge_max_chars", "int",
             "characters of a skill the judge is sent, 1 or more"),
