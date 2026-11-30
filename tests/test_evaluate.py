@@ -288,13 +288,31 @@ def test_output_path_wins_over_the_config(tmp_path, out):
     assert out in Path(result["artifacts"][0]).parents
 
 
-@pytest.mark.parametrize("text", ["not json", "[1]", '{"runs_per_task": 0}',
-                                  '{"weights": {"safety": "4"}}', '{"weights": 1}'])
-def test_a_bad_config_is_an_error_that_does_not_echo_it(tmp_path, out, text):
+def test_a_config_that_is_not_json_is_an_error_that_does_not_echo_it(tmp_path, out):
+    path = tmp_path / "settings.json"
+    path.write_text("not json: sk-abc123", encoding="utf-8")
+    result = evaluate_skill(make_skill(tmp_path, "a"), config_path=path, output_path=out)
+    assert result == {"status": "error", "error": "config_path is not a valid evaluation config"}
+
+
+@pytest.mark.parametrize("text, named", [
+    ("[1]", "must be a JSON object"),
+    ('{"runs_per_task": 0}', "runs_per_task must be an integer from 1 to 100"),
+    ('{"weights": {"safety": "4"}}', "weights[safety] must be a number, got text"),
+    ('{"weights": 1}', "weights must be a mapping"),
+    ('{"judge_model": ["sk-abc123"]}', "judge_model must be text, got a list"),
+    ('{"sandbox_disk": "sk-abc123"}', "sandbox_disk must be a size like 16m, got text"),
+    ('{"runs_per_tasks": 30}', "unknown setting(s): 'runs_per_tasks'"),
+    ('{"sk-ABC123": 1}', "unknown setting(s): a key that is not a setting name"),
+])
+def test_a_bad_config_names_the_setting_but_not_the_value(tmp_path, out, text, named):
     path = tmp_path / "settings.json"
     path.write_text(text, encoding="utf-8")
     result = evaluate_skill(make_skill(tmp_path, "a"), config_path=path, output_path=out)
-    assert result == {"status": "error", "error": "config_path is not a valid evaluation config"}
+    assert result["status"] == "error"
+    assert result["error"].startswith("config_path is not a valid evaluation config: ")
+    assert named in result["error"]
+    assert "sk-abc123" not in result["error"].lower() and '"4"' not in result["error"]
 
 
 # --- Reports ---------------------------------------------------------------
