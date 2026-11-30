@@ -22,6 +22,10 @@ TIMESTAMP_FORMAT = "%Y-%m-%d-T%H-%M-%S"
 DISK_SIZE = re.compile(r"[1-9][0-9]*[kmg]")
 DEFAULT_AGENT_MAX_ITERATIONS = 30  # model turns per task session
 DEFAULT_AGENT_TIMEOUT = 600.0  # seconds per task session
+# Further tries of a run Docker, Hermes or a provider failed (evaluate.md 4.4): two, as the
+# scoring draft proposes (evaluation/scoring.md), so three in all. Each is a paid session.
+DEFAULT_INFRA_RETRIES = 2
+MAX_INFRA_RETRIES = 5
 # Task sessions run at once (runner.md 2.7). A session is mostly waiting on the model (about
 # 21 s of work per run, ~1 s of it Docker), so this sets the wall time. Runs finish in
 # waves of this many, each as long as its slowest run: 30 runs took 668 s one at a time,
@@ -29,10 +33,6 @@ DEFAULT_AGENT_TIMEOUT = 600.0  # seconds per task session
 # retries, and the runner caps it at what Docker can hold.
 DEFAULT_MAX_PARALLEL_RUNS = 16
 MAX_PARALLEL_RUNS = 16
-# Further tries of a run Docker, Hermes or a provider failed (evaluate.md 4.4): two, as the
-# scoring draft proposes (evaluation/scoring.md), so three in all. Each is a paid session.
-DEFAULT_INFRA_RETRIES = 2
-MAX_INFRA_RETRIES = 5
 SANDBOX_MEMORY = "512m"  # the sandbox's memory limit, which its run folder counts against
 
 
