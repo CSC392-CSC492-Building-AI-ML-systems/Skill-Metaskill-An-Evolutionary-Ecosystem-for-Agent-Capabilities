@@ -852,3 +852,54 @@ def test_the_response_has_the_run_time_even_when_it_fails(monkeypatch, workspace
     result = tools.run("evaluate", "s", ctx=FakeCtx())
     assert result["status"] == "error" and isinstance(result["elapsed_seconds"], float)
     assert "Took " in tools._summary(result)
+
+
+# --- ~ in the paths a command gives (MET-70 review) -------------------------------------
+
+
+@pytest.fixture
+def home_and_session(tmp_path, monkeypatch):
+    home, session = tmp_path / "home", tmp_path / "session"
+    (session / "skill").mkdir(parents=True)
+    (session / "skill" / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+    home.mkdir()
+    for name in ("tasks.json", "c.json"):
+        (home / name).write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    seen = {}
+    import metaskill.evaluate as evaluate  # the real package: the command also reads plans
+    monkeypatch.setattr(evaluate, "evaluate_skill",
+                        lambda target, **kwargs: seen.update(kwargs) or {"status": "ok"})
+    return home, session, seen
+
+
+@pytest.mark.parametrize("tilde", ["~/", "~" + os.sep])
+def test_a_leading_tilde_is_the_home_folder_not_a_folder_in_the_session(home_and_session, tilde):
+    home, session, seen = home_and_session
+    result = tools.run("evaluate", "skill", ctx=SessionCtx(session),
+                       tasks_path=tilde + "tasks.json", config_path=tilde + "c.json",
+                       output_path=tilde + "reports")
+    assert result.get("status") != "error", result
+    assert os.path.samefile(seen["tasks_path"], home / "tasks.json")
+    assert os.path.samefile(seen["config_path"], home / "c.json")
+    assert os.path.normpath(seen["output_path"]) == os.path.normpath(home / "reports")
+
+
+def test_the_command_takes_a_tilde_in_tasks_and_config(home_and_session):
+    home, session, seen = home_and_session
+    out = tools.make_command_handler(SessionCtx(session))(
+        "evaluate skill --tasks ~/tasks.json --config ~/c.json")
+    assert "does not exist" not in out, out
+    assert os.path.samefile(seen["tasks_path"], home / "tasks.json")
+    assert os.path.samefile(seen["config_path"], home / "c.json")
+
+
+def test_a_file_named_tilde_something_in_the_session_stays_that_file(home_and_session):
+    """~name is another user's home (on Windows, the folder beside the user's own): only ~
+    alone or ~/... is expanded, so a session file called ~tasks.json is used as it is."""
+    home, session, seen = home_and_session
+    (session / "~tasks.json").write_text("{}", encoding="utf-8")
+    result = tools.run("evaluate", "skill", ctx=SessionCtx(session), tasks_path="~tasks.json")
+    assert result.get("status") != "error", result
+    assert os.path.samefile(seen["tasks_path"], session / "~tasks.json")

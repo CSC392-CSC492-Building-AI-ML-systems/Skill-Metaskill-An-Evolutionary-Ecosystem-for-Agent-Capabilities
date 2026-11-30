@@ -320,9 +320,10 @@ class EvaluationConfig:
         _check_int("runs_per_task", self.runs_per_task, 1, MAX_RUNS_PER_TASK)
         _check_int("judge_retries", self.judge_retries, 0, MAX_JUDGE_RETRIES)
         _check_int("judge_max_chars", self.judge_max_chars, 1)
-        # 0 keeps none of the output, only the path to its log; a negative count would cut
-        # from the end instead.
-        _check_int("output_max_chars", self.output_max_chars, 0)
+        # 1 or more: 0 would keep none of the output for the report or for Robustness to
+        # compare, and a negative count would cut from the end instead. The full output is
+        # in the run's log either way.
+        _check_int("output_max_chars", self.output_max_chars, 1)
         for name in ("judge_provider", "judge_model", "agent_model", "agent_provider"):
             _check_str(name, getattr(self, name))
         # Here, so it is a ConfigError; the check of it further down is then never reached,

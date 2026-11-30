@@ -442,7 +442,10 @@ def _config(config_path: str | Path | None, output_path: str | Path | None,
 
 def _home(path: Path) -> Path:
     """path with a leading ~ as the user's home; as it is where no home can be found (a
-    service without HOME), rather than failing the call."""
+    service without HOME), rather than failing the call. Only ~ alone or ~/...: ~name is
+    another user's home, and a folder called ~name must stay that folder (tools.py)."""
+    if not path.parts or path.parts[0] != "~":
+        return path
     try:
         return path.expanduser()
     except RuntimeError:
@@ -454,12 +457,6 @@ def _home(path: Path) -> Path:
 # for a plan (--override); "fixed", the defaults and config_path's only, for a run whose
 # results must not depend on who runs it (the Quality pilot).
 SETTINGS_MODES = ("user", "plan", "override", "fixed")
-
-
-def _config_rule(error: BaseException) -> str:
-    """'<setting> must be <rule>' from EvaluationConfig's check, without the value, which
-    came from the file; "" for any other error."""
-    return settings.rule(str(error)) if type(error) is ValueError else ""
 
 
 def _error_kind(error: str) -> str:

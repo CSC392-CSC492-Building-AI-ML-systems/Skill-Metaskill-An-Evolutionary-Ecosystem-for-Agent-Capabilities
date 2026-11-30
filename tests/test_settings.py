@@ -70,21 +70,21 @@ def test_set_validates_saves_and_shows_the_change(saved_file):
 
 
 @pytest.mark.parametrize("name, value, why", [
-    ("runs_per_task", "0", "runs_per_task must be from 1 to 100"),
+    ("runs_per_task", "0", "runs_per_task must be an integer from 1 to 100"),
     ("runs_per_task", "five", "whole number"),
     ("max_parallel_runs", "40", "from 1 to 16"),
     ("safety_tier", "loud", "one of static, deep"),
     ("prewarm_agents", "maybe", "on or off"),
     ("sandbox_disk", "lots", "a size like 16m"),
     ("agent_model", "a\x1bb", "printable"),
-    ("output_max_chars", "0", "output_max_chars must be 1 or more"),
-    ("output_max_chars", "-5", "output_max_chars must be 1 or more"),
+    ("output_max_chars", "0", "output_max_chars must be an integer >= 1"),
+    ("output_max_chars", "-5", "output_max_chars must be an integer >= 1"),
     # Caps: a typo with extra zeros must not start days of sessions or fill the disk.
-    ("runs_per_task", "101", "runs_per_task must be from 1 to 100, got 101"),
-    ("judge_retries", "11", "judge_retries must be from 0 to 10"),
-    ("judge_max_chars", "500001", "judge_max_chars must be from 1 to 500,000"),
-    ("agent_max_iterations", "201", "agent_max_iterations must be from 1 to 200"),
-    ("agent_timeout", "86401", "at most 86,400"),
+    ("runs_per_task", "101", "runs_per_task must be an integer from 1 to 100"),
+    ("judge_retries", "11", "judge_retries must be an integer from 0 to 10"),
+    ("judge_max_chars", "0", "judge_max_chars must be an integer >= 1"),
+    ("agent_max_iterations", "0", "agent_max_iterations must be an integer >= 1"),
+    ("agent_timeout", "86401", "at most 86400"),
     ("max_parallel_runs", "17", "from 1 to 16"),
 ])
 def test_an_invalid_value_is_refused_and_nothing_is_saved(saved_file, name, value, why):
@@ -94,8 +94,8 @@ def test_an_invalid_value_is_refused_and_nothing_is_saved(saved_file, name, valu
 
 
 @pytest.mark.parametrize("name, value", [
-    ("runs_per_task", "100"), ("judge_retries", "10"), ("judge_max_chars", "500000"),
-    ("output_max_chars", "1000000"), ("agent_max_iterations", "200"), ("agent_timeout", "86400"),
+    ("runs_per_task", "100"), ("judge_retries", "10"), ("judge_max_chars", "5000000"),
+    ("output_max_chars", "1000000"), ("agent_max_iterations", "1000"), ("agent_timeout", "86400"),
 ])
 def test_each_cap_itself_is_allowed(saved_file, name, value):
     settings.set_value(name, value)
@@ -154,11 +154,11 @@ def test_an_invalid_hand_edited_value_is_named(saved_file):
 
 
 @pytest.mark.parametrize("value, why", [
-    ({"runs_per_task": 2.5}, "runs_per_task must be a whole number"),
-    ({"runs_per_task": True}, "runs_per_task must be a whole number"),
-    ({"judge_retries": "1"}, "judge_retries must be a whole number"),
-    ({"output_max_chars": -1}, "output_max_chars must be 1 or more"),
-    ({"runs_per_task": 1000}, "runs_per_task must be from 1 to 100"),
+    ({"runs_per_task": 2.5}, "runs_per_task must be an integer"),
+    ({"runs_per_task": True}, "runs_per_task must be an integer"),
+    ({"judge_retries": "1"}, "judge_retries must be an integer"),
+    ({"output_max_chars": -1}, "output_max_chars must be an integer >= 1"),
+    ({"runs_per_task": 1000}, "runs_per_task must be an integer from 1 to 100"),
     ({"agent_model": 5}, "agent_model must be text"),
     ({"judge_provider": ["x"]}, "judge_provider must be text"),
     ({"agent_model": "a]0;x"}, "agent_model must be text of 1 to 200 printable"),
@@ -183,7 +183,7 @@ def test_a_value_saved_before_the_caps_can_be_fixed_on_its_own(saved_file):
         settings.show()
     # Another setting is saved while the bad one is there, and the reply says which is bad.
     with pytest.raises(settings.SettingsError, match="saved judge_retries: 1 → 2, but .* still "
-                                                     "holds .*runs_per_task must be from 1 to 100"):
+                                                     "holds .*runs_per_task must be an integer from 1 to 100"):
         settings.set_value("judge_retries", "2")
     assert json.loads(saved_file.read_text())["judge_retries"] == 2
     assert settings.set_value("runs_per_task", "5") == ("500", "5")
@@ -265,7 +265,7 @@ def test_two_bad_saved_values_can_each_be_fixed_with_set(saved_file):
     saved_file.parent.mkdir(parents=True, exist_ok=True)
     saved_file.write_text(json.dumps({"runs_per_task": 500, "judge_retries": 50}))
     with pytest.raises(settings.SettingsError, match="saved runs_per_task: 500 → 5, but .*"
-                                                     "judge_retries must be from 0 to 10"):
+                                                     "judge_retries must be an integer from 0 to 10"):
         settings.set_value("runs_per_task", "5")
     assert settings.set_value("judge_retries", "2") == ("50", "2")  # now the file is fine
     assert json.loads(saved_file.read_text()) == {"judge_retries": 2, "runs_per_task": 5}
@@ -487,12 +487,16 @@ def test_a_run_starts_from_the_saved_settings_and_a_config_file_overrides_its_ow
     assert (config.runs_per_task, config.safety_tier.value) == (5, "deep")
     assert sources == {"runs_per_task": "saved", "safety_tier": "saved"}
     file = tmp_path / "c.json"
-    file.write_text(json.dumps({"runs_per_task": 2, "run_per_task": 9}))
+    file.write_text(json.dumps({"runs_per_task": 2}))
     config, sources, warnings = evaluate._config(file, None)
     # The file's runs_per_task wins; safety_tier, which it leaves out, is still saved.
     assert (config.runs_per_task, config.safety_tier.value) == (2, "deep")
     assert sources == {"runs_per_task": "--config", "safety_tier": "saved"}
-    assert warnings == ["run_per_task in the config file is not a setting and is ignored"]
+    assert warnings == []
+    # A misspelled key in a config file is refused, as EvaluationConfig refuses it (MET-67).
+    file.write_text(json.dumps({"runs_per_task": 2, "run_per_task": 9}))
+    with pytest.raises(ValueError, match="unknown setting\\(s\\): 'run_per_task'"):
+        evaluate._config(file, None)
 
 
 def test_a_plans_own_settings_ignore_the_saved_ones(tmp_path):

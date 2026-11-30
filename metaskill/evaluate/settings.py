@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .models import (
-    MAX_AGENT_ITERATIONS, MAX_AGENT_TIMEOUT, MAX_JUDGE_CHARS, MAX_JUDGE_RETRIES,
+    MAX_AGENT_TIMEOUT, MAX_JUDGE_RETRIES,
     MAX_PARALLEL_RUNS, MAX_RUNS_PER_TASK, EvaluationConfig)
 
 USAGE = ("Usage: /metaskill settings [show | set <setting> <value> | reset [<setting>]]\n"
@@ -62,7 +62,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("agent_model", "text", "model the task sessions use", True),
     Setting("agent_provider", "text", "provider the task sessions use", True),
     Setting("agent_max_iterations", "int",
-            f"model turns per task session, 1 to {MAX_AGENT_ITERATIONS}", True, (15, 30, 60)),
+            "model turns per task session, 1 or more", True, (15, 30, 60)),
     Setting("agent_timeout", "seconds",
             f"seconds per task session, at most {MAX_AGENT_TIMEOUT:,.0f}", True, (300, 600, 1200)),
     Setting("judge_model", "text", "model of the LLM judge"),
@@ -71,7 +71,7 @@ SETTINGS: tuple[Setting, ...] = (
             f"times an unusable judge reply is asked again, 0 to {MAX_JUDGE_RETRIES}", False,
             (0, 1, 2, 3)),
     Setting("judge_max_chars", "int",
-            f"characters of a skill the judge is sent, 1 to {MAX_JUDGE_CHARS:,}"),
+            "characters of a skill the judge is sent, 1 or more"),
     Setting("output_max_chars", "int",
             "characters of a run's output kept in the report, 1 or more"),
     Setting("output_dir", "text", "folder the reports go in, from the session's folder"),
@@ -181,7 +181,7 @@ def _validate(values: dict[str, Any]) -> None:
 
 
 # EvaluationConfig's messages: "<setting> must be <rule>, got <value>" (or weights[<dim>]).
-# The rule may hold commas of its own ("from 1 to 500,000"), so it ends at ", got ".
+# The rule may hold commas of its own ("at most 86,400"), so it ends at ", got ".
 _RULE = re.compile(r"(?P<name>[a-z_]+)(?:\[[a-z_]+\])? must be (?P<rule>[^\n]{1,160}?)"
                    r"(?:, got |\s*$)")
 
@@ -495,7 +495,9 @@ def effective(file_data: Any = None, *, use_saved: bool = True, file_source: str
               path: Path | None = None) -> tuple[dict[str, Any], dict[str, str], list[str]]:
     """(the settings for EvaluationConfig.from_dict, where each one came from, warnings).
     The saved settings (unless use_saved is False), then a config file's, setting by
-    setting. A config file's keys that EvaluationConfig does not read are warned about."""
+    setting. A config file's keys all go on as they are: EvaluationConfig.from_dict refuses
+    one that is not a setting (MET-67), naming it if it looks like a setting's name. Only
+    the saved file's other keys are ignored, with a warning (load_saved)."""
     merged: dict[str, Any] = {}
     sources: dict[str, str] = {}
     warnings: list[str] = []
@@ -505,14 +507,9 @@ def effective(file_data: Any = None, *, use_saved: bool = True, file_source: str
         sources.update(dict.fromkeys(saved, "saved"))
     if file_data is not None:
         if not isinstance(file_data, dict):
-            raise ValueError("a config file is a JSON object")
-        for key, value in file_data.items():
-            if key not in CONFIG_KEYS:
-                warnings.append(f"{_shown_key(key)} in the config file is not a setting and "
-                                "is ignored")
-                continue
-            merged[key] = value
-            sources[key] = file_source
+            EvaluationConfig.from_dict(file_data)  # raises its ConfigError: not a JSON object
+        merged.update(file_data)
+        sources.update(dict.fromkeys(file_data, file_source))
     return merged, sources, warnings
 
 

@@ -77,10 +77,24 @@ def _session_cwd(ctx):
     return session_cwd() if callable(session_cwd) else ""
 
 
+def _in_session(cwd, path):
+    """A path the user gave, as they mean it: a leading ~ is their home folder, as in a
+    shell, and a relative path is from their session's folder (an absolute one stays).
+    Without the ~ first, ~/tasks.json would be a folder named "~" in the session. Only ~
+    alone or ~/...: ~name is another user's home (on Windows, the folder beside the user's
+    own), and a file called ~name in the session must stay that file."""
+    if path == "~" or path.startswith(("~/", "~" + os.sep)):
+        try:
+            path = os.path.expanduser(path)
+        except RuntimeError:  # no home folder can be found (a service without HOME)
+            pass
+    return os.path.join(cwd, path)
+
+
 def _skill_names(operation, skill_path, cwd=""):
     """The skills of a request as given. rank takes a comma separated list
     (docs/evaluate.md 2); a path that exists is one skill, even with a comma in it."""
-    if operation != "rank" or os.path.exists(os.path.join(cwd, skill_path)):
+    if operation != "rank" or os.path.exists(_in_session(cwd, skill_path)):
         return [skill_path]
     names = (name.strip().strip("\"'") for name in skill_path.split(","))
     return [name for name in names if name]
@@ -160,7 +174,7 @@ def _find_skills(operation, skills, cwd):
     suggestions. A path that exists wins over a name."""
     paths, problems, installed, local = [], [], None, None
     for name in _skill_names(operation, skills, cwd):
-        path = os.path.join(cwd, name)
+        path = _in_session(cwd, name)
         if os.path.exists(path):
             paths.append(path)
             continue
@@ -226,12 +240,12 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
     if operation not in _ENTRY_POINTS:
         return _error(operation, f"unknown operation; expected one of {', '.join(_ENTRY_POINTS)}")
     cwd = _session_cwd(ctx)
-    config_path = config_path and os.path.join(cwd, config_path)
-    output_path = output_path and os.path.join(cwd, output_path)
-    tasks_path = tasks_path and os.path.join(cwd, tasks_path)
+    config_path = config_path and _in_session(cwd, config_path)
+    output_path = output_path and _in_session(cwd, output_path)
+    tasks_path = tasks_path and _in_session(cwd, tasks_path)
     names = skill_path if isinstance(skill_path, list) else (
         _skill_names(operation, skill_path, cwd) if skill_path else [])
-    paths = [os.path.join(cwd, name) for name in names]
+    paths = [_in_session(cwd, name) for name in names]
     if not paths:
         if operation in EVALUATION:  # docs/evaluate.md section 7
             return _error(operation, "skill_path is required; ask the user which skills "
@@ -511,7 +525,7 @@ def _plan_request(rest, cwd):
 
 def _run_plan(operation, reference, plan_id, extra, ctx, cwd):
     """`/metaskill evaluate|rank <plan>`: run an approved plan."""
-    if os.path.exists(os.path.join(cwd, reference)) or any(
+    if os.path.exists(_in_session(cwd, reference)) or any(
             reference.casefold() in names for _, _, names in _installed_skills()):
         hint = "" if reference == plan_id else f" For the plan, use its ID: {plan_id}."
         return (f"{reference} is both a skill and a plan, so nothing was run.{hint} For the "
