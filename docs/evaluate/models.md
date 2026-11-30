@@ -55,18 +55,18 @@ Settings for one `evaluate` or `rank` call.
 
 | Field | Default | Description |
 |---|---|---|
-| `runs_per_task` | `3` | `n` in evaluate.md 4.5. Must be ≥ 1 |
-| `judge_provider` | `""` | Provider override for the LLM judge; empty follows Hermes config ([judge.md](judge.md) 2.1) |
-| `judge_model` | `""` | Model override for the LLM judge |
-| `judge_retries` | `1` | Times a judge reply that does not fit its schema is asked for again ([judge.md](judge.md) 2.4). Must be ≥ 0 |
-| `judge_max_chars` | `100000` | Characters of a skill sent to the judge; larger skills are cut ([judge.md](judge.md) 2.3). Must be ≥ 1 |
-| `safety_tier` | `static` | Safety scan depth |
-| `weights` | `DEFAULT_WEIGHTS`: safety 4, quality 3, robustness 3, clarity 2, efficiency 2, config cleanliness 1 | Relative weight of each dimension in `overall` (evaluate.md 5.1), divided by their sum. Each must be a number (not text or `true`/`false`, as a config file could give), ≥ 0 and finite, with at least one above 0 and a finite sum, since `overall` divides by it, and each key must be a `Dimension` (`check_weights`, which raises `ValueError`). A dimension left out weighs 0, but still needs a score: without one, `overall` is `None`. `DEFAULT_WEIGHTS` is read-only; each config gets its own copy |
-| `output_max_chars` | `2000` | Truncation length for `TestResult.output`; the full output is in the run's log ([runner.md](runner.md) 2.4) |
+| `runs_per_task` | `3` | `n` in evaluate.md 4.5. An integer from 1 to 100 (`MAX_RUNS_PER_TASK`) |
+| `judge_provider` | `""` | Provider override for the LLM judge; empty follows Hermes config ([judge.md](judge.md) 2.1). Text |
+| `judge_model` | `""` | Model override for the LLM judge. Text |
+| `judge_retries` | `1` | Times a judge reply that does not fit its schema is asked for again ([judge.md](judge.md) 2.4). An integer from 0 to 10 (`MAX_JUDGE_RETRIES`) |
+| `judge_max_chars` | `100000` | Characters of a skill sent to the judge; larger skills are cut ([judge.md](judge.md) 2.3). An integer ≥ 1 |
+| `safety_tier` | `static` | Safety scan depth. A `SafetyTier` |
+| `weights` | `DEFAULT_WEIGHTS`: safety 4, quality 3, robustness 3, clarity 2, efficiency 2, config cleanliness 1 | Relative weight of each dimension in `overall` (evaluate.md 5.1), divided by their sum. `weights` must be a mapping. Each must be a number (not text or `true`/`false`, as a config file could give), ≥ 0 and finite (an integer too large for a float is refused), with at least one above 0 and a finite sum, since `overall` divides by it, and each key must be a `Dimension` (`check_weights`, which raises `ValueError`). A dimension left out weighs 0, but still needs a score: without one, `overall` is `None`. `DEFAULT_WEIGHTS` is read-only; each config gets its own copy |
+| `output_max_chars` | `2000` | Truncation length for `TestResult.output`; the full output is in the run's log ([runner.md](runner.md) 2.4). An integer ≥ 0 |
 | `sandbox_disk` | `16m` | Size of each run's folder in the sandbox ([runner.md](runner.md) 2.6); the task's fixtures must fit in it too. A number and `k`, `m` or `g`, nothing else, since it goes into the volume's mount options. Must be under the sandbox's 512 MB memory limit, which the folder counts against |
 | `output_dir` | `evaluation-reports` | Each run writes `[timestamp]/` here |
 | `tasks_path` | `None` | The task file every skill of the call runs ([evaluate.md](../evaluate.md) 7). `None` runs no tasks, and the task-based dimensions are `skipped` |
-| `agent_model`, `agent_provider` | `""` | The Hermes model and provider the task sessions use; empty is the user's Hermes default |
+| `agent_model`, `agent_provider` | `""` | The Hermes model and provider the task sessions use; empty is the user's Hermes default. Text |
 | `agent_max_iterations` | `30` | Model turns the agent may take in one task session. An integer >= 1; a boolean, a float or a string is refused |
 | `agent_timeout` | `600.0` | Seconds for a whole task session, after which the session and everything it started are stopped. A number > 0, finite; `600` and `600.0` are the same limit and hash alike |
 | `max_parallel_runs` | `16` | Task sessions of one skill run at once ([runner.md](runner.md) 2.7), an integer from 1 to 16; capped at what Docker has room for, and at what the host's available memory holds at about 300 MB a session (`host.capacity`). 1 runs them one at a time. Not hashed: it changes how long runs take, not their results |
@@ -74,6 +74,7 @@ Settings for one `evaluate` or `rank` call.
 
 - `hash()` returns the first 16 hex characters of a SHA-256 over every setting except `output_dir`, `tasks_path`, `max_parallel_runs` and `prewarm_agents` (so it covers `agent_max_iterations` and `agent_timeout`: a lower limit can turn a pass into a failure), since where the reports and the task file are does not affect scores (the tasks do, and the agent model is hashed). The result becomes `ReportMeta.config`.
 - `to_meta(timestamp, skills, scanner_version, checks_version, clarity_rubric_version="")` builds the `ReportMeta` for a run. It sets `overall_version` to `OVERALL_VERSION` itself, since the formula belongs to the code, not to the config.
+- Every setting is checked when the config is made, so a bad value is a `ValueError` naming the field before any task runs, not a failure in the runner or a scorer after them. Integer settings refuse booleans, floats and text, as a JSON config could give.
 - `from_dict` re-validates `weights` after loading them.
 
 ### `Check`

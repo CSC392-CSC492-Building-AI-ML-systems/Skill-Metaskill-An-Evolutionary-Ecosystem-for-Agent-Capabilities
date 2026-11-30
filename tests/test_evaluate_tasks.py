@@ -13,7 +13,8 @@ import pytest
 import metaskill.evaluate as evaluate
 from metaskill.evaluate import evaluate_skill, rank_skills
 from metaskill.evaluate.hermes_agent import HermesAgentUnavailable
-from metaskill.evaluate.models import Dimension, EvaluationConfig, Report, Status, Variant
+from metaskill.evaluate.models import (MAX_JUDGE_RETRIES, MAX_RUNS_PER_TASK, Dimension,
+                                       EvaluationConfig, Report, Status, Variant)
 from metaskill.evaluate.runner import AgentRun
 from metaskill.evaluate.sandbox import Problem
 from metaskill.evaluate.sandbox import RunFailed
@@ -670,6 +671,74 @@ def test_invalid_agent_limits_are_rejected(field, value):
 def test_an_invalid_limit_in_the_config_file_is_an_error_before_anything_runs(tmp_path, harness):
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps({"agent_timeout": 0}))
+    result = evaluate_skill(make_skill(tmp_path, "s"), config_path=bad, output_path=tmp_path / "out",
+                            tasks_path=harness.tasks)
+    assert result["status"] == "error" and "not a valid evaluation config" in result["error"]
+    assert harness.agents == []
+
+
+# --- Every setting is checked at load, before any run (MET-67) ---------------------------
+
+
+@pytest.mark.parametrize("field, value", [
+    ("runs_per_task", 0), ("runs_per_task", 2.5), ("runs_per_task", True),
+    ("runs_per_task", "3"), ("runs_per_task", None), ("runs_per_task", MAX_RUNS_PER_TASK + 1),
+    ("judge_retries", -1), ("judge_retries", 1.0), ("judge_retries", False),
+    ("judge_retries", MAX_JUDGE_RETRIES + 1),
+    ("judge_max_chars", 0), ("judge_max_chars", 1.5), ("judge_max_chars", True),
+    ("judge_max_chars", "100"),
+    ("output_max_chars", -5), ("output_max_chars", "x"), ("output_max_chars", 2.0),
+    ("output_max_chars", True), ("output_max_chars", None),
+    ("judge_provider", 1), ("judge_provider", None),
+    ("judge_model", 4), ("judge_model", ["m"]),
+    ("agent_model", 4), ("agent_model", None),
+    ("agent_provider", True), ("agent_provider", {}),
+])
+def test_invalid_settings_are_rejected_naming_the_field(field, value):
+    with pytest.raises(ValueError, match=field):
+        EvaluationConfig(**{field: value})
+    with pytest.raises(ValueError, match=field):
+        EvaluationConfig.from_dict({field: value})
+
+
+@pytest.mark.parametrize("field, value", [
+    ("runs_per_task", 1), ("runs_per_task", MAX_RUNS_PER_TASK),
+    ("judge_retries", 0), ("judge_retries", MAX_JUDGE_RETRIES),
+    ("judge_max_chars", 1), ("output_max_chars", 0),
+    ("judge_model", "provider/model"), ("agent_provider", ""),
+])
+def test_settings_at_their_bounds_are_accepted(field, value):
+    assert getattr(EvaluationConfig.from_dict({field: value}), field) == value
+
+
+@pytest.mark.parametrize("weights", [None, [], "safety", 3])
+def test_weights_that_are_not_a_mapping_are_rejected(weights):
+    with pytest.raises(ValueError, match="weights"):
+        EvaluationConfig.from_dict({"weights": weights})
+    with pytest.raises(ValueError, match="weights"):
+        EvaluationConfig(weights=weights)
+
+
+def test_a_weight_too_large_for_a_float_is_rejected():
+    # Under the float limit as an integer check would see it, then weight * value overflows.
+    with pytest.raises(ValueError, match=r"weights\[safety\]"):
+        EvaluationConfig.from_dict({"weights": {"safety": 10 ** 400}})
+
+
+def test_a_safety_tier_that_is_not_one_is_rejected():
+    with pytest.raises(ValueError, match="safety_tier"):
+        EvaluationConfig(safety_tier="static")
+    with pytest.raises(ValueError):
+        EvaluationConfig.from_dict({"safety_tier": "thorough"})
+
+
+@pytest.mark.parametrize("data", [
+    {"runs_per_task": 2.5}, {"runs_per_task": True}, {"output_max_chars": -5},
+    {"weights": None}, {"weights": {"safety": 10 ** 400}},
+])
+def test_a_bad_setting_in_the_config_file_stops_before_any_run(tmp_path, harness, data):
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps(data))
     result = evaluate_skill(make_skill(tmp_path, "s"), config_path=bad, output_path=tmp_path / "out",
                             tasks_path=harness.tasks)
     assert result["status"] == "error" and "not a valid evaluation config" in result["error"]
