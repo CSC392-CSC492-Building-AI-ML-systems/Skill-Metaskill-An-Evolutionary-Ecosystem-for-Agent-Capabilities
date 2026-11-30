@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, Protocol, TypedDict, Unpack
 
-from .backoff import Backoff, is_rate_limited
+from .backoff import TRANSIENT_ATTEMPTS, Backoff, is_rate_limited
 from .models import (
     Check,
     CheckKind,
@@ -631,6 +631,7 @@ class Judge:
         if self.backoff is None:
             return self._complete_once(instructions, material, system_prompt, purpose,
                                        temperature, max_tokens, timeout)
+        failed = 0  # tries a passing outage ended: TRANSIENT_ATTEMPTS in all, not attempts
         for attempt in range(1, self.backoff.attempts + 1):
             self.backoff.wait()
             if self.backoff.cancelled:  # the runner is stopping: no new model call
@@ -640,7 +641,9 @@ class Judge:
                                              temperature, max_tokens, timeout)
             except JudgeCallFailed as e:
                 limited = is_rate_limited(e)
-                if attempt == self.backoff.attempts or not (limited or e.transient):
+                failed += 0 if limited else 1
+                if (attempt == self.backoff.attempts or not (limited or e.transient)
+                        or failed >= TRANSIENT_ATTEMPTS):
                     raise
                 if self.backoff.cancelled:  # stopped: no retry, and no longer pause for others
                     raise
@@ -650,7 +653,7 @@ class Judge:
                     # An outage or a timeout: this call only waits, a growing time, and is
                     # made again; the session it judges is not made again (runner.md 2.8).
                     self.backoff.pause(min(self.backoff.maximum,
-                                           self.backoff.initial * 2 ** (attempt - 1)))
+                                           self.backoff.initial * 2 ** (failed - 1)))
                 continue
             self.backoff.succeeded()
             return result

@@ -214,7 +214,9 @@ def test_a_stop_during_the_agent_check_cancels_it_at_once(tmp_path, monkeypatch)
     from test_evaluate_tasks import ReadySandbox, make_skill
 
     class HangingCheck(BlockingAgent):
-        checking = threading.Event()
+        def __init__(self):
+            super().__init__()
+            self.checking = threading.Event()
 
         def check(self, workspace):
             self.checking.set()

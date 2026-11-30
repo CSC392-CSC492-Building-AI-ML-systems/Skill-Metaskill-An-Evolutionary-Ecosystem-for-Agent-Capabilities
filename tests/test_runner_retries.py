@@ -355,6 +355,24 @@ def test_a_judge_outage_is_tried_again_in_place_without_a_new_session(skill, tmp
     assert slept == [backoff_module.INITIAL_DELAY]
 
 
+def test_a_lasting_judge_outage_keeps_its_own_four_tries(skill, tmp_path, slept):
+    # Rate limits get more tries (backoff.ATTEMPTS) to outlast a provider's window; an
+    # outage does not, or every judge call would wait 135 s through it in turn.
+    calls = []
+
+    def down(material):
+        calls.append(material)
+        raise Outage("503 Service Unavailable")
+
+    result = run_tasks(skill, [task(checks=[LLM_CHECK])], FakeAgent(writes_report_with_skill),
+                       config=config(runs=1), run_dir=tmp_path,
+                       ctx=SimpleNamespace(llm=ScriptedLlm(down)))
+    assert len(result.errors) == 2
+    assert backoff_module.TRANSIENT_ATTEMPTS < backoff_module.ATTEMPTS
+    assert len(calls) == 2 * backoff_module.TRANSIENT_ATTEMPTS  # with and without the skill
+    assert slept[:3] == [5.0, 10.0, 20.0] and max(slept) == 20.0
+
+
 class APIConnectionError(Exception):
     pass
 

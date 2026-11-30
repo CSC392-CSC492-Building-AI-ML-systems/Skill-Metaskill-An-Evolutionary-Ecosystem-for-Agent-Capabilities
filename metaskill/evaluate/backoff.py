@@ -27,6 +27,10 @@ MAX_DELAY = 60.0
 # to spare: with 4 tries they were 35 s, so a call limited for a whole window gave up inside
 # it. The room covers a call that joins a pause late, whose first wait is short.
 ATTEMPTS = 6
+# Tries per judge call (the first one included) while it fails for a passing outage (a 5xx,
+# a timeout), which waits 5, 10 and 20 s. Not ATTEMPTS: an outage is not a window to
+# outlast, and each judge call would wait it out in turn, 135 s apiece.
+TRANSIENT_ATTEMPTS = 4
 # Up to this many seconds more, at random, per worker once a pause ends: the workers a
 # pause held would otherwise all call the provider in the same instant, and likely be
 # limited again together.
