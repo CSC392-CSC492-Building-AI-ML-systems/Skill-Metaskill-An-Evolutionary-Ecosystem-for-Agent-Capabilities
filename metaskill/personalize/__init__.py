@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..generalize.inventory import MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES
+from ..links import is_link, through_link
 from .config import PersonalizeError, load_json, load_schema, validate_config
 from .transform import substitute
 from .validate import check_output_dir, destination
@@ -119,7 +120,7 @@ def _locate(path: Path) -> tuple[Path, Path, Path]:
         raise PersonalizeError([f"skill path: expected the output of generalize, a directory "
                                 f"containing {TEMPLATE_DIR}/ and {SCHEMA_FILE}"])
     template, schema = bundle / TEMPLATE_DIR, bundle / SCHEMA_FILE
-    if template.is_symlink():
+    if is_link(template):  # a Windows junction too
         raise PersonalizeError([f"skill path: refusing to read {TEMPLATE_DIR} through a symlink"])
     if not schema.is_file():
         raise PersonalizeError([f"skill path: {SCHEMA_FILE} is missing"])
@@ -144,7 +145,9 @@ def _read_template(root: Path) -> tuple[list[_TemplateFile], list[str], list[str
         here = Path(dirpath)
         kept = []
         for name in sorted(dirnames):
-            if (here / name).is_symlink():
+            # A Windows junction is not a symlink, and os.walk(followlinks=False) walks into
+            # it: is_link reports both, so nothing outside the template is copied.
+            if is_link(here / name):
                 warnings.append(f"{rel(here / name)}: symlink skipped, not followed")
             else:
                 kept.append(name)
@@ -153,7 +156,8 @@ def _read_template(root: Path) -> tuple[list[_TemplateFile], list[str], list[str
         for name in sorted(filenames):
             path = here / name
             try:
-                if path.is_symlink() or not path.is_file():
+                # A link, or reached through one: checked just before the file is read.
+                if through_link(root, path) or not path.is_file():
                     warnings.append(f"{rel(path)}: skipped, not a regular file")
                     continue
                 stat = path.stat()

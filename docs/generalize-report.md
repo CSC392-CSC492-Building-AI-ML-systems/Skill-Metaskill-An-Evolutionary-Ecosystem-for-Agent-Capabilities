@@ -81,7 +81,7 @@ Each case was run against `detect_file` on 16 Nov 2026.
 | Non-UTF-8 text file | Skipped, listed as `not_utf8` | Never scanned |
 | `.html`, `.mjs`, `.csv`, `.go`, `LICENSE` and other unlisted types | Skipped, listed as `unsupported` | Not on the allowlist. The Hermes skills include two HTML templates and a `.mjs` file that were not scanned |
 | File over 1 MiB | Skipped, listed as `too_large` | Size limit |
-| Symlink | Skipped, listed as `symlink` | Never followed |
+| Symlink, or a Windows junction | Skipped, listed as `symlink` | Never followed |
 
 Skipped files are counted in the result's warnings, but nothing in them is detected. Once templates are written, a skipped file will be copied as-is, so any personal value in it will be shared.
 

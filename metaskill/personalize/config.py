@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ..links import is_link
+
 MAX_JSON_BYTES = 1024 * 1024
 
 _KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")  # the key syntax of {{config.<key>}}
@@ -78,7 +80,7 @@ def _reject_duplicates(pairs: list[tuple[str, object]]) -> dict:
 def load_json(path: Path | str, label: str) -> object:
     path = Path(path)
     try:
-        if path.is_symlink():
+        if is_link(path):
             raise PersonalizeError([f"{label}: refusing to read a symlink"])
         if path.stat().st_size > MAX_JSON_BYTES:
             raise PersonalizeError([f"{label}: over the limit of {MAX_JSON_BYTES} bytes"])

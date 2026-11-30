@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ..links import is_link
 from .config import PersonalizeError
 
 
@@ -14,7 +15,7 @@ def check_output_dir(output: Path, source: Path) -> None:
     earlier result. Overlap is checked on resolved paths, so a symlinked parent cannot
     point the output back into the input.
     """
-    if output.is_symlink():
+    if is_link(output):  # a Windows junction too
         raise PersonalizeError(["output path: refusing to write through a symlink"])
     target, root = output.resolve(), source.resolve()
     if target.is_relative_to(root) or root.is_relative_to(target):
