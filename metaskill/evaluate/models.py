@@ -122,6 +122,14 @@ DEFAULT_WEIGHTS: Mapping[Dimension, float] = MappingProxyType({
 # six dimensions. 2: Robustness scaled by the with-skill pass rate (MET-60).
 OVERALL_VERSION = "2"
 
+# Version of the Robustness formula (docs/evaluate-robustness.md), recorded as
+# ReportMeta.robustness_version. Bump it whenever what the terms compare changes:
+# Robustness from different versions does not compare, even with the same config hash.
+# 1: output a line diff of the replies, method a line diff of the transcripts.
+# 2: output the files the run produced (a word diff of the replies when neither run wrote
+#    one), method the sequence of tool calls (MET-74).
+ROBUSTNESS_VERSION = "2"
+
 
 class ConfigError(ValueError):
     """An EvaluationConfig setting that cannot be used. The message names the setting and
@@ -394,6 +402,7 @@ class EvaluationConfig:
             checks_version=checks_version,
             clarity_rubric_version=clarity_rubric_version,
             overall_version=OVERALL_VERSION,
+            robustness_version=ROBUSTNESS_VERSION,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -578,6 +587,9 @@ class ReportMeta:
     # OVERALL_VERSION; empty in reports written before it was recorded. overall from
     # different versions does not compare, even with the same config hash.
     overall_version: str = ""
+    # ROBUSTNESS_VERSION; empty in reports written before it was recorded (version 1).
+    # Robustness, and so overall, from different versions does not compare.
+    robustness_version: str = ""
     # Each setting that was not its default: {name: {"value", "source"}}, the source being
     # saved, --config or plan (settings.py). Left out of to_dict() when empty.
     settings: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -602,6 +614,7 @@ class ReportMeta:
             "judge_usage": dict(self.judge_usage),
             "clarity_rubric_version": self.clarity_rubric_version,
             "overall_version": self.overall_version,
+            "robustness_version": self.robustness_version,
         }
 
     @classmethod
@@ -621,6 +634,7 @@ class ReportMeta:
             clarity_rubric_version=data.get("clarity_rubric_version", ""),
             plan_id=data.get("plan_id", ""),
             overall_version=data.get("overall_version", ""),
+            robustness_version=data.get("robustness_version", ""),
             settings={str(k): dict(v) for k, v in (data.get("settings") or {}).items()
                       if isinstance(v, dict)},
             settings_override=data.get("settings_override") is True,

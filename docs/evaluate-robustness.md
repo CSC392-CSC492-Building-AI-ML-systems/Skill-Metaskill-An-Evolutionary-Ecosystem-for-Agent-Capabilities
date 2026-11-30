@@ -19,21 +19,57 @@ in `[0, 1]`:
 |---|---|---|
 | Outcome | both passed: `1`; both failed: `0.5 + 0.5 × sim(reasons)`; one passed: `0` | Passing consistently; repeating the same bug |
 | Score | `1 − abs(score_i − score_j)` | Spread of partial credit (scoring.md) |
-| Output | `sim(output_i, output_j)` over lines | Variance in what the skill produces, including code |
-| Method | `sim(transcript_i, transcript_j)`, or call-count agreement when no transcripts | Passing by very different routes |
+| Output | the files the two runs produced, path by path; a word diff of the replies when neither produced one | Variance in what the skill produces, including code |
+| Method | `seq(tool_calls_i, tool_calls_j)`, or call-count agreement when the agent records no tool calls | Passing by very different routes |
+
+Output and method compare **what the run did**, not how the agent worded it (MET-74,
+`robustness_version` 2). Version 1 compared a line diff of the replies and of the whole
+transcripts; on `ab-test-readout` that held Robustness near 0.67 for a skill whose
+readouts were identical every run, and moved it by ±0.03 with the wording of the prose
+(SD 0.018 across 11 evaluations), enough to reorder skills on `overall`. Bootstrapped
+from 35 runs per task, the version 2 terms give a mean of about 0.97 and an SD of 0.010
+at 3 runs per task (0.006 at 5).
+
+- **Output** is the files each run produced (`RunnerResult.produced`): the runner reads
+  the copy of the run's folder it makes for the judges, before any check runs, and keeps
+  every file added or changed against the task's fixtures, and every fixture deleted
+  (`metaskill/evaluate/trace.py`). Each is normalised: JSON parsed and dumped with sorted
+  keys, text with each line stripped and blank lines dropped. Caches tools write
+  (`__pycache__`, `*.pyc`, `.pytest_cache` and the like) and links are left out. A pair
+  agrees by the mean, over every path either run produced, of:
+  - JSON, binary, or a deleted fixture: `1` if equal after normalisation, else `0`. Exact
+    on purpose: `0.0163` and `0.016341` are different readouts (open question 5).
+  - text, code included: a line diff (`sim` below), so code that changes still counts in
+    proportion.
+  - a path only one run produced: `0`.
+
+  When **neither** run produced a file, the task's deliverable is the reply: the two
+  `TestResult.output`s are compared word by word (difflib's ratio over words, at most
+  5,000 each), without the ` (full log: …)` suffix the runner adds, as that path names
+  the run. A word diff, not a line diff: a reply is a few long paragraphs, and one changed
+  word made a whole paragraph count as different.
+- **Method** is the sequence of tool calls each run made (`RunnerResult.tool_sequences`):
+  each call's tool name and arguments, and nothing else. Tool results (an `ls -la` with
+  other timestamps, clipped output), the model's prose and the prompt are left out: they
+  vary between runs that do the same thing. Arguments are normalised: JSON dumped with
+  sorted keys, whitespace in each value collapsed, and the run's folder written as a
+  relative path (`cat /work/a.txt` and `cat a.txt` agree). A call longer than 4,000
+  characters is kept as its digest, so equal calls still agree. Arguments are kept, not
+  only tool names: "computed it in Python", "used scipy" and "guessed" can all use the
+  terminal tool, and telling them apart is what the term is for (open question 6).
+  `seq` is difflib's ratio over the two sequences, calls compared whole.
+  A run whose agent records no tool calls (`AgentRun.tool_sequence` is `None`) is
+  compared on its counts instead: the mean over `tool_calls` and `llm_calls` of
+  `(min + 1) / (max + 1)`, the same smoothing efficiency uses; a count not measured
+  (`None`) is left out. Token counts are not used: they measure volume. Which source each
+  pair used is decided per pair, and `detail` says which were used.
+- Neither the files nor the tool calls are written to the report or the logs: either can
+  hold anything the session read. They are kept in memory, like the run's other results,
+  until the skill is scored.
 
 `sim` is a line diff: difflib's ratio over the two texts' lines, with surrounding
 whitespace removed and blank lines dropped, so re-indenting or an extra blank line is not a
 different result. Two empty texts are identical. At most 2,000 lines of each are compared.
-
-- **Output** is `TestResult.output`, without the ` (full log: …)` suffix the runner adds:
-  that path names the run, so it differs every time.
-- **Method** compares the two runs' transcripts when every with-skill run of the task has
-  one. The runner returns them in `RunnerResult.transcripts` when the agent gives them
-  (kept in memory, never written to the report). Otherwise it is the mean over `tool_calls` and
-  `llm_calls` of `(min + 1) / (max + 1)`, the same smoothing efficiency uses; a count not
-  measured (`None`) is left out. Token counts are not used: they measure volume, which the
-  output comparison already covers.
 - **Same bugs.** Two failed runs always agree on the outcome, and agree fully only if they
   failed the same way: `reasons` is the run's check reasons, which the runner joins with
   `; `, compared as a sequence. The same failed checks with the same reasons are the same
@@ -71,8 +107,8 @@ Passing every time, by different code and routes, keeps outcome and score at 1 w
 output and method fall, so the skill lands between the two (criterion 3). Failing three
 different ways keeps outcome between 0.5 and 1.
 
-The report gives the weakest task in `reason`, and the four means and which method source
-was used in `detail`.
+The report gives the weakest task in `reason`, and in `detail` the four means and what
+output and method were compared on (produced files or replies; tool calls or call counts).
 
 ## 3. Evidence rules
 
@@ -94,15 +130,24 @@ was used in `detail`.
 
 - [`metaskill/evaluate/robustness.py`](../metaskill/evaluate/robustness.py) — pure logic
   over runner results, no agent run and no model call.
-  - `score_from_runs(results, *, runs_per_task=None, task_ids=None, transcripts=None)`
-    holds §1–§3. `task_ids` are the planned tasks; `transcripts` maps `(task_id, run)` to
-    that run's transcript.
+  - `score_from_runs(results, *, runs_per_task=None, task_ids=None, files=None, tools=None)`
+    holds §1–§3. `task_ids` are the planned tasks; `files` and `tools` map
+    `(task_id, run)` to what that run produced and the tool calls it made.
   - `score_from_runner(result, config)` scores a
     [`RunnerResult`](evaluate/runner.md#25-what-it-returns) as it is: its `tests`, its
-    planned `task_ids`, its with-skill `transcripts`, and `config.runs_per_task`, so every
-    rule in §3 applies.
-  - `task_consistency(runs, transcripts=None)` returns one task's four terms
-    (`TaskConsistency`), for tests and diagnostics.
+    planned `task_ids`, its with-skill `produced` files and `tool_sequences`, and
+    `config.runs_per_task`, so every rule in §3 applies.
+  - `task_consistency(runs, files=None, tools=None)` returns one task's four terms
+    (`TaskConsistency`, with how many pairs used files and tool calls), for tests and
+    diagnostics.
+- [`metaskill/evaluate/trace.py`](../metaskill/evaluate/trace.py) — `produced_files`
+  (the diff against the fixtures, normalised, with its limits: 256 KB a file and 1 MB a
+  run read as content, the rest as digests; 500 files) and `tool_sequence` (the calls,
+  normalised). Standard library only.
+- The formula is versioned: `models.ROBUSTNESS_VERSION` (now `2`) is recorded in every
+  report as `robustness_version`, and shown in the Markdown report. Robustness, and so
+  `overall`, from reports of different versions does not compare, even under the same
+  config hash; a report without it was written by version 1.
   - `score_runs(skill, config, runs)` is evaluate's entry point when it ran a task file
     (`TASK_DIMENSIONS` in `__init__.py`, [evaluate.md §6](evaluate.md)): the same
     `RunnerResult` that Quality and Efficiency score, through `score_from_runner`. A run the
@@ -119,9 +164,11 @@ was used in `detail`.
   has no `overall` and is listed as unranked, with the reason, never ranked on the other
   five.
 - Runner: [`metaskill/evaluate/runner.py`](../metaskill/evaluate/runner.py) records
-  `RunnerResult.task_ids` and, for with-skill runs whose agent gave one,
-  `RunnerResult.transcripts`.
+  `RunnerResult.task_ids` and, for with-skill runs, `RunnerResult.produced` (in `_judge`,
+  from the judges' copy, before it is removed) and `RunnerResult.tool_sequences` (from
+  `AgentRun.tool_sequence`, which `HermesAgent` fills from the session's messages).
 - Tests: [`tests/test_robustness.py`](../tests/test_robustness.py) on recorded results,
+  [`tests/test_trace.py`](../tests/test_trace.py) on the capture and normalisation,
   [`tests/test_runner.py`](../tests/test_runner.py) from a fake agent's runs through
   `score_from_runner`, and [`tests/test_evaluate_tasks.py`](../tests/test_evaluate_tasks.py)
   through `evaluate_skill` and `rank_skills`, where a skill that answers differently each
@@ -131,13 +178,25 @@ was used in `detail`.
 
 1. **Weights.** The four terms are equal. Outcome and score overlap for binary scores
    (scoring.md); output and method overlap when the output is the work itself.
-2. **Method without transcripts.** Call counts are a weak proxy: the same counts can hide
-   different tools. `HermesAgent` now gives each session's transcript (messages, tool calls
-   and clipped tool results, [evaluate/hermes_agent.md](evaluate/hermes_agent.md)), so real
-   runs use transcripts; call counts remain the fallback for an agent that gives none.
-   Whether clipped tool results add noise to the method term is untested.
-3. **Long outputs.** A line diff of a long reply is slower and noisier than of a short
-   one. Whether to compare only the files the run produced, or a normalised form of the
-   output, is untested.
-4. **Run count.** Three runs give three pairs; whether that separates skills reliably is to
-   be measured on the golden dataset.
+2. **Method without transcripts. Closed (MET-74).** Comparing whole transcripts did add
+   noise: every one of 175 `ab-test-readout` transcripts held the final reply (counting the
+   output's wording twice), 35 held `ls -la` timestamps, and all held the prompt and the
+   Hermes header, which only diluted the score. Method now compares the tool calls with
+   their arguments and nothing else (§1); call counts remain the fallback for an agent
+   that records no tool calls.
+3. **Long outputs. Closed (MET-74).** Output now compares the files the run produced (§1).
+   Changing the measure alone (a word diff of the reply, a tool-name sequence) raised the
+   level but left the SD where it was (0.017 against 0.015); comparing the work removed
+   most of it. Parsing the files out of the transcript does not work: only 60 of 175 runs
+   wrote theirs with `write_file`, the rest through the terminal, and as a proxy it
+   doubled the SD, to 0.040, so the runner reads them from the run's folder.
+4. **Run count.** Three runs give three pairs. On `ab-test-readout`, 5 runs per task cut
+   the SD by about 35% whatever the terms, at about 67% more task runs (with and without
+   the skill). The default stays 3; use 5 (`runs_per_task`) when ranking skills whose
+   scores are close.
+5. **How strict file comparison is.** Exact after normalisation: `0.0163` and `0.016341`
+   differ. Comparing numbers with the tolerance the task's checks use is the alternative;
+   exact is simpler, and a defensible meaning of "consistent".
+6. **Tool names or tool calls for method.** Names alone are slightly more stable (bootstrap
+   SD 0.011 against 0.010 with produced files; mean 0.981 against 0.974) but miss "same
+   tool, different approach". Calls with their arguments are used.
