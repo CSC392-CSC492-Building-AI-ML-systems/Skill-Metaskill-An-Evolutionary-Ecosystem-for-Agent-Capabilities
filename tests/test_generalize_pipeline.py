@@ -1,14 +1,53 @@
-"""End-to-end coverage for config templates and the generalization pipeline."""
+"""The generalization pipeline: detection, extras, placeholders, the template and its report."""
 
 import json
 import os
+import stat
 
 import pytest
-
+from fake_classifier import FakeClassifier
 from skill_fixtures.secrets import GENERIC_SECRET, assert_not_leaked
+
+import tools
+from metaskill.generalize import extras, pipeline
 from metaskill.generalize.config import assign_config_fields, build_config_template
-from metaskill.generalize.detect import Category, scan_skill
+from metaskill.generalize.detect import (
+    Action,
+    Category,
+    detect_file,
+    detect_file_with_claims,
+    scan_skill,
+)
+from metaskill.generalize.inventory import InventoryError, SourceFile
 from metaskill.generalize.pipeline import generalize_skill
+
+EMAIL = "priya.nair@acme-corp.com"
+NAME = "Priya Nair"
+TEXT = f"# Helper\n\nContact {NAME} at {EMAIL} if the steps fail.\n"
+
+
+@pytest.fixture(autouse=True)
+def clean_registry():
+    """Tests register fake extras; leave the shared registry as it was."""
+    registry = extras.registry()
+    saved = dict(registry)
+    registry.clear()
+    yield registry
+    registry.clear()
+    registry.update(saved)
+
+
+@pytest.fixture
+def skill(tmp_path):
+    root = tmp_path / "skill"
+    root.mkdir()
+    (root / "SKILL.md").write_text(TEXT, encoding="utf-8", newline="")
+    return root
+
+
+@pytest.fixture
+def out(tmp_path):
+    return str(tmp_path / "out")
 
 
 def write_skill(root, files):
@@ -22,6 +61,260 @@ def write_skill(root, files):
     return root
 
 
+def write_decisions(path, decisions):
+    path.write_text(json.dumps(decisions), encoding="utf-8")
+    return path
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def fake_extra(name="fake", hits=None, calls=None, error=None, value=NAME, label="given name"):
+    def detect(text, skip, deadline):
+        if calls is not None:
+            calls.append((text, list(skip)))
+        if error is not None:
+            raise error
+        if hits is not None:
+            return hits(text)
+        start = text.find(value)
+        if start < 0:
+            return []
+        return [{"start": start, "end": start + len(value), "label": label, "score": 0.9}]
+    return {"api": extras.API, "name": name, "detect": detect}
+
+
+# --- detection and extras ---------------------------------------------------------
+
+def test_regex_only_replaces_and_offers_the_addon(skill, out):
+    result = pipeline.generalize_skill(str(skill), out)
+    assert result["status"] == "ok"
+    assert result["detectors"] == ["regex"]
+    assert result["counts"]["files_scanned"] == 1
+    assert result["counts"]["by_category"] == {"email": 1}
+    assert result["counts"]["replacements"] == 1
+    assert "metaskill-laya" in result["note"] and "ask" in result["note"]
+    assert isinstance(result["message"], str) and result["message"]
+    assert EMAIL not in json.dumps(result)
+
+
+def test_extra_runs_after_regex_and_skips_claimed_spans(skill, out, clean_registry):
+    calls = []
+    clean_registry["fake"] = fake_extra(calls=calls)
+    result = pipeline.generalize_skill(str(skill), out)
+
+    assert result["detectors"] == ["regex", "fake"]
+    assert result["counts"]["by_category"] == {"email": 1, "personal_data": 1}
+    assert result["counts"]["by_detector"] == {"fake": 1, "regex": 1}
+    assert result["counts"]["by_action"]["review"] >= 1
+    assert "note" not in result
+    [(text, skip)] = calls  # once, over the source only: the output is not rescanned by extras
+    start = text.find(EMAIL)
+    assert skip == [(start, start + len(EMAIL))]
+    assert NAME not in json.dumps(result) and EMAIL not in json.dumps(result)
+
+
+def test_extra_findings_are_personal_data_left_for_review(clean_registry):
+    clean_registry["fake"] = fake_extra()
+    source = SourceFile("SKILL.md", TEXT)
+    run = extras.run_extra(extras.registered()[0], [source], {}, deadline=float("inf"))
+    [finding] = run.findings
+    assert finding.category is Category.PERSONAL_DATA
+    assert finding.action is Action.REVIEW
+    assert finding.detector == "fake"
+    assert finding.rule == "fake:given_name"
+    assert (finding.line, finding.value) == (3, NAME)
+
+
+def test_invalid_and_overlapping_hits_are_dropped(clean_registry):
+    def hits(text):
+        start = text.find(EMAIL)
+        return [
+            {"start": start, "end": start + 5, "label": "email"},  # inside a claimed span
+            {"start": 5, "end": 2, "label": "x"},  # backwards
+            {"start": 0, "end": len(text) + 10, "label": "x"},  # out of range
+            {"start": "a", "end": 3},  # malformed
+            "not a dict",
+            {"start": 0, "end": 1, "label": "title"},
+            {"start": 0, "end": 2, "label": "title"},  # overlaps the previous hit
+        ]
+    source = SourceFile("SKILL.md", TEXT)
+    start = TEXT.find(EMAIL)
+    entry = fake_extra(hits=hits)
+    run = extras.run_extra(entry, [source], {"SKILL.md": [(start, start + len(EMAIL))]}, float("inf"))
+    assert [(f.start, f.end) for f in run.findings] == [(0, 1)]
+
+
+def test_extra_failure_keeps_regex_results_passes_the_hint_and_is_partial(skill, out, clean_registry):
+    error = RuntimeError(f"model choked on {EMAIL}")
+    error.hint = "restart Hermes"
+    clean_registry["fake"] = fake_extra(error=error)
+    result = pipeline.generalize_skill(str(skill), out)
+
+    assert result["status"] == "partial"  # detection did not finish
+    assert result["detectors"] == ["regex"]
+    assert result["counts"]["findings"] == 1
+    assert result["counts"]["replacements"] == 1
+    assert result["warnings"] == ["fake detector failed (RuntimeError): restart Hermes"]
+    assert EMAIL not in json.dumps(result)  # the message is not passed on, only the hint
+
+
+def test_extra_stops_at_the_time_limit(skill, out, clean_registry, monkeypatch):
+    calls = []
+    clean_registry["fake"] = fake_extra(calls=calls)
+    monkeypatch.setenv(extras.TIME_LIMIT_ENV, "0")
+    result = pipeline.generalize_skill(str(skill), out)
+    assert calls == []
+    assert result["status"] == "partial"
+    assert result["warnings"] == [
+        f"fake stopped at the time limit after 0 of 1 files; raise {extras.TIME_LIMIT_ENV} to scan more"]
+
+
+def test_extra_gets_the_deadline_and_can_stop_inside_a_file(clean_registry):
+    seen = []
+
+    def detect(text, skip, deadline):
+        seen.append(deadline)
+        if len(seen) == 2:
+            raise TimeoutError
+        return []
+    entry = {"api": extras.API, "name": "fake", "detect": detect}
+    files = [SourceFile(name, TEXT) for name in ("a.md", "b.md", "c.md")]
+    run = extras.run_extra(entry, files, {}, deadline=1e12)
+    assert seen == [1e12, 1e12]  # c.md was not started
+    assert run.files_scanned == 1  # b.md was cut off, so it does not count
+    assert run.warning == (
+        f"fake stopped at the time limit after 1 of 3 files; raise {extras.TIME_LIMIT_ENV} to scan more")
+
+
+@pytest.mark.parametrize("value, expected", [("", 600.0), ("12.5", 12.5), ("-3", 0.0), ("soon", 600.0)])
+def test_time_limit_setting(monkeypatch, value, expected):
+    monkeypatch.setenv(extras.TIME_LIMIT_ENV, value) if value else monkeypatch.delenv(
+        extras.TIME_LIMIT_ENV, raising=False)
+    assert extras.time_limit() == expected
+
+
+@pytest.mark.parametrize("entry", [
+    {"api": 2, "name": "future", "detect": lambda text, skip: []},
+    {"api": 1, "name": "broken", "detect": "not callable"},
+    {"api": 1, "detect": lambda text, skip: []},
+    "not a dict",
+])
+def test_registered_ignores_entries_it_cannot_run(clean_registry, entry):
+    clean_registry["x"] = entry
+    assert extras.registered() == []
+
+
+def test_registry_is_shared_through_sys_modules(clean_registry):
+    import sys
+    assert sys.modules[extras.REGISTRY].detectors is clean_registry
+
+
+def test_inventory_over_limit_is_an_error(skill, out, monkeypatch):
+    def over_limit(path, **limits):
+        raise InventoryError(f"{path}: 900 eligible files is over the limit of 500")
+    monkeypatch.setattr(pipeline, "load_inventory", over_limit)
+    result = pipeline.generalize_skill(str(skill), out)
+    assert result["status"] == "error"
+    assert "over the limit" in result["error"]
+    assert not os.path.exists(out)
+
+
+def test_skipped_files_are_summarized(skill, out):
+    (skill / "logo.png").write_bytes(b"\x89PNG")
+    result = pipeline.generalize_skill(str(skill), out)
+    assert result["counts"]["files_skipped"] == 1
+    assert result["warnings"] == ["skipped files: 1 unsupported"]
+
+
+def test_claims_cover_findings_and_rejected_example_values():
+    example_phone = "(702) 555-0100"  # 555 numbers are reserved for examples
+    text = f"Call {example_phone} or mail priya@acme-corp.com\n"
+    source = SourceFile("notes.md", text)
+    findings, claimed = detect_file_with_claims(source)
+    assert findings == detect_file(source)
+    email = text.find("priya@")
+    assert (email, len(text) - 1) in claimed
+    example = text.find(example_phone)
+    assert (example, example + len(example_phone)) in claimed  # reserved, not reported
+    assert not any(f.start == example for f in findings)
+
+
+def test_tool_routes_generalize_to_the_pipeline(skill, tmp_path, clean_registry):
+    output = tmp_path / "tool-out"
+    result = json.loads(tools.metaskill({
+        "operation": "generalize", "skill_path": str(skill), "output_path": str(output)}))
+    assert result["success"] is True
+    assert result["status"] == "ok"
+    assert result["operation"] == "generalize"
+    assert result["detectors"] == ["regex"]
+    assert result["counts"]["findings"] == 1
+    assert len(result["artifacts"]) == 4
+    assert (output / "generalized-skill" / "SKILL.md").is_file()
+    assert EMAIL not in json.dumps(result)
+
+
+# --- optional classifier (classify.py) ------------------------------------------
+
+HOST_SKILL = "# Ops\n\nCheck https://grafana.corp/d/x and ask priya.nair@acme-corp.com.\n"
+
+
+@pytest.fixture
+def host_skill(tmp_path):
+    root = tmp_path / "ops"
+    root.mkdir()
+    (root / "SKILL.md").write_text(HOST_SKILL, encoding="utf-8")
+    return root
+
+
+def test_without_a_classifier_nothing_is_sent_and_the_result_says_so(host_skill, out):
+    result = pipeline.generalize_skill(str(host_skill), out)
+    assert result["classification"] == {"used": False}
+
+
+def test_a_classifier_is_reported_with_counts_only(host_skill, out):
+    fake = FakeClassifier()
+    result = pipeline.generalize_skill(str(host_skill), out, classifier=fake)
+    assert [r.value for r in fake.received] == ["grafana.corp"]  # the email was decided
+    assert result["classification"] == {
+        "used": True, "classifier": "fake", "candidates_sent": 1, "candidates_not_sent": 0,
+        "models": [], "by_label": {"organization": 1}, "replace_suggested": 1,
+    }
+    # A suggestion never changes what generalization does with the finding.
+    assert result["counts"]["by_action"] == {"replace": 1, "review": 1}
+    assert result["counts"]["unresolved_reviews"] == 1
+    assert "grafana.corp" not in json.dumps(result) and EMAIL not in json.dumps(result)
+    assert result["status"] == "partial" and result["detectors"] == ["regex"]
+
+
+def test_a_failing_classifier_keeps_the_regex_results(host_skill, tmp_path):
+    without = pipeline.generalize_skill(str(host_skill), str(tmp_path / "a"))
+    result = pipeline.generalize_skill(
+        str(host_skill), str(tmp_path / "b"),
+        classifier=FakeClassifier(error=ConnectionError("grafana.corp")))
+    assert result["counts"] == without["counts"]
+    assert without["counts"]["by_action"] == {"replace": 1, "review": 1}
+    assert result["classification"]["candidates_sent"] == 1
+    assert result["classification"]["by_label"] == {"uncertain": 1}
+    assert any("ConnectionError" in w for w in result["warnings"])
+    assert "grafana.corp" not in json.dumps(result)
+
+
+def test_the_classifier_sees_extra_detector_findings_masked(host_skill, out, clean_registry):
+    def detect(text, skip, deadline):
+        start = text.find("Ops")
+        return [{"start": start, "end": start + 3, "label": "given name", "score": 0.9}]
+
+    clean_registry["fake"] = {"api": extras.API, "name": "fake", "detect": detect}
+    fake = FakeClassifier()
+    pipeline.generalize_skill(str(host_skill), out, classifier=fake)
+    [request] = fake.received
+    assert "[REDACTED:personal_data]" in request.context and "Ops" not in request.context
+
+
+# --- config template ------------------------------------------------------------
+
 def test_config_template_has_required_metadata_and_blank_examples(tmp_path):
     skill = write_skill(tmp_path / "skill", {
         "SKILL.md": "Contact user@company.ca",
@@ -32,7 +325,7 @@ def test_config_template_has_required_metadata_and_blank_examples(tmp_path):
     replacements = [
         (finding, source_by_path[finding.file].text[finding.start:finding.end])
         for finding in result.findings
-        if finding.action.value == "replace"
+        if finding.action is Action.REPLACE
     ]
     fields, placeholders = assign_config_fields(replacements)
     schema, example = build_config_template(fields)
@@ -42,11 +335,12 @@ def test_config_template_has_required_metadata_and_blank_examples(tmp_path):
     assert all(set(field) >= {"name", "type", "required", "description", "validation", "sensitive"}
                for field in schema["properties"].values())
     assert all(value == "" for value in example.values())
-    assert all(placeholder.startswith("{{config.") for placeholder in
-               (f"{{{{config.{key}}}}}" for key in placeholders.values()))
+    assert set(placeholders.values()) == set(fields)
     assert fields["api_key"].sensitive is True
     assert fields["contact_email"].category is Category.EMAIL
 
+
+# --- the generalized template ---------------------------------------------------
 
 def test_pipeline_replaces_values_without_changing_source_or_leaking_secret(tmp_path):
     skill = write_skill(tmp_path / "skill", {
@@ -58,24 +352,40 @@ def test_pipeline_replaces_values_without_changing_source_or_leaking_secret(tmp_
               for path in skill.rglob("*") if path.is_file()}
     output = tmp_path / "result"
 
-    response = generalize_skill(skill, output_path=output)
+    response = generalize_skill(skill, output)
 
     generated = output / "generalized-skill"
     assert "{{config.contact_email}}" in (generated / "SKILL.md").read_text()
     assert "{{config.api_token}}" in (generated / "scripts/run.py").read_text()
     assert "Keep this sentence." in (generated / "references/usage.md").read_text()
-    schema = json.loads((output / "config.schema.json").read_text())
-    example = json.loads((output / "config.example.json").read_text())
+    schema = read_json(output / "config.schema.json")
+    example = read_json(output / "config.example.json")
     report_text = (output / "findings.json").read_text()
     assert schema["required"] == ["api_token", "contact_email"]
     assert example == {"api_token": "", "contact_email": ""}
-    assert_not_leaked([GENERIC_SECRET], report_text, json.dumps(schema), json.dumps(example))
+    assert_not_leaked([GENERIC_SECRET], report_text, json.dumps(schema), json.dumps(example),
+                      json.dumps(response))
     assert_not_leaked([GENERIC_SECRET], *(
         path.read_text(encoding="utf-8") for path in generated.rglob("*") if path.is_file()
     ))
+    assert response["status"] == "ok"
+    assert response["artifacts"] == [
+        str(output / "generalized-skill"), str(output / "config.schema.json"),
+        str(output / "config.example.json"), str(output / "findings.json"),
+    ]
     assert response["counts"]["placeholders"] == 2
     assert response["counts"]["residual_findings"] == 0
     assert response["unresolved"] == []
+    report = json.loads(report_text)
+    assert report["version"] == 1
+    assert report["validation"] == {
+        "all_placeholders_defined": True, "schema_and_example_match": True,
+        "example_values_blank": True, "approved_values_replaced": True,
+        "residual_detection_ran": True, "residual_count": 0, "unexpected_residual_count": 0,
+    }
+    replaced = [row for row in report["findings"] if row["status"] == "replaced"]
+    assert {row["placeholder"] for row in replaced} == {
+        "{{config.api_token}}", "{{config.contact_email}}"}
     after = {path.relative_to(skill).as_posix(): path.read_bytes()
              for path in skill.rglob("*") if path.is_file()}
     assert after == before
@@ -87,7 +397,7 @@ def test_pipeline_shares_same_value_and_purpose_placeholder(tmp_path):
         "notes.txt": "Send a copy to user@company.ca.\n",
     })
     output = tmp_path / "result"
-    response = generalize_skill(skill, output_path=output)
+    response = generalize_skill(skill, output)
 
     assert response["counts"]["placeholders"] == 1
     assert "{{config.contact_email}}" in (output / "generalized-skill/SKILL.md").read_text()
@@ -96,49 +406,82 @@ def test_pipeline_shares_same_value_and_purpose_placeholder(tmp_path):
 
 def test_review_findings_stay_unchanged_and_can_be_approved(tmp_path):
     skill = write_skill(tmp_path / "skill", {"settings.yaml": "project_id: project-42\n"})
-    result = scan_skill(skill)
-    [finding] = result.findings
-    assert finding.action.value == "review"
+    [finding] = scan_skill(skill).findings
+    assert finding.action is Action.REVIEW
 
     review_output = tmp_path / "review"
-    generalize_skill(skill, output_path=review_output)
+    response = generalize_skill(skill, review_output)
+    assert response["status"] == "partial"
+    assert response["counts"]["unresolved_reviews"] == 1
+    assert "1 findings left for review are unchanged in the template" in response["warnings"]
     assert "project-42" in (review_output / "generalized-skill/settings.yaml").read_text()
-    assert json.loads((review_output / "findings.json").read_text())["findings"][0]["status"] == "review"
+    assert read_json(review_output / "findings.json")["findings"][0]["status"] == "review"
 
-    decisions = tmp_path / "decisions.json"
-    decisions.write_text(json.dumps({finding.id: "approve"}), encoding="utf-8")
+    decisions = write_decisions(tmp_path / "decisions.json", {finding.id: "approve"})
     approved_output = tmp_path / "approved"
-    generalize_skill(skill, output_path=approved_output, decisions_path=decisions)
+    response = generalize_skill(skill, approved_output, decisions_path=decisions)
+    assert response["status"] == "ok"
     assert "{{config.project_id}}" in (
         approved_output / "generalized-skill/settings.yaml").read_text()
+    [row] = read_json(approved_output / "findings.json")["findings"]
+    assert (row["status"], row["decision"]) == ("replaced", "approve")
 
 
-def test_skipped_review_decision_keeps_value_and_reports_partial_status(tmp_path):
+def test_skipped_review_decision_keeps_value_and_is_not_partial(tmp_path):
     skill = write_skill(tmp_path / "skill", {"settings.yaml": "project_id: project-42\n"})
     [finding] = scan_skill(skill).findings
-    decisions = tmp_path / "decisions.json"
-    decisions.write_text(json.dumps({finding.id: "skip"}), encoding="utf-8")
+    decisions = write_decisions(tmp_path / "decisions.json", {finding.id: "skip"})
     output = tmp_path / "result"
 
-    response = generalize_skill(skill, output_path=output, decisions_path=decisions)
+    response = generalize_skill(skill, output, decisions_path=decisions)
 
     assert "project-42" in (
         output / "generalized-skill/settings.yaml").read_text(encoding="utf-8")
-    assert response["status"] == "partial"
-    assert response["unresolved"][0]["decision"] == "skip"
-    report = json.loads((output / "findings.json").read_text(encoding="utf-8"))
-    assert report["findings"][0]["action"] == "keep"
-    assert report["findings"][0]["status"] == "skipped"
+    assert response["status"] == "ok"
+    assert response["unresolved"] == []
+    assert response["counts"]["skipped_reviews"] == 1
+    assert response["counts"]["unresolved_reviews"] == 0
+    report = read_json(output / "findings.json")
+    [row] = report["findings"]
+    assert (row["action"], row["status"], row["decision"]) == ("keep", "skipped", "skip")
+    assert report["unresolved_review_findings"] == []
 
 
 def test_pipeline_rejects_output_inside_source_and_existing_output(tmp_path):
     skill = write_skill(tmp_path / "skill", {"SKILL.md": "No private values here."})
-    with pytest.raises(ValueError, match="outside"):
-        generalize_skill(skill, output_path=skill / "out")
+    inside = generalize_skill(skill, skill / "out")
+    assert inside["status"] == "error" and "outside" in inside["error"]
+    assert not (skill / "out").exists()
+
+    containing = generalize_skill(skill / "SKILL.md", tmp_path / "skill" / "SKILL.md")
+    assert containing["status"] == "error"
+
     existing = tmp_path / "existing"
     existing.mkdir()
-    with pytest.raises(FileExistsError):
-        generalize_skill(skill, output_path=existing)
+    (existing / "keep.txt").write_text("mine", encoding="utf-8")
+    result = generalize_skill(skill, existing)
+    assert result["status"] == "error" and "already exists" in result["error"]
+    assert [p.name for p in existing.iterdir()] == ["keep.txt"]
+
+
+def test_an_empty_output_directory_is_accepted(tmp_path):
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": "No private values here."})
+    output = tmp_path / "empty"
+    output.mkdir()
+    result = generalize_skill(skill, output)
+    assert result["status"] == "ok"
+    assert (output / "generalized-skill/SKILL.md").is_file()
+
+
+def test_output_is_checked_before_detection(tmp_path, clean_registry):
+    calls = []
+    clean_registry["fake"] = fake_extra(calls=calls)
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": TEXT})
+    existing = tmp_path / "existing"
+    existing.mkdir()
+    (existing / "x").write_text("", encoding="utf-8")
+    assert generalize_skill(skill, existing)["status"] == "error"
+    assert calls == []
 
 
 def test_pipeline_applies_exact_spans_and_preserves_environment_interfaces(tmp_path):
@@ -149,7 +492,7 @@ def test_pipeline_applies_exact_spans_and_preserves_environment_interfaces(tmp_p
     skill = write_skill(tmp_path / "skill", {"SKILL.md": original})
     output = tmp_path / "result"
 
-    response = generalize_skill(skill, output_path=output)
+    response = generalize_skill(skill, output)
 
     transformed = (output / "generalized-skill/SKILL.md").read_text(encoding="utf-8")
     assert transformed == (
@@ -157,10 +500,13 @@ def test_pipeline_applies_exact_spans_and_preserves_environment_interfaces(tmp_p
         "Read os.environ['SERVICE_KEY'] and ${DEPLOY_REGION}.\n"
     )
     assert response["counts"]["placeholders"] == 2
-    report = json.loads((output / "findings.json").read_text(encoding="utf-8"))
+    report = read_json(output / "findings.json")
     kept = [row for row in report["findings"] if row["category"] == "environment_variable"]
     assert len(kept) == 2
     assert all(row["action"] == "keep" and row["status"] == "kept" for row in kept)
+    residual_kept = [row for row in report["residual_findings"] if row["status"] == "kept"]
+    assert len(residual_kept) == 2
+    assert response["counts"]["unexpected_residual_findings"] == 0
 
 
 def test_repeated_values_with_different_purposes_get_distinct_fields(tmp_path):
@@ -169,17 +515,16 @@ def test_repeated_values_with_different_purposes_get_distinct_fields(tmp_path):
     })
     output = tmp_path / "result"
     review_findings = [finding for finding in scan_skill(skill).findings
-                       if finding.action.value == "review"]
-    decisions = tmp_path / "decisions.json"
-    decisions.write_text(json.dumps({finding.id: "approve" for finding in review_findings}),
-                         encoding="utf-8")
+                       if finding.action is Action.REVIEW]
+    decisions = write_decisions(
+        tmp_path / "decisions.json", {finding.id: "approve" for finding in review_findings})
 
-    generalize_skill(skill, output_path=output, decisions_path=decisions)
+    generalize_skill(skill, output, decisions_path=decisions)
 
     text = (output / "generalized-skill/settings.yaml").read_text(encoding="utf-8")
     assert "project_id: {{config.project_id}}" in text
     assert "account_id: {{config.account_id}}" in text
-    example = json.loads((output / "config.example.json").read_text(encoding="utf-8"))
+    example = read_json(output / "config.example.json")
     assert example == {"account_id": "", "project_id": ""}
 
 
@@ -190,59 +535,74 @@ def test_report_has_safe_review_details_and_residuals(tmp_path):
     })
     output = tmp_path / "result"
 
-    response = generalize_skill(skill, output_path=output)
+    response = generalize_skill(skill, output)
 
     report_text = (output / "findings.json").read_text(encoding="utf-8")
     report = json.loads(report_text)
-    assert source_value not in report_text
+    assert source_value not in report_text and source_value not in json.dumps(response)
     assert response["status"] == "partial"
-    assert response["unresolved"]
+    [unresolved] = response["unresolved"]
+    assert set(unresolved) >= {"id", "file", "line", "column", "category", "rule", "detector",
+                               "confidence", "original_action", "action", "status", "sensitive"}
     assert report["unresolved_review_findings"][0]["status"] == "review"
-    assert report["residual_findings"]
-    assert report["residual_findings"][0]["status"] == "expected_review"
-    assert report["residual_findings"][0]["confidence"] == 0.6
+    [residual] = report["residual_findings"]
+    assert residual["status"] == "expected_review"
+    assert residual["confidence"] == 0.6
     assert report["findings"][0]["action"] == "review"
+    assert response["counts"]["unexpected_residual_findings"] == 0
 
 
 def test_approved_values_that_remain_are_reported_without_values(tmp_path, monkeypatch):
-    from metaskill.generalize import pipeline
-
     skill = write_skill(tmp_path / "skill", {
         "settings.json": '{"api_token": "' + GENERIC_SECRET + '"}\n'
     })
     monkeypatch.setattr(pipeline, "replace_spans", lambda text, replacements: text)
     output = tmp_path / "result"
 
-    response = pipeline.generalize_skill(skill, output_path=output)
+    response = pipeline.generalize_skill(skill, output)
 
     report_text = (output / "findings.json").read_text(encoding="utf-8")
     report = json.loads(report_text)
     assert response["status"] == "partial"
     assert response["counts"]["approved_values_remaining"] == 1
+    assert "1 copies of approved values remain in the output" in response["warnings"]
     assert report["validation"]["approved_values_replaced"] is False
-    assert len(report["approved_values_remaining"]) == 1
-    assert_not_leaked([GENERIC_SECRET], report_text)
+    [row] = report["approved_values_remaining"]
+    assert set(row) == {"id", "file", "line", "category"}
+    assert_not_leaked([GENERIC_SECRET], report_text, json.dumps(response))
 
 
-def test_unapproved_review_decisions_are_rejected(tmp_path):
+def test_a_value_detected_in_every_file_leaves_no_copy(tmp_path):
+    skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": "Mail user@company.ca.\n",
+        "notes.txt": "The owner is user@company.ca\n",
+    })
+    output = tmp_path / "result"
+    response = generalize_skill(skill, output)
+    # Both copies are detected, so both are replaced and nothing remains.
+    assert response["counts"]["approved_values_remaining"] == 0
+
+
+def test_invalid_review_decisions_are_rejected(tmp_path):
     skill = write_skill(tmp_path / "skill", {
         "settings.yaml": "project_id: project-42\n",
-        "secrets.json": '{"api_token": "' + GENERIC_SECRET + '"}\n',
+        "conf.json": '{"api_token": "' + GENERIC_SECRET + '"}\n',
     })
     findings = scan_skill(skill).findings
-    review = next(item for item in findings if item.action.value == "review")
-    replace = next(item for item in findings if item.action.value == "replace")
+    review = next(item for item in findings if item.action is Action.REVIEW)
+    replace = next(item for item in findings if item.action is Action.REPLACE)
 
     for index, payload in enumerate((
         {"unknown-finding": "approve"},
         {review.id: "replace"},
         {replace.id: "skip"},
+        [review.id],
     )):
-        decisions = tmp_path / f"decisions-{index}.json"
-        decisions.write_text(json.dumps(payload), encoding="utf-8")
-        with pytest.raises(ValueError, match="decisions"):
-            generalize_skill(skill, output_path=tmp_path / f"out-{index}",
-                             decisions_path=decisions)
+        decisions = write_decisions(tmp_path / f"decisions-{index}.json", payload)
+        output = tmp_path / f"out-{index}"
+        result = generalize_skill(skill, output, decisions_path=decisions)
+        assert result["status"] == "error" and "decisions" in result["error"]
+        assert not output.exists()
 
 
 def test_malformed_decisions_error_does_not_echo_file_contents(tmp_path):
@@ -251,9 +611,48 @@ def test_malformed_decisions_error_does_not_echo_file_contents(tmp_path):
     decisions = tmp_path / "decisions.json"
     decisions.write_text('{ "oops": "' + secret_text, encoding="utf-8")
 
-    with pytest.raises(ValueError) as error:
-        generalize_skill(skill, output_path=tmp_path / "result", decisions_path=decisions)
-    assert secret_text not in str(error.value)
+    result = generalize_skill(skill, tmp_path / "result", decisions_path=decisions)
+    assert result["status"] == "error" and "decisions" in result["error"]
+    assert secret_text not in json.dumps(result)
+
+
+def test_extra_findings_can_be_approved_and_are_sensitive(tmp_path, clean_registry):
+    clean_registry["laya"] = fake_extra(name="laya", value="Alex Rivera", label="person name")
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": "Contact Alex Rivera for support.\n"})
+    output = tmp_path / "result"
+    response = generalize_skill(skill, output)
+
+    report_text = (output / "findings.json").read_text(encoding="utf-8")
+    report = json.loads(report_text)
+    assert "Alex Rivera" not in report_text and "Alex Rivera" not in json.dumps(response)
+    assert response["detectors"] == ["regex", "laya"]
+    assert report["detectors"] == ["regex", "laya"]
+    [finding] = [row for row in report["findings"] if row["detector"] == "laya"]
+    assert finding["rule"] == "laya:person_name"
+    assert (finding["action"], finding["status"]) == ("review", "review")
+    assert response["status"] == "partial"
+
+    decisions = write_decisions(tmp_path / "decisions.json", {finding["id"]: "approve"})
+    approved = tmp_path / "approved"
+    response = generalize_skill(skill, approved, decisions_path=decisions)
+    text = (approved / "generalized-skill/SKILL.md").read_text(encoding="utf-8")
+    assert "Alex Rivera" not in text
+    [key] = read_json(approved / "config.example.json")
+    assert f"{{{{config.{key}}}}}" in text
+    schema = read_json(approved / "config.schema.json")
+    assert schema["properties"][key]["sensitive"] is True
+    assert response["status"] == "ok"
+
+
+def test_regex_finding_wins_when_an_extra_reports_the_same_span(tmp_path, clean_registry):
+    email = "user@company.ca"
+    clean_registry["laya"] = fake_extra(name="laya", value=email, label="person name")
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": f"Contact {email}.\n"})
+    output = tmp_path / "result"
+    generalize_skill(skill, output)
+    report = read_json(output / "findings.json")
+    [row] = report["findings"]
+    assert row["category"] == "email"
 
 
 def test_unscanned_files_are_reported_but_never_copied(tmp_path):
@@ -264,12 +663,13 @@ def test_unscanned_files_are_reported_but_never_copied(tmp_path):
     })
     output = tmp_path / "result"
 
-    generalize_skill(skill, output_path=output)
+    generalize_skill(skill, output)
 
     generated = output / "generalized-skill"
     assert sorted(item.relative_to(generated).as_posix()
                   for item in generated.rglob("*") if item.is_file()) == ["SKILL.md"]
-    report = json.loads((output / "findings.json").read_text(encoding="utf-8"))
+    report = read_json(output / "findings.json")
+    assert report["scanned_files"] == ["SKILL.md"]
     assert report["skipped_files"] == [
         {"path": "LICENSE", "reason": "unsupported"},
         {"path": "assets/private.png", "reason": "unsupported"},
@@ -282,21 +682,21 @@ def test_existing_placeholders_are_preserved_and_defined_without_key_collisions(
     })
     output = tmp_path / "result"
 
-    generalize_skill(skill, output_path=output)
+    response = generalize_skill(skill, output)
+    assert response["status"] == "ok"
 
     generalized = (output / "generalized-skill/SKILL.md").read_text(encoding="utf-8")
     assert "{{config.contact_email}}" in generalized
     assert "{{config.contact_email_2}}" in generalized
-    schema = json.loads((output / "config.schema.json").read_text(encoding="utf-8"))
-    example = json.loads((output / "config.example.json").read_text(encoding="utf-8"))
+    schema = read_json(output / "config.schema.json")
+    example = read_json(output / "config.example.json")
     assert set(schema["properties"]) == {"contact_email", "contact_email_2"}
     assert example == {"contact_email": "", "contact_email_2": ""}
 
     rerun_output = tmp_path / "rerun"
-    generalize_skill(output / "generalized-skill", output_path=rerun_output)
-    rerun_schema = json.loads(
-        (rerun_output / "config.schema.json").read_text(encoding="utf-8")
-    )
+    rerun = generalize_skill(output / "generalized-skill", rerun_output)
+    assert rerun["status"] == "ok"
+    rerun_schema = read_json(rerun_output / "config.schema.json")
     assert set(rerun_schema["properties"]) == {"contact_email", "contact_email_2"}
 
 
@@ -304,11 +704,10 @@ def test_output_scan_uses_expanded_limits_for_larger_placeholders(tmp_path):
     skill = write_skill(tmp_path / "skill", {"SKILL.md": "contact: a@b.co\n"})
     output = tmp_path / "result"
 
-    response = generalize_skill(
-        skill, output_path=output, max_file_bytes=17, max_total_bytes=17
-    )
+    response = generalize_skill(skill, output, max_file_bytes=17, max_total_bytes=17)
 
-    report = json.loads((output / "findings.json").read_text(encoding="utf-8"))
+    assert response["status"] == "ok"
+    report = read_json(output / "findings.json")
     assert "{{config.contact_email}}" in (
         output / "generalized-skill/SKILL.md").read_text(encoding="utf-8")
     assert report["validation"]["residual_detection_ran"] is True
@@ -321,28 +720,30 @@ def test_same_value_in_skipped_finding_does_not_flag_replaced_span(tmp_path):
     })
     findings = scan_skill(skill).findings
     project = next(item for item in findings if item.name == "project_id")
-    decisions = tmp_path / "decisions.json"
-    decisions.write_text(json.dumps({project.id: "approve"}), encoding="utf-8")
+    account = next(item for item in findings if item.name == "account_id")
+    decisions = write_decisions(
+        tmp_path / "decisions.json", {project.id: "approve", account.id: "skip"})
     output = tmp_path / "result"
 
-    response = generalize_skill(skill, output_path=output, decisions_path=decisions)
+    response = generalize_skill(skill, output, decisions_path=decisions)
 
-    report = json.loads((output / "findings.json").read_text(encoding="utf-8"))
+    report = read_json(output / "findings.json")
     assert response["counts"]["approved_values_remaining"] == 0
     assert report["validation"]["approved_values_replaced"] is True
+    assert response["status"] == "ok"
 
 
 def test_skipped_reviews_are_not_double_counted_as_unexpected_residuals(tmp_path):
     skill = write_skill(tmp_path / "skill", {"settings.yaml": "project_id: project-42\n"})
     [finding] = scan_skill(skill).findings
-    decisions = tmp_path / "decisions.json"
-    decisions.write_text(json.dumps({finding.id: "skip"}), encoding="utf-8")
+    decisions = write_decisions(tmp_path / "decisions.json", {finding.id: "skip"})
     output = tmp_path / "result"
 
-    response = generalize_skill(skill, output_path=output, decisions_path=decisions)
+    response = generalize_skill(skill, output, decisions_path=decisions)
 
     assert response["counts"]["unexpected_residual_findings"] == 0
-    assert not any(warning["reason"] == "residual_candidates" for warning in response["warnings"])
+    assert not any("were not expected" in warning for warning in response["warnings"])
+    assert response["warnings"] == []
 
 
 def test_single_file_input_allows_sibling_output_directory(tmp_path):
@@ -350,134 +751,32 @@ def test_single_file_input_allows_sibling_output_directory(tmp_path):
     skill_file.write_text("A safe standalone skill.\n", encoding="utf-8")
     output = tmp_path / "out"
 
-    generalize_skill(skill_file, output_path=output)
+    result = generalize_skill(skill_file, output)
 
+    assert result["status"] == "ok"
     assert (output / "generalized-skill/SKILL.md").is_file()
     assert skill_file.read_text(encoding="utf-8") == "A safe standalone skill.\n"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="executable bits are POSIX-specific")
-def test_generated_bundle_preserves_executable_mode(tmp_path):
-    import stat
-
+def test_generated_bundle_preserves_executable_mode_without_special_bits(tmp_path):
     skill = write_skill(tmp_path / "skill", {
         "SKILL.md": "Run scripts/run.sh.\n",
         "scripts/run.sh": "#!/bin/sh\necho ready\n",
     })
     script = skill / "scripts/run.sh"
-    script.chmod(0o755)
+    script.chmod(0o755 | stat.S_ISGID)
     output = tmp_path / "result"
 
-    generalize_skill(skill, output_path=output)
+    generalize_skill(skill, output)
 
     mode = stat.S_IMODE((output / "generalized-skill/scripts/run.sh").stat().st_mode)
+    assert mode == stat.S_IMODE(script.stat().st_mode) & 0o777
     assert mode & stat.S_IXUSR
-    assert mode == stat.S_IMODE(script.stat().st_mode)
-
-
-def test_laya_findings_are_reviewed_and_reported_without_values(tmp_path, monkeypatch):
-    import sys
-    from types import SimpleNamespace
-
-    text = "Contact Alex Rivera for support.\n"
-    skill = write_skill(tmp_path / "skill", {"SKILL.md": text})
-    calls = []
-
-    def scan(contents, *, model_path=""):
-        calls.append(model_path)
-        start = contents.find("Alex Rivera")
-        if start < 0:
-            return []
-        return [{"start": start, "end": start + len("Alex Rivera"),
-                 "label": "person name", "score": 0.87}]
-
-    monkeypatch.setitem(sys.modules, "laya_pii", SimpleNamespace(scan=scan))
-    output = tmp_path / "result"
-    response = generalize_skill(
-        skill, output_path=output, use_laya=True, laya_model_path="/models/laya"
-    )
-
-    report_text = (output / "findings.json").read_text(encoding="utf-8")
-    report = json.loads(report_text)
-    assert "Alex Rivera" not in report_text
-    assert "laya" in response["detectors"]
-    assert calls == ["/models/laya"] * 2
-    [finding] = [row for row in report["findings"] if row["detector"] == "laya"]
-    assert finding["rule"] == "laya:person_name"
-    assert finding["action"] == "review"
-    assert finding["status"] == "review"
-
-    decisions = tmp_path / "decisions.json"
-    decisions.write_text(json.dumps({finding["id"]: "approve"}), encoding="utf-8")
-    approved_output = tmp_path / "approved"
-    generalize_skill(
-        skill,
-        output_path=approved_output,
-        decisions_path=decisions,
-        use_laya=True,
-        laya_model_path="/models/laya",
-    )
-    approved_text = (approved_output / "generalized-skill/SKILL.md").read_text(
-        encoding="utf-8"
-    )
-    assert "{{config.person_name}}" in approved_text
-    approved_schema = json.loads(
-        (approved_output / "config.schema.json").read_text(encoding="utf-8")
-    )
-    assert approved_schema["properties"]["person_name"]["sensitive"] is True
-    assert calls == ["/models/laya"] * 4
-
-
-def test_laya_unavailable_returns_next_step_and_runs_regex_pipeline(tmp_path, monkeypatch):
-    import sys
-    from types import SimpleNamespace
-
-    class LayaUnavailable(RuntimeError):
-        next_step = "Install the Laya companion and restart Hermes."
-
-    def scan(_contents):
-        raise LayaUnavailable("model details must not be exposed")
-
-    monkeypatch.setitem(
-        sys.modules, "laya_pii", SimpleNamespace(scan=scan, LayaUnavailable=LayaUnavailable)
-    )
-    skill = write_skill(tmp_path / "skill", {"SKILL.md": "Contact user@company.ca.\n"})
-    output = tmp_path / "result"
-
-    response = generalize_skill(skill, output_path=output, use_laya=True)
-
-    assert response["next_step"] == "Install the Laya companion and restart Hermes."
-    assert "laya" not in response["detectors"]
-    assert "user@company.ca" not in (output / "findings.json").read_text(encoding="utf-8")
-
-
-def test_rule_finding_wins_when_laya_reports_the_same_span(tmp_path, monkeypatch):
-    import sys
-    from types import SimpleNamespace
-
-    # example.com is intentionally ignored as a placeholder by the rule detector.
-    email = "user@company.ca"
-    skill = write_skill(tmp_path / "skill", {"SKILL.md": f"Contact {email}.\n"})
-
-    def scan(contents):
-        start = contents.find(email)
-        if start < 0:
-            return []
-        return [{"start": start, "end": start + len(email),
-                 "label": "person name", "score": 0.99}]
-
-    monkeypatch.setitem(sys.modules, "laya_pii", SimpleNamespace(scan=scan))
-    output = tmp_path / "result"
-    generalize_skill(skill, output_path=output, use_laya=True)
-    report = json.loads((output / "findings.json").read_text(encoding="utf-8"))
-
-    assert len(report["findings"]) == 1
-    assert report["findings"][0]["category"] == "email"
+    assert not mode & stat.S_ISGID
 
 
 def test_interruption_removes_staging_and_new_parent_directories(tmp_path, monkeypatch):
-    from metaskill.generalize import pipeline
-
     skill = write_skill(tmp_path / "skill", {"SKILL.md": "A safe skill.\n"})
     output = tmp_path / "new-parent" / "nested" / "result"
 
@@ -486,34 +785,40 @@ def test_interruption_removes_staging_and_new_parent_directories(tmp_path, monke
 
     monkeypatch.setattr(pipeline, "_copy_inventory", interrupt)
     with pytest.raises(KeyboardInterrupt):
-        generalize_skill(skill, output_path=output)
+        generalize_skill(skill, output)
 
-    assert not output.parent.parent.exists()
-    assert not list(tmp_path.glob(".result-*"))
+    assert not (tmp_path / "new-parent").exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["skill"]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="directory modes are POSIX-specific")
 def test_staging_output_permissions_follow_umask(tmp_path):
-    import stat
-
     skill = write_skill(tmp_path / "skill", {"SKILL.md": "A safe skill.\n"})
     output = tmp_path / "result"
     old_umask = os.umask(0o027)
     try:
-        generalize_skill(skill, output_path=output)
+        generalize_skill(skill, output)
     finally:
         os.umask(old_umask)
 
     assert stat.S_IMODE(output.stat().st_mode) == 0o750
+    assert stat.S_IMODE((output / "generalized-skill").stat().st_mode) == 0o750
 
 
-def test_pipeline_rejects_symlink_output_path(tmp_path):
+@pytest.mark.skipif(os.name != "posix", reason="symlinks need privileges on Windows")
+def test_pipeline_rejects_symlink_output_and_skill_paths(tmp_path):
     skill = write_skill(tmp_path / "skill", {"SKILL.md": "Safe instructions."})
     real_output = tmp_path / "real-output"
     real_output.mkdir()
     link_output = tmp_path / "linked-output"
     link_output.symlink_to(real_output, target_is_directory=True)
 
-    with pytest.raises(ValueError, match="symlink"):
-        generalize_skill(skill, output_path=link_output)
+    result = generalize_skill(skill, link_output)
+    assert result["status"] == "error" and "symlink" in result["error"]
     assert list(real_output.iterdir()) == []
+
+    link_skill = tmp_path / "linked-skill"
+    link_skill.symlink_to(skill, target_is_directory=True)
+    result = generalize_skill(link_skill, tmp_path / "out")
+    assert result["status"] == "error" and "symlink" in result["error"]
+    assert not (tmp_path / "out").exists()

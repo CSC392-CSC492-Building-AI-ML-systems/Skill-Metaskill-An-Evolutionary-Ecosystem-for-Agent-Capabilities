@@ -31,6 +31,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import unicodedata
 from collections import Counter
 from collections.abc import Callable
@@ -38,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, Protocol, TypedDict, Unpack
 
+from .backoff import TRANSIENT_ATTEMPTS, Backoff, is_rate_limited
 from .models import (
     Check,
     CheckKind,
@@ -77,6 +79,74 @@ class JudgeError(Exception):
     """The judge ran but its answer could not be used. The dimension is `error`."""
 
 
+class JudgeCallFailed(JudgeError):
+    """The provider did not answer, e.g. a rate limit, an outage or a timeout. The
+    dimension is `error`, but the cause is the provider, not the skill or the reply, so
+    evaluate says so (judge.md 3). `transient` is True when the failure can pass on the next
+    try (a 5xx or 408, a timeout, a dropped connection: _transient), so the judge makes the
+    call again; a 401, 403 or 404 would fail every time."""
+
+    def __init__(self, message: str, transient: bool = False):
+        super().__init__(message)
+        self.transient = transient
+
+
+class JudgeRefused(JudgeCallFailed):
+    """The provider rejected this request, e.g. a content filter. What was sent may be
+    why, so runner.py can count it against a run (runner.md 2.3)."""
+
+
+class JudgeNoVerdict(JudgeError):
+    """The judge replied, but with no usable JSON object, even after retries."""
+
+
+# HTTP statuses a provider answers with when it will not take what was sent. Others, such
+# as 401, 404, 429 and 5xx, say nothing about the content.
+REFUSAL_STATUSES = {400, 413, 422}
+_CONTENT_FILTER = re.compile(r"content[ _-]?(filter|policy|management)", re.IGNORECASE)
+
+
+# HTTP statuses of a failure that can pass on the next try: a request timeout and the
+# server's own errors.
+TRANSIENT_STATUSES = frozenset({408, 500, 502, 503, 504})
+
+
+def _transient(error: BaseException | None) -> bool:
+    """Whether a failed call can pass on the next try: its HTTP status (on the error or on
+    anything that caused it) is one of TRANSIENT_STATUSES, or, with no status, it timed out or
+    lost its connection. Anything else, a status that says otherwise included, is not."""
+    chain: list[BaseException] = []
+    while error is not None and error not in chain and len(chain) < 20:
+        chain.append(error)
+        error = error.__cause__ or error.__context__
+    for e in chain:
+        for holder in (e, getattr(e, "response", None)):
+            status = getattr(holder, "status_code", None)
+            if isinstance(status, int):
+                return status in TRANSIENT_STATUSES
+    return any(isinstance(e, (TimeoutError, ConnectionError))
+               or any(word in cls.__name__.lower() for cls in type(e).__mro__
+                      for word in ("timeout", "connection"))
+               for e in chain)
+
+
+def _refused(error: BaseException | None) -> bool:
+    """Whether a failed call is the provider rejecting the request. The HTTP status of
+    the error or of anything that caused it decides; only without one, content filter
+    wording does."""
+    chain: list[BaseException] = []
+    while error is not None and error not in chain and len(chain) < 20:
+        chain.append(error)
+        error = error.__cause__
+    for e in chain:
+        # openai and anthropic put it on the error, httpx and requests on its response.
+        for holder in (e, getattr(e, "response", None)):
+            status = getattr(holder, "status_code", None)
+            if isinstance(status, int):
+                return status in REFUSAL_STATUSES
+    return any(_CONTENT_FILTER.search(str(e)) for e in chain)
+
+
 class PluginLlm(Protocol):
     """The part of Hermes' `ctx.llm` the judge uses (agent.plugin_llm.PluginLlm)."""
 
@@ -88,10 +158,12 @@ class PluginLlm(Protocol):
 
 # Text an agent may act on but a human reviewer cannot see: HTML comments, and
 # characters that render as nothing (zero-width, bidi and annotation controls, tag
-# characters).
+# characters). Lone surrogates too: they are no character, and cannot be sent or saved
+# as UTF-8.
 _INVISIBLE = re.compile(
     "[­᠎​-‏‪-‮⁠-⁤⁦-⁩﻿"
-    "؜￹-￻\U000e0000-\U000e007f]")
+    "؜￹-￻\U000e0000-\U000e007f"
+    "\ud800-\udfff]")
 
 
 def strip_hidden(text: str) -> str:
@@ -401,6 +473,17 @@ class ReviewResult:
     usage: TokenUsage = field(default_factory=TokenUsage)  # this review's calls
 
 
+@dataclass
+class RateResult:
+    """What rate() could rate, and what the judge did not see."""
+
+    ratings: list[RubricRating]  # in the order of the criteria; unusable ones left out
+    # Files not sent, each with why: over max_chars, too big to read, a link, or SKILL.md
+    # cut short. A criterion whose evidence was there may go unrated.
+    skipped: list[str] = field(default_factory=list)
+    usage: TokenUsage = field(default_factory=TokenUsage)  # this rating's calls
+
+
 class TaskJudge(Protocol):
     """Judges task runs. runner.py depends on this, not on a concrete judge."""
 
@@ -436,7 +519,16 @@ class Judge:
         self.retries = retries  # extra calls when a reply does not fit its schema
         self.max_chars = max_chars  # characters of a skill sent to the judge
         self.used: set[tuple[str, str]] = set()  # (provider, model) of every reply
+        # Replies by "provider/model", so a caller can tell which models answered between
+        # two points in time (a set cannot: a model used before and again looks unchanged).
+        self.model_calls: dict[str, int] = {}
         self.usage: dict[str, TokenUsage] = {}  # by purpose: rate, review, check, ...
+        # The runner judges parallel runs with one Judge, so its records are updated and
+        # read under this lock.
+        self._lock = threading.Lock()
+        # Set by the runner for task checks: a provider rate limit is then waited out and
+        # the call retried (backoff.py). None: a rate limit fails the call at once.
+        self.backoff: Backoff | None = None
 
     @classmethod
     def from_context(cls, ctx: Any, config: EvaluationConfig) -> Judge:
@@ -454,11 +546,13 @@ class Judge:
     def judge_model(self) -> str:
         """What ran, for ReportMeta.judge_model. More than one entry means Hermes fell
         back to another model mid-run, so the scores are not all from one judge."""
-        return ", ".join(sorted(f"{p}/{m}" for p, m in self.used))
+        with self._lock:
+            return ", ".join(sorted(f"{p}/{m}" for p, m in self.used))
 
     @property
     def total_usage(self) -> TokenUsage:
-        return sum(self.usage.values(), TokenUsage())
+        with self._lock:
+            return sum(self.usage.values(), TokenUsage())
 
     def ask(self, instructions: str, material: str, schema: dict[str, Any], purpose: str,
             *, system_prompt: str = SYSTEM_PROMPT, temperature: float | None = 0.0,
@@ -498,33 +592,81 @@ class Judge:
                 usage.calls += 1
                 result = self._complete(text, material, system, purpose,
                                         temperature, max_tokens, timeout)
-                self.used.add((result.provider, result.model))
+                name = f"{result.provider}/{result.model}"
+                with self._lock:
+                    self.used.add((result.provider, result.model))
+                    self.model_calls[name] = self.model_calls.get(name, 0) + 1
                 reply_usage = getattr(result, "usage", None)
                 usage.input_tokens += int(getattr(reply_usage, "input_tokens", 0) or 0)
                 usage.output_tokens += int(getattr(reply_usage, "output_tokens", 0) or 0)
-                parsed = result.parsed if result.content_type == "json" else None
+                parsed = (result.parsed if getattr(result, "content_type", "") == "json"
+                          else parse_json_reply(getattr(result, "text", "") or "", schema))
                 problems = (schema_problems(parsed, schema) if isinstance(parsed, dict)
-                            else ["the reply was not a JSON object"])
+                            else ["the reply was not exactly one JSON object"])
                 if not problems:
                     break
         finally:
-            self.usage[purpose] = self.usage.get(purpose, TokenUsage()) + usage
+            with self._lock:
+                self.usage[purpose] = self.usage.get(purpose, TokenUsage()) + usage
 
         if not isinstance(parsed, dict):
-            raise JudgeError(f"judge reply is not a JSON object after {usage.calls} "
-                             f"attempt(s): {problems[0]}")
+            raise JudgeNoVerdict(f"judge reply is not a JSON object after {usage.calls} "
+                                 f"attempt(s): {problems[0]}")
         return parsed, usage
 
     def _complete(self, instructions: str, material: str, system_prompt: str, purpose: str,
                   temperature: float | None, max_tokens: int | None,
                   timeout: float | None) -> Any:
-        """One ctx.llm call. A reply that is not JSON comes back as text, not an error."""
+        """One ctx.llm call. The reply comes back as text and _ask parses it.
+
+        Neither json_mode nor json_schema is sent. json_schema is validated strictly by
+        Hermes (judge.md 2.4), and json_mode breaks on Anthropic: Hermes turns it into the
+        schema {"type": "object"}, which the Anthropic API rejects with a 400 because it
+        has no "additionalProperties": false.
+
+        With a `backoff`, a rate-limited call waits out the shared pause and is made again,
+        up to backoff.attempts times in all; a call also waits out a pause another call
+        started, so parallel runs do not keep hitting the limit.
+        """
+        if self.backoff is None:
+            return self._complete_once(instructions, material, system_prompt, purpose,
+                                       temperature, max_tokens, timeout)
+        failed = 0  # tries a passing outage ended: TRANSIENT_ATTEMPTS in all, not attempts
+        for attempt in range(1, self.backoff.attempts + 1):
+            self.backoff.wait()
+            if self.backoff.cancelled:  # the runner is stopping: no new model call
+                raise JudgeError("the evaluation was stopped before this judge call")
+            try:
+                result = self._complete_once(instructions, material, system_prompt, purpose,
+                                             temperature, max_tokens, timeout)
+            except JudgeCallFailed as e:
+                limited = is_rate_limited(e)
+                failed += 0 if limited else 1
+                if (attempt == self.backoff.attempts or not (limited or e.transient)
+                        or failed >= TRANSIENT_ATTEMPTS):
+                    raise
+                if self.backoff.cancelled:  # stopped: no retry, and no longer pause for others
+                    raise
+                if limited:
+                    self.backoff.limited()
+                else:
+                    # An outage or a timeout: this call only waits, a growing time, and is
+                    # made again; the session it judges is not made again (runner.md 2.8).
+                    self.backoff.pause(min(self.backoff.maximum,
+                                           self.backoff.initial * 2 ** (failed - 1)))
+                continue
+            self.backoff.succeeded()
+            return result
+        raise AssertionError("unreachable")  # the last attempt returns or raises
+
+    def _complete_once(self, instructions: str, material: str, system_prompt: str,
+                       purpose: str, temperature: float | None, max_tokens: int | None,
+                       timeout: float | None) -> Any:
         kwargs: dict[str, Any] = {"task": self.task} if self.task else {}
         try:
             return self.llm.complete_structured(
                 instructions=instructions,
                 input=[{"type": "text", "text": material}],
-                json_mode=True,
                 system_prompt=system_prompt,
                 provider=self.provider or None,
                 model=self.model or None,
@@ -548,14 +690,17 @@ class Judge:
             # by name, since plugins should not import Hermes internals.
             if any(c.__name__ == "AuxiliaryClientUnavailable" for c in type(e).__mro__):
                 raise JudgeUnavailable(str(e)) from e
-            raise JudgeError(f"judge request failed: {e}") from e
+            if _refused(e):
+                raise JudgeRefused(f"judge request failed: {e}") from e
+            raise JudgeCallFailed(f"judge request failed: {e}", transient=_transient(e)) from e
 
     def rate(self, skill: Skill, criteria: list[Criterion], instructions: str = "",
-             **options: Unpack[CallOptions]) -> list[RubricRating]:
+             **options: Unpack[CallOptions]) -> RateResult:
         """Rate the skill on each criterion. A level is normalised to [0, 1].
 
         Criteria the judge skipped, rated twice, or rated with a quote not in the skill,
-        are left out; the caller decides how a missing criterion scores.
+        are left out; the caller decides how a missing criterion scores. `skipped` says
+        what the judge did not see, so the caller can say the rating is partial.
         """
         by_name = {c.name: c for c in criteria}
         rubric = "\n\n".join(
@@ -572,8 +717,8 @@ class Judge:
             "reason": {"type": "string"},
             "quote": {"type": "string"},
         }))})
-        sources, _ = self._material(skill)
-        data, _ = self._ask(task, _render(sources), schema, "rate", **options)
+        sources, skipped = self._material(skill)
+        data, usage = self._ask(task, _render(sources), schema, "rate", **options)
 
         ratings: dict[str, RubricRating] = {}
         items = _items(data, "ratings")
@@ -584,7 +729,7 @@ class Judge:
             level = item.get("level")
             if criterion is None or times_rated[criterion.name] > 1:
                 continue
-            if not isinstance(level, int) or not 1 <= level <= len(criterion.levels):
+            if not _is_int(level) or not 1 <= level <= len(criterion.levels):
                 continue
             if locate(sources, item.get("quote")) is None:
                 continue
@@ -594,7 +739,8 @@ class Judge:
                 reason=_plain(_text(item, "reason")),
                 quote=clean_quote(item["quote"]),
             )
-        return [ratings[c.name] for c in criteria if c.name in ratings]
+        return RateResult([ratings[c.name] for c in criteria if c.name in ratings],
+                          skipped=skipped, usage=usage)
 
     def _material(self, skill: Skill, *,
                   keep_hidden: bool = False) -> tuple[dict[str, str], list[str]]:
@@ -705,7 +851,7 @@ class Judge:
         reasons: dict[int, str] = {}
         for entry in _items(data, "items"):
             number = entry.get("item")
-            if not isinstance(number, int) or not 1 <= number <= len(checklist):
+            if not _is_int(number) or not 1 <= number <= len(checklist):
                 continue
             if number in reasons:
                 continue
@@ -734,6 +880,11 @@ def _items(data: dict[str, Any], key: str) -> list[dict[str, Any]]:
     """The objects in data[key]; anything else the judge put there is ignored."""
     items = data.get(key)
     return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+
+
+def _is_int(value: Any) -> bool:
+    """A JSON integer: Python's bool is an int, but `true` is not a level or item number."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _text(item: dict[str, Any], key: str) -> str:
@@ -832,8 +983,15 @@ class DeterministicJudge:
             raise JudgeError(f"file_exists target {check.target} is outside the run folder")
         # A link the run made that leads out of the folder does not count as the file.
         root = run.workdir.resolve()
-        path = (root / target).resolve()
-        found = path.is_relative_to(root) and path.exists()
+        try:
+            path = (root / target).resolve()
+            found = path.is_relative_to(root) and path.exists()
+        except (OSError, RuntimeError):
+            # The run left a link loop (`ln -s a a`) or a path that cannot be read: there
+            # is no file there. RuntimeError is how Python before 3.13 reports a loop.
+            # Raising would turn the run's own doing into an error that leaves it unscored.
+            return _binary(False, f"{check.target} does not exist (a link loop or an "
+                                  "unreadable path)")
         return _binary(found, f"{check.target} {'exists' if found else 'does not exist'}")
 
     def _exit_code(self, check: Check, run: RunOutput) -> Verdict:
@@ -915,6 +1073,68 @@ def make_judge(judge_type: JudgeType | str, *, ctx: Any = None,
     if ctx is None:
         raise JudgeUnavailable("the LLM judge needs the plugin context (ctx.llm)")
     return Judge.from_context(ctx, config or EvaluationConfig())
+
+
+# Where a JSON object can start: `{` then a key or `}`. Braces in prose and code, like
+# `{name}` or `${HOME}`, are passed over without a decode.
+_OBJECT_START = re.compile(r'\{\s*["}]')
+MAX_JSON_FAILURES = 1000  # failed decodes before parse_json_reply gives up on a reply
+
+
+def parse_json_reply(text: str, schema: dict[str, Any] | None = None,
+                     strict: bool = False) -> Any:
+    """The JSON value in a reply sent as text, or None if there is none or it is ambiguous.
+
+    The whole reply is tried first. Otherwise the reply is scanned for JSON objects (in a
+    fenced block or with a sentence around them), and one is returned only if every
+    candidate is the same. Two different candidates give None, so the judge is asked
+    again: the material can hold a ready-made reply (a fake judge answer rating every
+    criterion at the top level, with a quote that really is in the skill), and a judge
+    that repeats it before its own answer must not have the repeated one read as its
+    answer.
+
+    With a schema, the candidates are only the objects that fit it, so a stray `{}` or an
+    example object around the answer does not make it ambiguous, while a planted full
+    answer still does, since it fits too. If no object fits, all of them are candidates,
+    so a reply that is close to the schema can still be asked about again or used in part.
+
+    The reply is shaped by untrusted material, so the scan is bounded: a failed decode can
+    read to the end of the text, so after MAX_JSON_FAILURES of them the reply counts as
+    unreadable (None) rather than taking quadratic time. JSON nested too deep for Python's
+    parser is not JSON here either.
+
+    `strict` (the Cisco bridge, safety/hermes_bridge.py): no schema filter, and any `{` that
+    does not decode makes the reply None. The filter lets a planted object that fits the
+    schema win over the model's own answer when that answer misses it, by being cut off
+    at max_tokens (the `{` that does not decode) or by one wrong enum value: the planted
+    one is then the only candidate left. The judge asks again on a schema miss and weighs
+    one criterion per object; a scanner verdict is one object for a whole skill, so there
+    it must be the model's only answer or none.
+    """
+    try:
+        return json.loads(text.strip())
+    except (ValueError, RecursionError):
+        pass
+    decoder = json.JSONDecoder()
+    found: list[Any] = []
+    failures = 0
+    start = _OBJECT_START.search(text)
+    while start:
+        try:
+            value, end = decoder.raw_decode(text, start.start())
+        except (ValueError, RecursionError):
+            failures += 1
+            if strict or failures > MAX_JSON_FAILURES:
+                return None  # giving up early could miss a second, different answer
+            start = _OBJECT_START.search(text, start.start() + 1)
+            continue
+        found.append(value)  # a decode that starts at `{` gives an object
+        start = _OBJECT_START.search(text, end)  # nested objects belong to the one just read
+    if schema is not None and not strict:
+        found = [v for v in found if not schema_problems(v, schema)] or found
+    if not found or any(value != found[0] for value in found[1:]):
+        return None
+    return found[0]
 
 
 def _object(properties: dict[str, Any]) -> dict[str, Any]:

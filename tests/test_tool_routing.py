@@ -41,16 +41,19 @@ def fake_pipelines(monkeypatch):
     return calls
 
 
-def test_schema_requires_operation_and_skill_path():
+def test_schema_requires_the_operation():
+    # Only the operation: settings takes no skill, and run() still refuses the others
+    # without one (test_missing_skill_path_rejected).
     params = schemas.METASKILL["parameters"]
-    assert params["required"] == ["operation", "skill_path"]
+    assert params["required"] == ["operation"]
     assert params["properties"]["operation"]["enum"] == [
-        "generalize", "personalize", "evaluate", "rank"]
+        "generalize", "personalize", "evaluate", "rank", "settings"]
 
 
 def test_schema_stays_small():
     # Sent to the model every turn; guard against it growing unnoticed.
-    assert len(json.dumps(schemas.METASKILL)) < 1500
+    # Guidance belongs in skills/guide/SKILL.md, not here.
+    assert len(json.dumps(schemas.METASKILL)) < 700
 
 
 def test_generalize_routes_with_default_output(fake_pipelines):
@@ -107,9 +110,12 @@ def test_missing_config_file_rejected(fake_pipelines):
     assert "config_path" in result["error"]
 
 
-def test_schema_tells_model_to_resolve_names():
+def test_schema_points_to_guide_skill():
+    assert "metaskill:guide" in schemas.METASKILL["description"]
+    # The guide is loaded only if the model chooses it, so this rule stays in the schema.
+    assert "never detected values" in schemas.METASKILL["description"]
     description = schemas.METASKILL["parameters"]["properties"]["skill_path"]["description"]
-    assert "skill name" in description
+    assert "not a name" in description
 
 
 def test_missing_skill_path_rejected():
@@ -181,7 +187,7 @@ def test_evaluate_routes_with_ctx_and_no_default_output(fake_evaluate):
     result = json.loads(tools.metaskill({"operation": "evaluate", "skill_path": "skills/gcp"},
                                         ctx=ctx))
     assert fake_evaluate["evaluate"] == (
-        "skills/gcp", {"config_path": None, "output_path": None, "ctx": ctx})
+        "skills/gcp", {"config_path": None, "output_path": None, "tasks_path": None, "ctx": ctx})
     assert result["success"] is True and result["operation"] == "evaluate"
 
 
@@ -277,7 +283,7 @@ def test_command_runs_a_path_itself_and_prints_the_result(fake_evaluate):
     out = tools.make_command_handler(ctx)("evaluate skills/gcp")
     assert ctx.injected == []
     assert fake_evaluate["evaluate"] == (
-        "skills/gcp", {"config_path": None, "output_path": None, "ctx": ctx})
+        "skills/gcp", {"config_path": None, "output_path": None, "tasks_path": None, "ctx": ctx})
     assert "report.json" in out
 
 
@@ -409,6 +415,17 @@ def test_a_dependency_without_a_command_shows_what_to_do(monkeypatch):
     assert "Not installed: scanner (run `hermes plugins enable x` in a terminal)" in out
 
 
+def test_docker_that_is_installed_but_stopped_is_not_called_not_installed(monkeypatch):
+    module = types.ModuleType("metaskill.evaluate")
+    module.evaluate_skill = lambda target, **kwargs: {"dependencies": [
+        {"package": "Docker", "install_command": "", "install_url": "", "installed": True,
+         "reason": "Docker is not usable: error during connect"}]}
+    monkeypatch.setitem(sys.modules, "metaskill.evaluate", module)
+    out = tools.make_command_handler(FakeCtx())("evaluate x")
+    assert "Not running or not reachable: Docker (Docker is not usable: error during connect)" in out
+    assert "Not installed" not in out
+
+
 def test_an_unreadable_skill_is_still_found_by_its_folder(hermes_skills):
     folder = hermes_skills / "devops" / "deploy"
     folder.mkdir(parents=True)
@@ -440,10 +457,11 @@ def test_command_prints_the_table_and_what_is_missing(monkeypatch):
         "partial": ["Partial result"], "dependencies": [
             {"package": "scanner", "install_command": "pip install scanner", "install_url": ""}]}
     monkeypatch.setitem(sys.modules, "metaskill.evaluate", module)
-    out = tools.make_command_handler(FakeCtx())("evaluate x").split("\n")
+    *out, took = tools.make_command_handler(FakeCtx())("evaluate x").split("\n")
     assert out == [f"Scanned x in {os.getcwd()}", "Rank", "----",
                    "Warning: x could not be evaluated",
                    "Not installed: scanner (pip install scanner)"]
+    assert took.startswith("Took ")  # last: how long the run took
 
 
 TABLE = (
@@ -494,8 +512,8 @@ def test_a_failure_does_not_say_what_was_scanned(monkeypatch):
     module = types.ModuleType("metaskill.evaluate")
     module.evaluate_skill = lambda target, **kwargs: {"status": "error", "error": "bad config"}
     monkeypatch.setitem(sys.modules, "metaskill.evaluate", module)
-    out = tools.make_command_handler(FakeCtx())("evaluate x")
-    assert out == "metaskill evaluate failed: bad config"
+    first, took = tools.make_command_handler(FakeCtx())("evaluate x").split("\n")
+    assert first == "metaskill evaluate failed: bad config" and took.startswith("Took ")
 
 
 def test_command_does_not_leak_or_raise_on_failure(monkeypatch):
@@ -602,6 +620,78 @@ class RegisteringCtx(FakeCtx):
         self.commands.append((name, handler, description, args_hint))
 
 
+class SkillCtx(RegisteringCtx):
+    def __init__(self):
+        super().__init__()
+        self.skills = []
+
+    def register_skill(self, name, path, description="", frontmatter=None):
+        self.skills.append((name, path, description, frontmatter))
+
+
+def test_register_bundles_guide_skill():
+    ctx = SkillCtx()
+    load_plugin().register(ctx)
+    [(name, path, description, frontmatter)] = ctx.skills
+    assert name == "guide" and description
+    # Hermes expects the SKILL.md file itself and raises if it is missing.
+    assert path.name == "SKILL.md" and path.is_file()
+    assert path.read_text(encoding="utf-8").startswith("---\nname: guide\n")
+    assert frontmatter == {"metadata": {"hermes": {"requires_tools": ["metaskill"]}}}
+
+
+def test_register_skill_falls_back_to_name_and_path():
+    class OldSkillCtx(RegisteringCtx):
+        def __init__(self):
+            super().__init__()
+            self.skills = []
+
+        def register_skill(self, name, path):
+            self.skills.append((name, path))
+
+    ctx = OldSkillCtx()
+    load_plugin().register(ctx)
+    assert [name for name, _ in ctx.skills] == ["guide"]
+
+
+def test_register_skill_keeps_the_description_without_frontmatter():
+    class MiddleSkillCtx(RegisteringCtx):
+        def __init__(self):
+            super().__init__()
+            self.skills = []
+
+        def register_skill(self, name, path, description=""):
+            self.skills.append((name, description))
+
+    ctx = MiddleSkillCtx()
+    plugin = load_plugin()
+    plugin.register(ctx)
+    assert ctx.skills == [("guide", plugin.GUIDE_DESCRIPTION)]
+
+
+def test_guide_frontmatter_matches_registration():
+    # Hermes gates the index on the registered frontmatter; keep SKILL.md saying the same.
+    text = load_plugin().GUIDE_SKILL.read_text(encoding="utf-8")
+    header = text.split("---")[1]
+    assert "requires_tools: [metaskill]" in header
+    # Hermes shows the registered description in <available_skills>, not the file's.
+    assert f"\ndescription: {load_plugin().GUIDE_DESCRIPTION}\n" in header
+    assert ": " not in load_plugin().GUIDE_DESCRIPTION  # would break the YAML line
+
+
+def test_guide_skill_covers_the_steps_removed_from_the_schema():
+    text = load_plugin().GUIDE_SKILL.read_text(encoding="utf-8")
+    for step in ("skill name", "skill_view", "skill_dir", "generalize", "personalize",
+                 "config_path", "metaskill(", "`partial`"):
+        assert step in text
+
+
+def test_register_works_without_plugin_skills():
+    ctx = RegisteringCtx()  # an older Hermes: no register_skill
+    load_plugin().register(ctx)
+    assert [t["name"] for t in ctx.tools] == ["metaskill"]
+
+
 def test_register_works_without_auxiliary_tasks():
     ctx = RegisteringCtx()  # an older Hermes: no register_auxiliary_task
     load_plugin().register(ctx)
@@ -703,3 +793,113 @@ def test_suggestions_take_a_part_of_the_name():
 def test_help_says_which_folder_paths_start_from(workspace, installed, request_text):
     out = tools.make_command_handler(SessionCtx(workspace))(request_text)
     assert f"Folder: {workspace} (relative paths start here)" in out
+
+
+# --- tasks_path (evaluate.md section 7) -----------------------------------------------------
+
+
+def test_tasks_path_goes_to_evaluate_resolved_from_the_session(fake_evaluate, workspace):
+    (workspace / "evals").mkdir()
+    (workspace / "evals" / "tasks.json").write_text("{}")
+    result = json.loads(tools.metaskill(
+        {"operation": "rank", "skill_path": "skills/gcp", "tasks_path": "evals/tasks.json"}))
+    assert result["status"] == "ok"
+    _, kwargs = fake_evaluate["rank"]
+    assert os.path.samefile(kwargs["tasks_path"], workspace / "evals" / "tasks.json")
+
+
+@pytest.mark.parametrize("operation, tasks, error", [
+    ("evaluate", "missing.json", "tasks_path does not exist"),
+    ("evaluate", "x", "tasks_path does not exist"),  # a folder, not a file
+    ("generalize", "c.json", "only for evaluate and rank"),
+])
+def test_tasks_path_is_checked_before_anything_runs(fake_evaluate, fake_pipelines, operation,
+                                                    tasks, error):
+    result = json.loads(tools.metaskill(
+        {"operation": operation, "skill_path": "skills/gcp", "tasks_path": tasks}))
+    assert result["status"] == "error" and error in result["error"]
+    assert operation not in fake_evaluate and operation not in fake_pipelines
+
+
+def test_command_passes_tasks_on_with_or_without_config(fake_evaluate, workspace):
+    (workspace / "t.json").write_text("{}")
+    (workspace / "my tasks.json").write_text("{}")
+    handler = tools.make_command_handler(FakeCtx())
+    handler("evaluate skills/gcp --tasks t.json")
+    assert fake_evaluate["evaluate"][1]["tasks_path"].endswith("t.json")
+    assert fake_evaluate["evaluate"][1]["config_path"] is None
+    handler('rank x, skills/gcp --tasks "my tasks.json" --config c.json')
+    _, kwargs = fake_evaluate["rank"]
+    assert kwargs["tasks_path"].endswith("my tasks.json") and kwargs["config_path"].endswith("c.json")
+
+
+@pytest.mark.parametrize("seconds, shown", [
+    (4.25, "4.2s"), (59.94, "59.9s"), (187, "3m 07s"), (3725, "1h 02m 05s")])
+def test_the_run_time_reads_as_people_read_it(seconds, shown):
+    assert tools._duration(seconds) == shown
+
+
+def test_the_summary_ends_with_how_long_the_run_took(fake_evaluate):
+    out = tools.make_command_handler(FakeCtx())("evaluate skills/gcp")
+    assert out.splitlines()[-1].startswith("Took ") and out.endswith("s.")
+
+
+def test_the_response_has_the_run_time_even_when_it_fails(monkeypatch, workspace):
+    def broken(target, **kwargs):
+        raise RuntimeError("secret detail")
+    monkeypatch.setattr(tools, "_load_entry_point", lambda operation: broken)
+    (workspace / "s").mkdir()
+    result = tools.run("evaluate", "s", ctx=FakeCtx())
+    assert result["status"] == "error" and isinstance(result["elapsed_seconds"], float)
+    assert "Took " in tools._summary(result)
+
+
+# --- ~ in the paths a command gives (MET-70 review) -------------------------------------
+
+
+@pytest.fixture
+def home_and_session(tmp_path, monkeypatch):
+    home, session = tmp_path / "home", tmp_path / "session"
+    (session / "skill").mkdir(parents=True)
+    (session / "skill" / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+    home.mkdir()
+    for name in ("tasks.json", "c.json"):
+        (home / name).write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    seen = {}
+    import metaskill.evaluate as evaluate  # the real package: the command also reads plans
+    monkeypatch.setattr(evaluate, "evaluate_skill",
+                        lambda target, **kwargs: seen.update(kwargs) or {"status": "ok"})
+    return home, session, seen
+
+
+@pytest.mark.parametrize("tilde", ["~/", "~" + os.sep])
+def test_a_leading_tilde_is_the_home_folder_not_a_folder_in_the_session(home_and_session, tilde):
+    home, session, seen = home_and_session
+    result = tools.run("evaluate", "skill", ctx=SessionCtx(session),
+                       tasks_path=tilde + "tasks.json", config_path=tilde + "c.json",
+                       output_path=tilde + "reports")
+    assert result.get("status") != "error", result
+    assert os.path.samefile(seen["tasks_path"], home / "tasks.json")
+    assert os.path.samefile(seen["config_path"], home / "c.json")
+    assert os.path.normpath(seen["output_path"]) == os.path.normpath(home / "reports")
+
+
+def test_the_command_takes_a_tilde_in_tasks_and_config(home_and_session):
+    home, session, seen = home_and_session
+    out = tools.make_command_handler(SessionCtx(session))(
+        "evaluate skill --tasks ~/tasks.json --config ~/c.json")
+    assert "does not exist" not in out, out
+    assert os.path.samefile(seen["tasks_path"], home / "tasks.json")
+    assert os.path.samefile(seen["config_path"], home / "c.json")
+
+
+def test_a_file_named_tilde_something_in_the_session_stays_that_file(home_and_session):
+    """~name is another user's home (on Windows, the folder beside the user's own): only ~
+    alone or ~/... is expanded, so a session file called ~tasks.json is used as it is."""
+    home, session, seen = home_and_session
+    (session / "~tasks.json").write_text("{}", encoding="utf-8")
+    result = tools.run("evaluate", "skill", ctx=SessionCtx(session), tasks_path="~tasks.json")
+    assert result.get("status") != "error", result
+    assert os.path.samefile(seen["tasks_path"], session / "~tasks.json")

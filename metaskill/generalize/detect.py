@@ -43,7 +43,8 @@ class Category(StrEnum):
     # A reference to a variable by name, e.g. os.getenv("API_KEY"). It is already a
     # configuration interface, so it is reported but not replaced (design.md, section 3.2).
     ENVIRONMENT_VARIABLE = "environment_variable"
-    # Candidate personal information detected by the optional Laya model.
+    # Free-form personal data found by an extra detector from an add-on plugin, such as a
+    # name, street address, birth date, or ID or card number (see extras.py).
     PERSONAL_DATA = "personal_data"
 
 
@@ -61,6 +62,8 @@ REPLACE_THRESHOLD = 0.9
 def action_for(category: Category, confidence: float) -> Action:
     if category is Category.ENVIRONMENT_VARIABLE:
         return Action.KEEP
+    # A model's confidence does not separate its false alarms from real hits, so its
+    # findings are never replaced without a decision.
     if category is Category.PERSONAL_DATA:
         return Action.REVIEW
     if category is Category.CREDENTIAL or confidence >= REPLACE_THRESHOLD:
@@ -396,7 +399,7 @@ _RESERVED_EMAIL_DOMAINS = ("example.com", "example.org", "example.net")
 _RESERVED_EMAIL_TLDS = frozenset({"example", "test", "invalid", "localhost"})
 _PLACEHOLDER_LOCAL_PARTS = frozenset({
     "you", "your", "yourname", "your.name", "your_name", "youremail", "your.email",
-    "username", "name", "someone", "somebody", "me", "email",
+    "username", "name", "someone", "somebody", "me", "email", "work", "personal",
 })
 # Shared mailboxes of an organization, usually published, rather than a person's address.
 _ROLE_LOCAL_PARTS = frozenset({
@@ -406,6 +409,7 @@ _ROLE_LOCAL_PARTS = frozenset({
     "optout", "opt-out", "careers", "jobs", "team", "admin", "office", "marketing",
     "partners", "notifications", "alerts", "service", "enquiries", "inquiries",
     "customer-service", "customerservice", "customer.service", "privacy-request",
+    "accounting", "accounts", "finance", "hr", "payroll",
 })
 # Stock names used in documentation and tests.
 _SAMPLE_LOCAL_PARTS = frozenset({
@@ -1042,6 +1046,18 @@ def _reserve(spans: list[tuple[int, int]], start: int, end: int) -> None:
 
 
 def detect_file(source: SourceFile, detectors: Iterable[Detector] = DETECTORS) -> list[Finding]:
+    return detect_file_with_claims(source, detectors)[0]
+
+
+def detect_file_with_claims(
+    source: SourceFile, detectors: Iterable[Detector] = DETECTORS,
+) -> tuple[list[Finding], list[tuple[int, int]]]:
+    """detect_file, plus every span the detectors claimed, sorted and merged.
+
+    Claimed spans are the findings and the values rejected as shared or example values,
+    such as 555 phone numbers. Extra detectors skip them (see extras.py), so they neither
+    repeat a finding nor report a known example value.
+    """
     kept: list[Candidate] = []  # sorted by start and never overlapping, like spans
     spans: list[tuple[int, int]] = []
     reserved: list[tuple[int, int]] = []
@@ -1071,7 +1087,10 @@ def detect_file(source: SourceFile, detectors: Iterable[Detector] = DETECTORS) -
                     break
                 if not other.name and start <= other.start and other.end <= end:
                     kept[i] = replace(other, name=candidate.name)
-    return [_to_finding(source, c) for c in kept]
+    claimed = list(spans)
+    for start, end in reserved:
+        _reserve(claimed, start, end)
+    return [_to_finding(source, c) for c in kept], claimed
 
 
 def detect(inventory: Inventory, detectors: Iterable[Detector] = DETECTORS) -> ScanResult:
@@ -1089,13 +1108,17 @@ def redact(text: str, findings: Iterable[Finding],
            categories: frozenset[Category] = frozenset({Category.CREDENTIAL})) -> str:
     """Text with the spans of the given categories replaced, keeping line numbers aligned.
 
-    Run this before any file content leaves the machine, e.g. for an LLM.
+    Run this before any file content leaves the machine, e.g. for an LLM. Overlapping
+    spans become one mask, so no part of a longer span is left showing.
     """
-    spans = sorted((f.start, f.end) for f in findings if f.category in categories)
+    merged: list[list[int]] = []
+    for start, end in sorted((f.start, f.end) for f in findings if f.category in categories):
+        if merged and start < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
     parts, last = [], 0
-    for start, end in spans:
-        if start < last:
-            continue
+    for start, end in merged:
         parts.append(text[last:start])
         parts.append(REDACTED + "\n" * text.count("\n", start, end))
         last = end

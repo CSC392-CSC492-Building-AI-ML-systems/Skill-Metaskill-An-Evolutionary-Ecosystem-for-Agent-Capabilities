@@ -57,8 +57,10 @@ def _sandbox(sandbox: DockerSandbox) -> list[Dependency]:
         return [image]
     # Docker itself cannot be installed by a command the agent runs: the user installs
     # or starts it.
+    installed = kind is not Problem.NOT_INSTALLED
     docker = Dependency(SANDBOX, "Docker", "", required=True, reason=reason,
-                        install_url=DOCKER_INSTALL_URL if kind is Problem.NOT_INSTALLED else "")
+                        install_url="" if installed else DOCKER_INSTALL_URL,
+                        installed=installed)
     # Without Docker the image cannot be there either, so both are listed at once rather
     # than one per attempt. A Docker that is not running may already have it.
     return [docker, image] if kind is Problem.NOT_INSTALLED else [docker]

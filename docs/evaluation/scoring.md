@@ -56,7 +56,7 @@ A zero means observed poor performance. A null means no valid dimension score. A
 
 ### Runtime infrastructure retries
 
-**[PROPOSED]** A run with no valid outcome because of a confirmed transient harness or service failure may be retried up to `runtime_retries` additional times. Fix the limit before execution, record it with run settings, and apply it equally to baseline and with-skill runs. A proposed initial limit is two additional attempts (three attempts total); this is distinct from the three planned repeated runs per task.
+**[IMPLEMENTED]** in the runner as `infra_retries` ([evaluate/runner.md](../evaluate/runner.md) 2.8). A run with no valid outcome because of a confirmed transient harness or service failure may be retried up to `infra_retries` additional times. Fix the limit before execution, record it with run settings, and apply it equally to baseline and with-skill runs. A proposed initial limit is two additional attempts (three attempts total); this is distinct from the three planned repeated runs per task.
 
 Classify the cause before retrying. Service connection failure or a harness startup fault may qualify. A completed task failure, malformed candidate output, candidate-caused crash, or task timeout does not qualify merely because it is inconvenient. Unknown causes are retained for diagnosis rather than presumed infrastructure failures.
 
@@ -66,7 +66,7 @@ Retain every attempt's classification, error, timing, resource measurements wher
 
 Score Quality, Robustness, and task Efficiency from accepted valid runs. Report additional retry costs separately so measured task efficiency does not hide the actual expense of evaluation. If retries are exhausted, mark the affected dimension(s) errored with null scores and retain available evidence.
 
-`runtime_retries` and structured attempt history are proposed runner extensions, not existing model fields. The existing `TestResult` shape remains unchanged. Before implementing configuration or structured retry metadata, update `EvaluationConfig`, its serialization/hash, `models.py`, and their documentation together. This documentation-only PR defines the policy; it does not claim retry support is implemented.
+`infra_retries` is an `EvaluationConfig` setting (hashed), and the attempt history is the report's per-skill `retries` (`RetriedAttempt`: classification, error kind, timing, log path and, when a session finished, its usage). The existing `TestResult` shape is unchanged.
 
 ## Task-Level Scoring
 
@@ -198,33 +198,34 @@ When all runs pass but receive different partial-credit scores, agreement stays 
 
 **[OPEN]** Agreement and score spread overlap, particularly for binary scores. The proposed equal mixture is explicit and testable, but the team may choose a single consistency statistic or different weights.
 
+[evaluate-robustness.md](../evaluate-robustness.md) extends this formula, as implemented in `robustness.py`: two failures agree fully only when they fail the same way, and two further terms compare the runs' outputs (line diff) and methods. The examples above still hold.
+
 ## Clarity
 
 ### Rubric
 
-Use the five criteria in the evaluation design, weighted equally initially:
-
-1. Trigger specificity.
-2. Step ordering.
-3. Verifiability of steps.
-4. Failure handling.
-5. Human followability.
-
-**[PROPOSED]** Rate each criterion on a five-level anchored scale, normalized to `0`, `0.25`, `0.5`, `0.75`, and `1`.
+**[IMPLEMENTED, DRAFT]** The original five criteria (trigger specificity, step ordering, verifiability, failure handling, human followability) are merged with four writing criteria (concise, understandable, readable, clearly framed and structured) into seven; rubric version 2 adds actionability, for eight, and version 3 weights them. Full anchors are in [`clarity.py`](../../metaskill/evaluate/clarity.py); the merge and the version 2 changes are explained in [evaluate-clarity.md](../evaluate-clarity.md), section 1.
 
 | Criterion | 0 | 0.5 | 1 |
 | --- | --- | --- | --- |
-| Trigger specificity | Purpose or trigger is absent or misleading. | Main use is identifiable, but important activation boundaries are unclear. | Intended use and relevant boundaries are explicit. |
-| Step ordering | Instructions are contradictory or cannot be followed. | Main sequence is understandable but requires resolving dependencies. | Dependencies and execution order are clear. |
-| Verifiability | Success cannot be checked from the instructions. | Some inputs or intermediate results can be checked. | Required inputs, meaningful intermediate checks, and completion conditions are observable. |
-| Failure handling | Relevant failures are ignored or mishandled. | Common failure guidance exists but leaves meaningful gaps. | Relevant failures and recovery or stopping behaviour are clear. |
-| Human followability | A reader cannot determine what to do. | A knowledgeable reader can proceed with some guessing. | The intended reader can follow the workflow with stated prerequisites. |
+| Purpose and trigger | No purpose or trigger can be found, or they are misleading (the description promises something the body does not do). | The main purpose is identifiable, but when to use it, or its limits, are unclear. | The description matches the body; the problem, when to use it, and its relevant limits are explicit. |
+| Conciseness | Mostly padding: the instructions are buried. | Noticeable filler or repetition, but the core is easy to find. | Nothing could be cut without losing information. |
+| Accessible language | Dense, unexplained jargon throughout. | Some unexplained terms a basic reader would have to look up. | Plain words; unavoidable terms explained at first use. |
+| Readability | A reader cannot tell what the skill accomplishes. | The goal becomes clear from the steps, but not from the title, description or opening. | The goal is clear at a glance from the title, description and opening. |
+| Structure and flow | No order can be found, or the instructions contradict each other. | Main sequence understandable; the reader must work out dependencies or reconcile an inconsistency. | Logical sections, prerequisites first, no contradictions between sections, prose and code, smooth flow. |
+| Actionability | The skill says what to achieve but not what to do. | Main steps concrete, but several choices left to judgement with no rule or default. | Every step names a concrete action; every choice has a rule or a stated default. |
+| Verifiability | Neither the expected result nor any way to check it is stated. | The inputs or the expected result are stated, but only some can be checked. | Required inputs and the expected result are stated, with meaningful intermediate checks and an observable completion check. |
+| Failure handling | Relevant failures are ignored or mishandled. | Common failures are covered, with meaningful gaps. | Relevant failures and recovery or stopping behaviour are clear. |
 
-The `0.25` and `0.75` levels indicate evidence between adjacent anchors and require an explanation of the remaining gap.
+Each criterion has five levels, normalized to `0`, `0.25`, `0.5`, `0.75`, and `1`; the `0.25` and `0.75` anchors are in `clarity.py`.
 
 ```text
-C = mean(criterion ratings)
+C = (sum of weight x criterion rating) / (sum of weights), an unrated criterion counting as 0
 ```
+
+Weights (version 3): actionability and purpose and trigger 3; structure and flow, verifiability and failure handling 2; accessible language 1.5; readability and conciseness 1. The reasons are in evaluate-clarity.md, section 2.
+
+**[IMPLEMENTED, OPEN]** An unrated criterion (no verifiable quote) counts as 0 and makes the result `partial`, rather than being left out of the mean. This is how `clarity.py` scores now; whether to keep it is still open (evaluate-clarity.md, sections 2 and 5).
 
 Require real supporting quotes. For an omitted requirement, quote the relevant surrounding workflow and explain the omission; do not invent a quote of absent text. Extra verbosity is not itself evidence of clarity.
 
@@ -287,6 +288,8 @@ Record raw measurements for every valid run regardless of the eventual method. D
 
 The selected method must specify resource weights, zero and missing measurements, failed tasks, task coverage, and cross-candidate comparability. Until that method is approved, this draft cannot prescribe a numeric Efficiency score or a definitive score for the all-failure case.
 
+**Interim implementation.** `evaluate` currently scores Efficiency `0` (status `ok`) when no task passes with the skill, and leaves it `skipped` only when there are no with-skill runs at all (see [evaluate-efficiency.md](../evaluate-efficiency.md)). A skipped dimension leaves a skill without an overall, so the worst skill would be listed as unranked instead of last. This is a stopgap that keeps such skills ranked, not the approved method: the team decision above still stands, and this behavior changes with it.
+
 ## Safety
 
 [The safety design, section 5](../evaluate-safety.md#5-data-model), owns how findings become a Safety score, including the provisional worst-finding mapping. Its categories, deduplication rules, backend handling, and validation cases remain maintained there. This document intentionally does not reproduce its severity-to-score table.
@@ -306,8 +309,11 @@ Critical findings do not independently remove a skill from ranking under the cur
 Overall is the weighted mean of [the evaluation design](../evaluate.md), section 5.1, implemented in [`rank.py`](../evaluate/rank.md). **[OPEN]** The current weights set the priority safety > quality and robustness > clarity and efficiency > configuration cleanliness, and may still change:
 
 ```text
-Overall = (4S + 3Q + 3R + 2C + 2E + K) / 15
+Overall = (4S + 3Q + 3R' + 2C + 2E + K) / 15
+R'      = R × with-skill pass rate
 ```
+
+Robustness measures consistency, not correctness, so in Overall it counts scaled by the with-skill pass rate (MET-60). Unscaled, a skill that fails every run the same way (Robustness 1) would gain as much from Robustness as it loses on Quality, and could rank above a skill that works most of the time. The reported Robustness score is unchanged. **[PROPOSED]** The scaling counts the pass rate in both Quality and Robustness, so it is for team review ([evaluate.md](../evaluate.md), open question 5). Reports record the formula as `overall_version` (`2`); overall from reports without it, or with `1`, does not compare.
 
 The weights are relative: they are divided by their sum, so only their ratios matter. They live in `EvaluationConfig.weights` and are part of the config hash, so a report records which weights produced it. Always display the six component scores, pass rate, lift, and dimension statuses.
 
@@ -361,19 +367,20 @@ Suppose a run yields:
 Then:
 
 ```text
-Overall = (4 × 0.90 + 3 × 0.68 + 3 × 0.90 + 2 × 0.80 + 2 × 0.60 + 0.75) / 15
-        = 11.89 / 15
-        = 0.792666...
-Displayed overall = 0.793
+R'      = 0.90 × 0.8 = 0.72
+Overall = (4 × 0.90 + 3 × 0.68 + 3 × 0.72 + 2 × 0.80 + 2 × 0.60 + 0.75) / 15
+        = 11.35 / 15
+        = 0.756666...
+Displayed overall = 0.757
 ```
 
 The other dimension values are illustrative outputs, not labels assigned to an actual skill.
 
 ### Consistent failure
 
-A skill fails every task on every repetition and receives task scores of zero. Under the proposed formulas, Quality is zero and Robustness is one. The Efficiency result is not determined by this draft because its success-conditioning policy remains open. If the eventual Efficiency method returns null, the skill is unranked; if it returns a valid numeric score and the other dimensions are numeric, an overall score can be calculated.
+A skill fails every task on every repetition and receives task scores of zero. Under the proposed formulas, Quality is zero and Robustness is one. The Efficiency result is not determined by this draft because its success-conditioning policy remains open. If the eventual Efficiency method returns null, the skill is unranked; if it returns a valid numeric score and the other dimensions are numeric, an overall score can be calculated. The current implementation returns `0` for this case (see the interim note under Efficiency), so the skill is ranked, last, and not unranked.
 
-This outcome exposes why Robustness must not be read as correctness.
+This outcome exposes why Robustness must not be read as correctness. In Overall, Robustness is scaled by the with-skill pass rate, here `0`, so the skill's perfect Robustness adds nothing to its Overall and cannot outweigh its Quality of zero. Without that scaling, with Robustness and Quality weighted equally, such a skill could rank above one that passes two runs in three (MET-60).
 
 ### Unavailable judge
 

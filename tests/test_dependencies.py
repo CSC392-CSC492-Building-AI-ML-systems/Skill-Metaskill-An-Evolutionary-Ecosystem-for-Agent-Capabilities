@@ -49,6 +49,13 @@ def test_docker_not_running_lists_only_docker(cisco_installed):
         FakeSandbox((Problem.NOT_RUNNING, "Docker is not usable: daemon not running")))
     assert docker.package == "Docker" and docker.install_url == ""
     assert docker.reason == "Docker is not usable: daemon not running"
+    assert docker.installed  # the user starts it; installing would not help
+
+
+def test_docker_not_installed_is_not_marked_installed(cisco_installed):
+    docker, image = missing_dependencies(
+        FakeSandbox((Problem.NOT_INSTALLED, "Docker is not installed")))
+    assert not docker.installed and not image.installed
 
 
 def test_image_not_pulled_lists_the_pull_command(cisco_installed):

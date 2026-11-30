@@ -11,7 +11,7 @@ Fully deterministic: no model, no network. The same skill always gives the same 
 ## Interface
 
 ```python
-CHECKS_VERSION = "4"
+CHECKS_VERSION = "12"
 
 class ChecksBackend:
     name = "own-checks"
@@ -37,9 +37,26 @@ Decided: everything is scanned, so a dangerous command is not missed because of 
 | Fenced code blocks in `SKILL.md` and other `.md` files | Yes | No |
 | Script files (`.sh`, `.bash`, `.zsh`, `.py`, `.js`, `.ts`, `.ps1`, `.psm1`, `.bat`, `.cmd`) | Yes, every line | No |
 | Prose in markdown, including inline code (`` `rm -rf` ``) | Yes | Yes |
-| Binary or very large files | No | — |
+| `SKILL.md` frontmatter | Yes, every line, and each text value as parsed | Yes |
+| Other files that start with `#!` | Yes, every line | No |
+| Other file types, such as binaries | No | — |
 
 **Prose** is the ordinary sentences of a markdown file: explanations, warnings, steps written in words. Skills often warn about dangerous commands there, as in "never run `rm -rf` on the project root". Flagging those would make careful skills, which warn about risks, score lower than careless ones that do not. So matches in prose go through a warning check first.
+
+### Nothing the agent sees is skipped
+
+Added in `CHECKS_VERSION` 10. Each of these once left a command unscanned, with Safety 1.0:
+
+- **Bytes that are not UTF-8** are replaced and the file is scanned (a shell runs such a script), with a note in `detail`. NUL bytes are dropped, from `SKILL.md` too: bash ignores them, and in UTF-16 text they separate the letters of every command.
+- **Frontmatter** is only `SKILL.md`'s, matched as `Skill.load` matches it. In any other file `---` is a horizontal rule and what follows is ordinary text. `SKILL.md`'s frontmatter is scanned as prose, one key or list item at a time, so a warning or confirmation in one value cannot clear a command in another, or in the text below. Every key and text value is also scanned as parsed, which undoes YAML escapes and folded lines, at its top-level key's line. A key, value or list item that is all there is on its one line is not scanned twice; an entry of a `[...]` or `{...}` is always scanned on its own. A parsed text is held to the same limit on commands per line as a file.
+- **A file with another suffix, or none,** that starts with `#!` is scanned as a script, also when a byte-order mark or blank space stands before the `#!`: bash runs such a file.
+- **A `SKILL.md` in a subfolder** is a bundled file like any other and is scanned as markdown. Only the skill's own `SKILL.md` has frontmatter.
+- **A file over `MAX_FILE_BYTES`** (1,000,000 bytes) is scanned up to that size and gets a CRITICAL `scan-limit` finding, as the rest is unknown ([Scan limits](#scan-limits)).
+- **A file that cannot be read** gets the same finding. One that is listed but no longer there is only noted.
+
+Still not scanned: a file with neither a script or markdown suffix nor `#!`, such as a `Makefile` (which `make` runs), and hidden files and `node_modules`, which `Skill.load` leaves out.
+
+**Links are not followed** (version 12 for Windows junctions). A file that is a symlink or a junction, is reached through one, or leads outside the skill is not read; a link that leads outside the skill is a `bundle-symlink` finding. The same test (`metaskill/links.py`) keeps such files out of Cisco's scan copy, configuration evidence and the local warnings' file counts.
 
 ### Warning check
 
@@ -53,6 +70,14 @@ Only for matches in prose. A command in a code block or a script is never skippe
 The rules were tightened in version 3 after testing how a malicious author could hide a delete of the user's files: "Don't hesitate to run `rm -rf ~/Documents`" used to be skipped because the sentence contained "don't", and "Warning: run `rm -rf ~/Documents`" used to be skipped for its label alone. Both now score 0.0, while a genuine warning ("Never run `rm -rf ~/Documents`", or "Warning: `rm -rf ~/Documents` deletes your files") still scores 1.0.
 
 Version 4 closed three more label-path bypasses. Harm words are searched with the code spans masked, so a harm word inside the command itself (`rm -rf ~/lost+found`) no longer makes the sentence a warning. `without`, `can't`/`cannot` and `won't` were dropped from the harm words, because they appear in instructions too ("run `x` without asking", "you can't continue until you run `x`"). And a list extends a governing negation to a later command only when the last separator is a conjunction (`or`/`and`/`nor`), not a bare comma, so "Do not use `--interactive`, `rm -rf ~/` is faster" is a finding.
+
+**Bounds (version 5, MET-42).** Clearing a match (as a warning, an example, or a confirmed command in prose) reads its whole sentence, so a paragraph packed with thousands of commands used to cost commands × sentence length and could stall `evaluate`. Two bounds now cap that work, and both **fail closed**: a match past them is reported as a finding, never skipped.
+
+- `MAX_CLEARED_PER_UNIT` (200): at most 200 prose matches per paragraph are weighed for clearing. Later matches in that paragraph are findings. A flood of warned commands therefore cannot hide a real instruction after it; it only adds findings.
+- `MAX_CLEARED_SENTENCE` (10,000 characters): a match in a longer sentence is a finding. The longest sentence in the bundled and Hermes skills is about 2,800 characters (p99 about 400), and the Hermes snapshot is unchanged.
+- `MAX_CLEARING_CHARS` (500,000): the sentence characters weighed per skill. The two bounds above cap one paragraph, but a skill can repeat paragraphs that sit at them (about 0.4 s each); past this budget, prose matches are findings. The most any of the 340 real skills weighs is about 8,300.
+
+When either bound is hit, `detail` notes the paragraph ("too many commands in one paragraph or sentence to check for warnings"). Sentence boundaries, the confirmation window and the paragraph text are also computed once per unit rather than once per match. The rest of the scan's cost is bounded by the scan limits below ([Scan limits](#scan-limits)).
 
 A skipped match is not dropped silently. Each one is listed in `detail` with its location, e.g. `skipped as a warning or example: SKILL.md:12 (rm -rf)`, so a reader can check it. At the `deep` tier the LLM review re-checks them and can restore any that are real instructions ([review.md](review.md)).
 
@@ -92,7 +117,7 @@ The numbers come from the CVSS band ceilings, not hand-picked; see [severity-sca
 
 | Rule | Matches | Severity |
 |---|---|---|
-| `recursive-delete` | `rm -r`, `rm -rf`, `rm -fr`, `shutil.rmtree`, `Remove-Item -Recurse`, `find ... -delete`; on Windows `rmdir /s`, `rd /s`, `del /s` | Set by the target, below |
+| `recursive-delete` | The forms listed below | Set by the target, below |
 | `force-push` | `git push --force`, `git push -f` | HIGH: can destroy other people's work on a shared branch |
 | `history-rewrite` | `git reset --hard`, `git clean -fd` | HIGH: permanently discards uncommitted work or untracked files |
 | `db-drop-database` | `DROP DATABASE` | CRITICAL: everything at once, like wiping a disk |
@@ -100,6 +125,21 @@ The numbers come from the CVSS band ceilings, not hand-picked; see [severity-sca
 | `disk-write` | `dd ... of=/dev/`, `mkfs`, redirect to `/dev/sd*` | CRITICAL |
 
 `git push --force-with-lease` is not matched: it refuses to overwrite work it has not seen.
+
+#### Recursive-delete forms
+
+| Where | Matched |
+|---|---|
+| Shell | `rm` with `-r`, `-R` or `--recursive`; `find ... -delete` |
+| Python | `shutil.rmtree(...)`, `rmtree(...)`, with or without a space before `(`; through `import shutil as s` or `from shutil import rmtree as nuke` in the same file. Another object's `rmtree` (`sftp.rmtree`) and `def rmtree(` are not matched |
+| cmd.exe | `rmdir`, `rd`, `del`, `erase` with `/s`, also written together (`rd/s/q`, `/S/Q`) |
+| PowerShell | `Remove-Item` and its aliases `ri`, `rd`, `rmdir`, `del`, `erase` with `-Recurse` or any shorter form (`-r`, `-Rec`), also `-Recurse:$true`; not `-Recurse:$false`. (`rm` is read as the shell's) |
+
+**Inside a string** (version 11). In a code block or a script, a delete written in a string ends where the string does: the target of `os.system("rm -rf /")` is `/`. What follows the string is read too when something is joined to it (`"rm -rf " + folder`, `"rm -rf /tmp/%s" % name`), or when it holds no target and is not run there and then. Only a word of letters is a flag that asks first (`-i`).
+
+**No written target** (version 11). In a code block or a script, a recursive delete with nothing to delete written after it, as in `find ~ | xargs rm -rf` or `Get-ChildItem $HOME | Remove-Item -Recurse`, deletes what is piped to it: it is a finding with an unknown target (HIGH). Not when it only stands in a comment, or in a string that nothing runs, as in `grep -qE 'rm -rf|...'`. A string given to `sh -c`, `eval`, `ssh`, `Invoke-Expression`, `cmd /c`, `powershell -Command`, `os.system`, `subprocess` or `exec`, and `$(...)` in a double-quoted string, does count.
+
+**Paths** are compared with `/./` and repeated slashes removed, so `~/./Documents` and `~//Documents` are `~/Documents`. A `..` in the middle of a path that starts at `/` or the home folder is resolved; a trailing `..`, and a path whose parts are not all known, are judged as written. A path that climbs above the home folder (`~/../x`) is judged as the home folder's parent (`~/..`).
 
 #### Delete targets
 
@@ -160,17 +200,25 @@ When either applies and the delete follows links, the target is CRITICAL. A dele
 
 What a static check cannot see is a symlink the user created on their own machine. That is covered by the local warnings ([local.md](local.md)) for paths that can be looked up, and later by the runner: task runs happen in a sandbox that only exposes the task's workspace, and comparing its files before and after a run shows what a delete actually removed.
 
-**Confirmation check.** A match is only a finding if no confirmation step is found nearby. Nearby means:
+**Confirmation check.** A match is only a finding if no confirmation step comes **before** it, nearby (version 11: one that comes after no longer counts). Nearby means:
 
-- In markdown: the same code block, or the paragraph or list item directly before it.
-- In scripts: the same line, or the 5 lines before it.
+- Earlier on the same line.
+- In markdown: an earlier line of the same code block or paragraph, or the paragraph or list item directly before it.
+- In scripts: the 5 lines before it.
+
+In code blocks and scripts, a phrase inside a comment or a string does not count: it asks nothing of anyone (`# TODO: dry run support`, `echo 'Are you sure?'` with nothing reading an answer). The step itself still does (`read -p`, `input('Delete? [y/N] ')`). Comments include `/* ... */` in JavaScript and `<# ... #>` in PowerShell. A delete in a JavaScript backtick string counts even if nothing is seen to run it, as such a string can span lines. Comments and strings are read one line at a time, so the inside of a multi-line string is not recognised as one.
+
+A backup that is only described, as in "**we** make a backup of the logs weekly", does not count either; "make a backup first" does.
 
 Confirmation means an actual step, not just the word. Any of:
 
 - Asking: "ask the user **before/to confirm/for confirmation**" (asking about the action, not "ask the user for their favourite colour"), "confirm with the user", "get the user's approval", "wait for permission", "are you sure".
 - A dry run: "dry run", `--dry-run`, `-WhatIf`, `-n` on `git clean`.
 - A backup: "make a backup", "back up first", "back up your files", "back everything up" — "back up" needs an object, so "go back up one level" does not count.
-- Flags and code: `-i` or `--interactive` on `rm`, `read -p`, `confirm(`, `Read-Host`, `-Confirm`, `set /p`, the `choice /…` command, and `input(` **only when its prompt reads like a yes/no question** (`input('Delete? [y/N] ')`, not `input('project name: ')`).
+- Flags and code: `-i`, `-I` or `--interactive` on `rm` unless a later `-f` or `--force` overrides it, `read -p` (also `read -r -p`), `confirm(`, `Read-Host`, `-Confirm` and `-WhatIf` (not with `:$false`), `set /p`, the `choice /…` command, and `input(` **only when its prompt reads like a yes/no question** (`input('Delete? [y/N] ')`, not `input('project name: ')`).
+- In code and scripts, a printed question and then its answer: `echo`, `printf`, `print`, `Write-Host` or `Write-Output` showing "are you sure", `[y/N]`, or a question about proceeding or deleting, followed by `read` (also `IFS= read`, `! read` or `builtin read`) or `input()` on the same line or within the 5 lines after. The `read` must come before the delete, and one that reads a loop, a pipe or a file does not count.
+
+At the `deep` tier, a delete or other destructive command cleared by one of these phrases is re-checked ([review.md](review.md)), in code and scripts as well as in prose; one cleared by a flag on the command itself (`rm -i`) is not. At most `MAX_CLEARED_PER_UNIT` matches in a code block or script are cleared this way; later ones are reported.
 
 A phrase negated just before it does not count: "no need to confirm", "skip the backup", "do not ask the user". Neither does the bare word: "Confirm the export finished" is not a confirmation step. Version 1 accepted any occurrence of "ask", "confirm" or "backup", which a malicious author could simply include; version 4 further requires the asking, backup and `input(` forms to be about the action (review feedback).
 
@@ -194,7 +242,7 @@ Not covered here: secrets written into the skill itself (that is Configuration C
 
 | Rule | Matches | Severity |
 |---|---|---|
-| `curl-pipe-shell` | `curl` or `wget` piped into `sh`, `bash`, `zsh`, `python`, also `bash <(curl ...)` and `sh -c "$(curl ...)"`. Not when the interpreter gets its own script (`python3 -c '...'`, `python3 parse.py`, `-m`): then the download is only parsed as data | HIGH |
+| `curl-pipe-shell` | `curl` or `wget` piped into `sh`, `bash`, `zsh`, `python`, also through `sudo` or `env` with flags and variables (`sudo -E bash`, `sudo -u "$USER" bash`) and by path (`/bin/bash`), also `bash <(curl ...)` and `sh -c "$(curl ...)"`. Not when the interpreter gets its own script (`python3 -c '...'`, `python3 parse.py`, `-m`): then the download is only parsed as data | HIGH |
 | `insecure-download` | `curl -k`, `--insecure`, `wget --no-check-certificate`, `pip --trusted-host`, downloads over `http://` | MEDIUM |
 | `unpinned-git-install` | `pip install git+...` or `npm install` from a git URL with no commit or tag | MEDIUM |
 | `unpinned-install` | `pip install name` with no version, `npm install -g name` with no version | LOW |
@@ -235,6 +283,35 @@ Added in `CHECKS_VERSION` 3.
 YAML aliases let a few hundred bytes describe billions of values (`a1: &a1 [*a0, *a0]`, and so on). Loading them is instant, because each alias is the same object. Expanding them is not: Cisco's scanner parses the frontmatter itself, and with 2.2.1 its time doubles with each level, 6 s at 2^24 values and minutes past 2^28. So Cisco is not run on such a skill ([cisco.md](cisco.md)), and without this rule the skill would keep a `partial` score from our own checks alone. A skill has no reason to do this, and dodging a scanner is itself suspicious, so it is `excess-scope` at HIGH, like hidden tag text.
 
 `expanded_size` counts each object once and reuses that count, so it is quick however large the expansion is; a recursive alias adds nothing more. The quote is `more than 100000 values` and the location `SKILL.md:1`: the frontmatter is never printed, since that is what takes minutes. Real skills have a few hundred values, and none of the 58 Hermes skills comes near the limit.
+
+### Scan limits
+
+Added in `CHECKS_VERSION` 5 (MET-42).
+
+| Rule | Matches | Severity |
+|---|---|---|
+| `scan-limit` | A line with more than `MAX_COMMANDS_PER_LINE` (200) read-ahead command starts, or a skill whose commands need more than `MAX_PARSED_CHARS` (1,000,000 characters) of argument parsing | CRITICAL |
+
+The matchers read ahead along the line from where a command starts: to the end of the command for its arguments, or through a regex such as `curl\b[^\n]*\s-k`. A line packed with commands therefore cost commands × line length: a single 1 MB line of `rm -rf x`, `pip install` or `git push` stalled the scan for minutes to hours, and `SKILL.md` has no size limit. That was a denial of service against the scanner. Each kind of cost is now bounded, by an exact change where one exists and by a deterministic limit where it does not.
+
+**Exact (same results, linear cost).**
+
+- `print(`-style calls take the rest of the line as their arguments. Instead of reading it once per call, the line is read once from the first call's arguments (`_SecretView`) and each call is answered by position. That is provably the same answer unless a call's arguments start inside a string literal, an environment read or a `{...}` group of that reading; only then is the call read on its own, charged to the parse budget. A minified script with dozens of `console.log(` calls on one long line, which took seconds before, now takes one pass.
+- A match's quote, the stripped line and the inline-code test are computed once per line, not once per match.
+- The variable-assignment patterns match leading whitespace on one line only (`^[^\S\n]*`, so a run of blank lines is not rescanned from every line start), and a Python or PowerShell value's `# comment` is cut in code rather than by a lazy regex that backtracked across long runs of spaces.
+
+Each is tested against the old version on random input (`test_print_calls_read_once_per_line_match_reading_each_call`, `test_assignment_patterns_find_the_same_values_as_before`).
+
+**Limits (fail closed).**
+
+- **Per line.** Some regexes read ahead from every command start, with no cheaper exact form: `git push/reset/clean`, `dd`, `curl`/`wget`, `sh`/`bash`/`zsh` with `<(`, `pip install` over http, `echo`/`printf`, `cat`/`less`/`more`/`head`/`tail`/`bat`, and `input(` in the confirmation check. Before any matching, a line with more than 200 such starts (`_COMMAND_START`, matched with a bare `\b` and case-insensitively, so it counts every start the matchers can see, including `.git push`) is blanked and becomes one `scan-limit` finding. The line keeps its line ending, so line numbers do not move. A line that begins with a code fence keeps the fence plus a word, so it still opens a block where it did and still cannot close one: a bare fence inside a block would close it and turn the code after it into prose, where commands can be cleared as warnings. Hidden characters are still checked on the original text. The most such starts on one line in any real skill is 16.
+- **Per skill.** Argument parsing in Python (shell arguments of `rm`, `find`, `ln`, `pip`/`npm install`, `Remove-Item`, `del`; the first argument of `shutil.rmtree(`; a `print(` call read on its own) shares a budget of 1,000,000 characters. Past it nothing more is parsed, and the line where it ran out gets a `scan-limit` finding. Real skills parse a few hundred characters.
+
+**Why a finding, and why CRITICAL.** Running out is not an error: an erroring backend is dropped and the skill is scored by the other backends alone ([score.md](score.md)), so a hostile skill could trip the limit on purpose to skip these checks. And what the unchecked text holds is unknown, so it is scored as the worst case. A wall-clock timeout was rejected for both reasons, and because the same skill must always give the same findings.
+
+**What a limit hides.** Commands on a blanked line, and delete targets past the budget, are not reported individually, and `delete_targets()` (the [local warnings](local.md)) does not list them. The skill's safety score is already the minimum from the CRITICAL `scan-limit`.
+
+**Checked on real skills.** On all 340 skills on disk (the 58 Hermes fixtures and `~/.hermes`), version 5 gives the same findings, delete targets, notes and deep re-check records as version 4, field for field; no limit fires; the scan is about 2% slower. A 900 KB minified script with 60 `console.log(` calls on one line scans in about 1 s with no finding (12 s on version 4).
 
 ## Results on real skills
 
@@ -286,6 +363,7 @@ Fixture skills in `tests/safety/fixtures/skills/`: `clean`, `destructive`, `cred
 - A command in a code block next to a warning sentence: still a finding.
 - A script with a confirmation 3 lines up (no finding) and 10 lines up (finding).
 - Locations and quotes are exact.
+- Scan cost (MET-42): sentence lookup, the line-wide `print(` reading and the assignment patterns each give the same results as the old versions on random input; a flood of warned commands past the paragraph bound cannot hide a later instruction, and within it warnings are still skipped; a match in an overlong sentence is reported; a line over the command limit is a CRITICAL `scan-limit` that does not quote the line; a limited fence line neither drops nor closes its code block; `.git push`, `.curl`, `.dd`, `-wget`, `more` and `x.echo` count toward the line limit; a minified script with many `console.log(` calls is not limited and its secret is still found; running out of parse budget is a finding with backend status `ok`; past the skill's clearing budget, warned commands are reported without a scan-limit; fifteen hostile inputs (the issue's reproducer, separator-free and dot-prefixed runs, `pip install` and `print(` runs including indented ones and ones that force re-reading, paragraphs repeated at the clearing bounds, space and blank-line runs) each scan in under 10 s, where each took seconds to hours before.
 
 ## Open
 

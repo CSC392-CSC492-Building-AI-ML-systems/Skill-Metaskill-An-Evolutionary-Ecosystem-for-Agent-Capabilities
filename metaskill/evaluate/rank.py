@@ -5,6 +5,11 @@ with a dimension that scored None (skipped or failed) has no overall: it is not 
 but listed below the ranked skills with the scores it has and a note on what is missing.
 Those scores are never averaged into a stand-in for overall.
 
+Robustness measures consistency, not correctness, so in overall it counts scaled by the
+with-skill pass rate (robustness_credit): a skill that fails every run the same way is
+fully robust, but earns no ranking credit for it (MET-60). The report keeps the plain
+Robustness score.
+
 Skill names, finding locations and status details come from the skill or its backends,
 so they are cleaned before they are printed: a name must not be able to add a row to the
 table or send escape codes to the terminal. table() also escapes the Markdown that could
@@ -15,7 +20,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Mapping
+from typing import Iterable, Mapping
 
 from .judge import MAX_REASON_CHARS, clean
 from .models import (
@@ -28,6 +33,8 @@ from .models import (
     Severity,
     SkillResult,
     Status,
+    TestResult,
+    Variant,
     check_weights,
 )
 
@@ -118,16 +125,40 @@ def values(scores: Scores) -> dict[Dimension, float | None]:
     return {d: getattr(scores, d.value) for d in Dimension}
 
 
+def with_skill_pass_rate(tests: Iterable[TestResult]) -> float | None:
+    """The share of with-skill runs that passed, or None when there are none."""
+    runs = [t for t in tests if t.variant is Variant.WITH_SKILL]
+    return sum(t.passed for t in runs) / len(runs) if runs else None
+
+
+def robustness_credit(robustness: float | None, pass_rate: float | None) -> float | None:
+    """What Robustness adds to overall: its score times the with-skill pass rate.
+
+    Two runs that fail the same way are fully consistent, so a skill that never works can
+    score Robustness 1.0. Unscaled, that would outweigh Quality's penalty (they have the
+    same weight) and rank a broken skill above one that works most of the time (MET-60).
+    pass_rate None means no with-skill runs were given, and Robustness counts as it is:
+    it cannot have been scored from runs that do not exist.
+    """
+    if robustness is None or pass_rate is None:
+        return robustness
+    return robustness * pass_rate
+
+
 def overall(dimension_values: Mapping[Dimension, float | None],
-            weights: Mapping[Dimension, float]) -> float | None:
+            weights: Mapping[Dimension, float],
+            pass_rate: float | None = None) -> float | None:
     """overall of a skill: the weighted mean of all six dimensions, or None if any of
     them has no value, whatever its weight. The rest are not averaged instead: a mean
-    over fewer dimensions is a different assessment (evaluate.md 2.1)."""
+    over fewer dimensions is a different assessment (evaluate.md 2.1). pass_rate is the
+    skill's with-skill pass rate; Robustness counts as robustness_credit of it."""
     total = weight_sum = 0.0
     for dimension in Dimension:
         value = dimension_values.get(dimension)
         if value is None:
             return None
+        if dimension is Dimension.ROBUSTNESS:
+            value = robustness_credit(value, pass_rate)
         weight = weights.get(dimension, 0.0)
         total += weight * value
         weight_sum += weight
@@ -135,14 +166,16 @@ def overall(dimension_values: Mapping[Dimension, float | None],
 
 
 def make_scores(dimension_scores: Mapping[Dimension, DimensionScore],
-                config: EvaluationConfig) -> Scores:
+                config: EvaluationConfig, tests: Iterable[TestResult] = ()) -> Scores:
     """Scores for a SkillResult, from what each scoring module returned, weighted with
     config.weights. A dimension not in `dimension_scores` counts as not scored (None).
+    tests are the skill's task runs (SkillResult.tests), for Robustness's credit in
+    overall; pass the same ones the SkillResult keeps, so rank() gives the same overall.
     """
     check_weights(config.weights)
     found = {d: (dimension_scores[d].value if d in dimension_scores else None)
              for d in Dimension}
-    return Scores(overall=overall(found, config.weights),
+    return Scores(overall=overall(found, config.weights, with_skill_pass_rate(tests)),
                   **{d.value: v for d, v in found.items()})
 
 
@@ -163,7 +196,7 @@ def rank(results: list[SkillResult], config: EvaluationConfig) -> Ranking:
     unranked: list[RankedSkill] = []
     for result in results:
         found = values(result.scores)
-        score = overall(found, weights)
+        score = overall(found, weights, with_skill_pass_rate(result.tests))
         entry = RankedSkill(
             result=result,
             rank=None,
@@ -225,11 +258,28 @@ def _notes(entry: RankedSkill, mixed: bool, say_unranked: bool = True) -> list[s
         detail = f" ({detail})" if detail else ""
         notes.append(f"Safety is partial{detail}: not comparable with the skills here "
                      "that were scanned in full.")
+    credit = _reduced_robustness(result)
+    if credit is not None and entry.ranked:
+        robustness, pass_rate = credit
+        notes.append(f"Robustness {robustness:.2f} counts toward overall as "
+                     f"{robustness_credit(robustness, pass_rate):.2f}, scaled by its "
+                     f"with-skill pass rate ({pass_rate:.2f}): consistency only counts "
+                     "for runs that work.")
     critical = _critical(result)
     if critical:
         where = ", ".join(clean(f.location, MAX_TEXT_CHARS) for f in critical)
         notes.append(f"{len(critical)} CRITICAL safety finding(s) at {where}.")
     return notes
+
+
+def _reduced_robustness(result: SkillResult) -> tuple[float, float] | None:
+    """(Robustness, with-skill pass rate) when the pass rate lowers Robustness's part of
+    overall, so the table's Robustness and overall can be read together; else None."""
+    robustness = result.scores.robustness
+    pass_rate = with_skill_pass_rate(result.tests)
+    if robustness is None or pass_rate is None or pass_rate >= 1 or robustness == 0:
+        return None
+    return robustness, pass_rate
 
 
 def _safety_status(result: SkillResult) -> Status | None:
@@ -337,14 +387,25 @@ def markdown(meta: ReportMeta, ranking: Ranking) -> str:
         f"- Safety tier: {meta.safety_tier}",
         f"- Scanner version: {_md(meta.scanner_version) or 'not run'}",
         f"- Checks version: {_md(meta.checks_version)}",
+        f"- Clarity rubric version: {_md(meta.clarity_rubric_version) or 'unknown'}",
+        f"- Overall formula version: {_md(meta.overall_version) or 'unknown'}",
         "", table(ranking),
     ]
+    if meta.plan_id:
+        with_yours = " (run with your settings: --override)" if meta.settings_override else ""
+        lines.insert(3, f"- Plan: {_md(meta.plan_id)}{with_yours}")
+    if meta.settings:
+        changed = ", ".join(f"{name} {_md(str(entry.get('value')))} ({_md(str(entry.get('source')))})"
+                            for name, entry in meta.settings.items())
+        after = next(i for i, line in enumerate(lines)
+                     if line.startswith("- Overall formula version")) + 1
+        lines.insert(after, f"- Settings not at their default: {changed}")
     for entry in ranking.entries:
-        lines += _details(entry)
+        lines += _details(entry, meta.runs_per_task)
     return "\n".join(lines) + "\n"
 
 
-def _details(entry: RankedSkill) -> list[str]:
+def _details(entry: RankedSkill, runs_per_task: int) -> list[str]:
     result = entry.result
     lift = "not measured" if result.lift is None else f"{result.lift:+.2f}"
     return [
@@ -352,6 +413,7 @@ def _details(entry: RankedSkill) -> list[str]:
         *_section("Dimensions", [
             f"{d.value}: {s.status}" + "".join(f". {_md(t)}" for t in (s.reason, s.detail) if t)
             for d, s in result.dimensions.items()]),
+        *_task_results(result, runs_per_task),
         *_section("Tests", [
             f"{_md(t.task_id)} ({_md(t.description)}), {t.variant} r{t.run}: "
             f"{'passed' if t.passed else 'failed'}, score {t.score:.2f}, judge {t.judge}, "
@@ -374,6 +436,100 @@ def _details(entry: RankedSkill) -> list[str]:
             f"at {_md(w.location)}. Why: {_md(', '.join(w.reasons))}"
             for w in result.local_warnings]),
     ]
+
+
+MAX_LISTED_FAILURES = 10  # failed runs named in a skill's task section; the log has the rest
+
+
+def _task_results(result: SkillResult, runs_per_task: int) -> list[str]:
+    """A skill's task section: one row per task and variant with its pass rate and mean
+    cost, the failed runs with their reasons, a note for runs that were not made, and the
+    log folder. Empty when no task ran, so a report without tasks has no such section.
+    Everything from a task or a run goes through _md, and `|` is escaped for the table."""
+    if not result.tests:
+        # Every run failed, but tries infrastructure failed still left logs to point to.
+        return (["", "### Task results", "", "No run could be made.", *_retry_note(result),
+                 *_logs_line(result)] if result.retries else [])
+    groups: dict[tuple[str, str], list] = {}
+    for t in result.tests:
+        groups.setdefault((t.task_id, str(t.variant)), []).append(t)
+    variants = [Variant.WITH_SKILL.value, Variant.BASELINE.value]
+    order = list(dict.fromkeys(task for task, _ in groups))
+    rows = ["| Task | Variant | Passed | Mean tokens | Mean LLM calls | Mean tool calls "
+            "| vs baseline |", "|---|---|---|---|---|---|---|"]
+    short = 0
+    for task in order:
+        for variant in variants:
+            runs = groups.get((task, variant))
+            if runs is None:  # none of this variant's runs for the task were made
+                short += runs_per_task
+                continue
+            passed = sum(1 for t in runs if t.passed)
+            measured = [t.metrics.tool_calls for t in runs if t.metrics.tool_calls is not None]
+            short += max(runs_per_task - len(runs), 0)
+            rows.append("| " + " | ".join([
+                _cell_text(task), variant, f"{passed}/{len(runs)} ({passed / len(runs):.0%})",
+                f"{_mean(t.metrics.total_tokens for t in runs):.0f}",
+                f"{_mean(t.metrics.llm_calls for t in runs):.1f}",
+                f"{_mean(measured):.1f}" if measured else "?",
+                _versus(groups, task, variant)]) + " |")
+    failed = [t for t in result.tests if not t.passed]
+    lines = ["", "### Task results", "", *rows]
+    if failed:
+        lines += ["", "Failed runs:", *(
+            f"- {_md(t.task_id)}, {t.variant} r{t.run}: {_md(t.reason)}"
+            for t in failed[:MAX_LISTED_FAILURES])]
+        if len(failed) > MAX_LISTED_FAILURES:
+            lines.append(f"- and {len(failed) - MAX_LISTED_FAILURES} more failed run(s)")
+    if short:
+        lines += ["", f"{short} run(s) could not be made and are not counted above; the "
+                  "dimension notes say why."]
+    return [*lines, *_retry_note(result), *_logs_line(result)]
+
+
+def _retry_note(result: SkillResult) -> list[str]:
+    """Tries infrastructure failed (runner.md 2.8): never scored, so a report with many of
+    them would otherwise look like a clean run."""
+    if not result.retries:
+        return []
+    again = sum(r.retried for r in result.retries)
+    last = len(result.retries) - again
+    return ["", f"{len(result.retries)} tr{'y' if len(result.retries) == 1 else 'ies'} failed "
+            "for an infrastructure reason (Docker or the model provider) and are not counted "
+            f"above: {again} made again, {last} the last try of a run that could not be made."]
+
+
+def _logs_line(result: SkillResult) -> list[str]:
+    if not result.log_folder:  # skill-01, ...: which folder is this skill's
+        return []
+    tries = ", and one per failed try (-attempt<k>)" if result.retries else ""
+    return ["", f"Logs: {_md(result.log_folder)}/logs/ in this report's folder, one file "
+            f"per run{tries}."]
+
+
+def _versus(groups: dict, task: str, variant: str) -> str:
+    """Whether the skill's pass rate on a task is above, below or the same as the baseline's,
+    from the rates themselves, shown on the with_skill row (`-` on the baseline's). `incomplete`
+    when a variant has no runs, on whichever row is left to say so."""
+    with_skill, baseline = (groups.get((task, v)) for v in (Variant.WITH_SKILL.value,
+                                                            Variant.BASELINE.value))
+    if variant == Variant.BASELINE.value:
+        return "-" if with_skill else "incomplete"
+    if not baseline:
+        return "incomplete"
+    a, b = sum(t.passed for t in with_skill), sum(t.passed for t in baseline)
+    delta = a * len(baseline) - b * len(with_skill)  # the two rates, over a common denominator
+    return "improved" if delta > 0 else "regressed" if delta < 0 else "unchanged"
+
+
+def _mean(values) -> float:
+    values = list(values)
+    return sum(values) / len(values)
+
+
+def _cell_text(text: object) -> str:
+    """Untrusted text for a table cell: _md, and `|` escaped so it cannot end the cell."""
+    return _md(text).replace("|", "\\|")
 
 
 def _section(title: str, items: list[str]) -> list[str]:

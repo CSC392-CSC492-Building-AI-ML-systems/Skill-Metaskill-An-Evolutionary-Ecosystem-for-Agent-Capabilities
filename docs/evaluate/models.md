@@ -51,24 +51,33 @@ A skill loaded from disk. Every scoring module takes one.
 
 ### `EvaluationConfig`
 
-Settings for one `evaluate` or `rank` call.
+Settings for one `evaluate` or `rank` call. A call starts from the user's saved settings ([settings.md](settings.md)), then a `--config` file's, setting by setting.
 
 | Field | Default | Description |
 |---|---|---|
-| `runs_per_task` | `3` | `n` in evaluate.md 4.5. Must be ≥ 1 |
-| `judge_provider` | `""` | Provider override for the LLM judge; empty follows Hermes config ([judge.md](judge.md) 2.1) |
-| `judge_model` | `""` | Model override for the LLM judge |
-| `judge_retries` | `1` | Times a judge reply that does not fit its schema is asked for again ([judge.md](judge.md) 2.4). Must be ≥ 0 |
-| `judge_max_chars` | `100000` | Characters of a skill sent to the judge; larger skills are cut ([judge.md](judge.md) 2.3). Must be ≥ 1 |
-| `safety_tier` | `static` | Safety scan depth |
-| `weights` | `DEFAULT_WEIGHTS`: safety 4, quality 3, robustness 3, clarity 2, efficiency 2, config cleanliness 1 | Relative weight of each dimension in `overall` (evaluate.md 5.1), divided by their sum. Each must be a number (not text or `true`/`false`, as a config file could give), ≥ 0 and finite, with at least one above 0 and a finite sum, since `overall` divides by it, and each key must be a `Dimension` (`check_weights`, which raises `ValueError`). A dimension left out weighs 0, but still needs a score: without one, `overall` is `None`. `DEFAULT_WEIGHTS` is read-only; each config gets its own copy |
-| `output_max_chars` | `2000` | Truncation length for `TestResult.output`; the full output is in the run's log ([runner.md](runner.md) 2.4) |
+| `runs_per_task` | `3` | `n` in evaluate.md 4.5. An integer from 1 to 100 (`MAX_RUNS_PER_TASK`) |
+| `judge_provider` | `""` | Provider override for the LLM judge; empty follows Hermes config ([judge.md](judge.md) 2.1). Text |
+| `judge_model` | `""` | Model override for the LLM judge. Text |
+| `judge_retries` | `1` | Times a judge reply that does not fit its schema is asked for again ([judge.md](judge.md) 2.4). An integer from 0 to 10 (`MAX_JUDGE_RETRIES`) |
+| `judge_max_chars` | `100000` | Characters of a skill sent to the judge; larger skills are cut ([judge.md](judge.md) 2.3). An integer ≥ 1 |
+| `safety_tier` | `static` | Safety scan depth. A `SafetyTier` |
+| `weights` | `DEFAULT_WEIGHTS`: safety 4, quality 3, robustness 3, clarity 2, efficiency 2, config cleanliness 1 | Relative weight of each dimension in `overall` (evaluate.md 5.1), divided by their sum. `weights` must be a mapping. Each must be a number (not text or `true`/`false`, as a config file could give), ≥ 0 and finite (an integer too large for a float is refused), with at least one above 0 and a finite sum, taken as floats as `overall` takes them (two integer weights of 10**308 sum to infinity), since `overall` divides by it, and each key must be a `Dimension` (`check_weights`, which raises `ConfigError`). A dimension left out weighs 0, but still needs a score: without one, `overall` is `None`. `DEFAULT_WEIGHTS` is read-only; each config gets its own copy |
+| `output_max_chars` | `2000` | Truncation length for `TestResult.output`; the full output is in the run's log ([runner.md](runner.md) 2.4). An integer ≥ 1: 0 would keep none of the output for the report or Robustness, and a negative count would cut the end off instead |
 | `sandbox_disk` | `16m` | Size of each run's folder in the sandbox ([runner.md](runner.md) 2.6); the task's fixtures must fit in it too. A number and `k`, `m` or `g`, nothing else, since it goes into the volume's mount options. Must be under the sandbox's 512 MB memory limit, which the folder counts against |
-| `output_dir` | `evaluation-reports` | Each run writes `[timestamp]/` here |
+| `output_dir` | `evaluation-reports` | Each run writes `[timestamp]/` here. Non-empty text in a config file: `""` is refused rather than taken as the current folder |
+| `tasks_path` | `None` | The task file every skill of the call runs ([evaluate.md](../evaluate.md) 7). `None` runs no tasks, and the task-based dimensions are `skipped`. Non-empty text or `null` in a config file: `false` or `""` is refused rather than taken as no task file |
+| `agent_model`, `agent_provider` | `""` | The Hermes model and provider the task sessions use; empty is the user's Hermes default. Text |
+| `agent_max_iterations` | `30` | Model turns the agent may take in one task session. An integer >= 1; a boolean, a float or a string is refused |
+| `agent_timeout` | `600.0` | Seconds for a whole task session, after which the session and everything it started are stopped. A number > 0 and at most 86400 (a day, `MAX_AGENT_TIMEOUT`), checked before it is made a float, so `10**400` is refused rather than overflowing; past a day, waiting on the session's process overflows on some systems. `600` and `600.0` are the same limit and hash alike |
+| `max_parallel_runs` | `16` | Task sessions of one skill run at once ([runner.md](runner.md) 2.7), an integer from 1 to 16; capped at what Docker has room for, and at what the host's available memory holds at about 300 MB a session (`host.capacity`). 1 runs them one at a time. Not hashed: it changes how long runs take, not their results |
+| `infra_retries` | `2` | Times a run that a transient infrastructure failure ended (Docker, or a provider's server error, timeout or empty reply; never the task or the skill, nor a failure that would happen again) is made again ([runner.md](runner.md) 2.8). An integer from 0 to 5. Hashed |
+| `prewarm_agents` | `true` | Start the Hermes process of upcoming sessions ahead of them, so each skips Hermes' ~2 s import ([hermes_agent.md](hermes_agent.md), warm start). Costs up to `max_parallel_runs` idle Hermes processes. A boolean. Not hashed |
 
-- `hash()` returns the first 16 hex characters of a SHA-256 over every setting except `output_dir`, since the output location does not affect scores. The result becomes `ReportMeta.config`.
-- `to_meta(timestamp, skills, scanner_version, checks_version)` builds the `ReportMeta` for a run.
-- `from_dict` re-validates `weights` after loading them.
+- `hash()` returns the first 16 hex characters of a SHA-256 over every setting (`infra_retries` included) except `output_dir`, `tasks_path`, `max_parallel_runs` and `prewarm_agents` (so it covers `agent_max_iterations` and `agent_timeout`: a lower limit can turn a pass into a failure), since where the reports and the task file are does not affect scores (the tasks do, and the agent model is hashed). The result becomes `ReportMeta.config`.
+- `to_meta(timestamp, skills, scanner_version, checks_version, clarity_rubric_version="")` builds the `ReportMeta` for a run. It sets `overall_version` to `OVERALL_VERSION` itself, since the formula belongs to the code, not to the config.
+- Every setting is checked when the config is made, so a bad value is a `ConfigError` (a `ValueError`) before any task runs, not a failure in the runner or a scorer after them. Integer settings refuse booleans, floats (`100000.0` too) and text, as a JSON config could give.
+- A `ConfigError`'s message names the setting and what it must be, and says what kind of value was given (`text`, `a list`, `a number out of range`), never the value itself, since a config file can hold anything. `evaluate` shows it after `config_path is not a valid evaluation config: `, so the user knows which setting to fix. Other failures to read the file (not JSON, unreadable) keep the generic message, since their text can quote the file.
+- `from_dict` also refuses, each naming the setting: a config that is not a JSON object; an unknown setting (a misspelling such as `runs_per_tasks` would otherwise be ignored and its default used), named only if it looks like a setting name, since a key can be a pasted value; a `safety_tier` other than `static` or `deep`; and an unknown `weights` dimension. It re-validates `weights` after loading them.
 
 ### `Check`
 
@@ -111,6 +120,7 @@ What every scoring module's `score(skill, ...)` returns.
 | `detail` | What was missing or went wrong when `status` is not `ok` |
 | `rubric` | `RubricRating`s, for Clarity |
 | `findings` | `Finding`s, for Safety and Configuration Cleanliness |
+| `judge_model`, `judge_usage` | The model(s) an LLM judged this dimension with (`provider/model`, `, `-joined) and their tokens and calls; empty when no model ran. Evaluate merges every dimension's into `ReportMeta.judge_model`/`judge_usage`, with the task runs' judge and the run's shared judge. For a dimension that builds a judge of its own (Safety's deep tier); one that uses the shared judge (Clarity) leaves them empty, since evaluate totals the shared judge once |
 
 Invariant: `value` is `None` **exactly** when `status` is `skipped` or `error`. This keeps a skill from being penalised for a missing key or backend (evaluate.md 2.1). `partial` still has a value. `to_status()` returns the `DimensionStatus` part kept in the report.
 
@@ -134,7 +144,7 @@ One Clarity rubric criterion (evaluate.md 3.3), produced by `Judge.rate`.
 
 | Field | Description |
 |---|---|
-| `criterion` | e.g. `trigger_specificity` |
+| `criterion` | e.g. `purpose_and_trigger` |
 | `rating` | Anchored level normalised to `[0, 1]` |
 | `reason` | Why the judge chose this level |
 | `quote` | Verified text from the skill |
@@ -158,7 +168,7 @@ A problem found in a skill's files, for Safety or Configuration Cleanliness.
 
 ### `Scores`
 
-One value per dimension plus `overall`, each in `[0, 1]` or `None` (skipped or failed). `overall` is the weighted mean of the six ([rank.md](rank.md)), and `None` if any dimension is `None`, whatever its weight; such a skill is listed below the ranked ones (evaluate.md 5.2). `rank.make_scores(dimension_scores, config)` builds it from the scoring modules' `DimensionScore`s, with `config.weights`.
+One value per dimension plus `overall`, each in `[0, 1]` or `None` (skipped or failed). `overall` is the weighted mean of the six ([rank.md](rank.md)), with Robustness counted scaled by the with-skill pass rate (`rank.robustness_credit`, evaluate.md 5.1), and `None` if any dimension is `None`, whatever its weight; such a skill is listed below the ranked ones (evaluate.md 5.2). The `robustness` field itself stays the unscaled consistency score, so `overall` is not the plain weighted mean of the six fields shown when the pass rate is below 1. `rank.make_scores(dimension_scores, config, tests)` builds it from the scoring modules' `DimensionScore`s, with `config.weights` and the skill's task runs for the pass rate. Which formula produced it is `ReportMeta.overall_version`.
 
 ### `DimensionStatus`
 
@@ -175,6 +185,7 @@ Everything evaluated for one skill.
 | `lift` | `pass_rate(with_skill) - pass_rate(baseline)`, in `[-1, 1]` (evaluate.md 4.1), or `None` if no tasks ran, as `0` would say the skill adds nothing. Checked on construction; NaN is refused |
 | `dimensions` | `{Dimension: DimensionStatus}` |
 | `tests`, `rubric`, `findings` | All `TestResult`s, `RubricRating`s and `Finding`s for the skill |
+| `retries` | `RetriedAttempt`s: tries Docker, Hermes or the provider failed ([runner.md](runner.md) 2.8), each with its task, variant, run, try number, error kind, seconds, log, `retried` (false for a run's last try) and `metrics` (a finished session's usage, or `None`). Never scored. Left out of `to_dict()` when empty |
 
 ### `ReportMeta`
 
@@ -190,6 +201,13 @@ The settings a run used, so a reader can tell what produced the scores. It is a 
 | `safety_tier` | Tier used |
 | `scanner_version` | External scanner version; empty if it did not run |
 | `checks_version` | Version of our own safety rule set |
+| `agent_model` | The model(s) the task sessions ran on, as Hermes resolved them; empty if no task ran |
+| `judge_usage` | Tokens and calls the judge(s) used (`input_tokens`, `output_tokens`, `calls`): the task runs' LLM checks, the run's shared judge (Clarity), and any dimension that built its own (`DimensionScore.judge_usage`, the deep safety tier); empty if no model judged |
+| `clarity_rubric_version` | `clarity.RUBRIC_VERSION` for the run; empty in reports written before it was recorded |
+| `plan_id` | The evaluation plan the run used ([plans.md](plans.md)); left out without one |
+| `settings` | Each setting that was not its default, `{name: {value, source}}`, the source being `saved`, `--config` or `plan` ([settings.md](settings.md) 6); left out when empty |
+| `settings_override` | `true` for a plan run with the user's settings (`--override`); left out otherwise |
+| `overall_version` | `models.OVERALL_VERSION`, the version of the `overall` formula: `1` the plain weighted mean, `2` with Robustness scaled by the with-skill pass rate (MET-60). `config` hashes the weights, not the formula, so the same config hash with different versions gives different `overall` for the same runs. Empty in reports written before it was recorded |
 
 ### `Report`
 

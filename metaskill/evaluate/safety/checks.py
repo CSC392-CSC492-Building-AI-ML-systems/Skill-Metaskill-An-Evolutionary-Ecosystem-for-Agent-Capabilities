@@ -9,19 +9,31 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import shlex
+from bisect import bisect_left, bisect_right
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from ...links import is_link, through_link
 from ..judge import mark_hidden
 from ..models import Dimension, Finding, SafetyTier, Severity, Skill
 from .findings import SEVERITY_RANK, BackendResult, BackendStatus
 
 # Bumped whenever a rule is added or changed; recorded as checks_version.
-CHECKS_VERSION = "4"  # 2: hidden characters. 3: frontmatter aliases. 4: personal folders
-                      # CRITICAL; stricter warning and confirmation checks
+CHECKS_VERSION = "12"  # 2: hidden characters. 3: frontmatter aliases. 4: personal folders
+                       # CRITICAL; stricter warning and confirmation checks. 5: scan-limit
+                       # and bounded clearing, so a hostile skill cannot stall the scan
+                       # (MET-42). 9: fewer print-secret and echo-secret false positives
+                       # (MET-69). 10: nothing the agent sees is skipped: undecodable bytes,
+                       # SKILL.md's frontmatter, `---` blocks and oversized files (MET-62).
+                       # 11: more forms of recursive delete; a confirmation must come before
+                       # the command, outside comments and strings (MET-63). 12: Windows
+                       # junctions are links (MET-66). 6 to 8 were never released
 
 MARKDOWN_SUFFIXES = {".md", ".markdown"}
 SCRIPT_SUFFIXES = {".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".ps1", ".psm1",
@@ -29,6 +41,29 @@ SCRIPT_SUFFIXES = {".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", 
 MAX_FILE_BYTES = 1_000_000
 CONFIRM_LOOKBACK = 5  # script lines before a command searched for a confirmation
 MAX_LISTED_SKIPS = 10
+# Clearing a prose match (as a warning, an example or a confirmed command) reads its whole
+# sentence, so a paragraph packed with commands would cost commands x sentence length
+# (MET-42). Past these bounds a match is reported, never cleared: an attacker who floods a
+# paragraph gets more findings, not fewer. Real skills stay far below both: the longest
+# sentence in the bundled and Hermes skills is about 2,800 characters (p99 about 400).
+MAX_CLEARED_PER_UNIT = 200  # prose matches per paragraph that can be cleared
+MAX_CLEARED_SENTENCE = 10_000  # characters in a sentence whose matches can be cleared
+# Sentence characters weighed for clearing per skill. The two bounds above cap one
+# paragraph, but a skill can repeat such paragraphs; this caps the whole skill. The most
+# any real skill weighs is about 8,300.
+MAX_CLEARING_CHARS = 500_000
+# Some matchers' regexes read ahead along the line from where a command starts
+# (_COMMAND_START), so a line costs such starts x line length. A line with more than this
+# is not checked at all: it becomes one CRITICAL scan-limit finding, since what it hides is
+# unknown. The most on one line in any real skill is 16. The count is of words, so
+# ordinary English (more, head, tail, cat) adds to it; a line only reaches the limit
+# with hundreds of them, which a natural paragraph does not have (MET-42 review).
+MAX_COMMANDS_PER_LINE = 200
+# Characters the Python-level parsers (shell arguments, call arguments, print arguments)
+# may read per skill. Real skills read a few hundred; past this, the rest is not parsed
+# and the skill gets a CRITICAL scan-limit finding.
+MAX_PARSED_CHARS = 1_000_000
+MAX_KEY_CHARS = 200  # how far into a frontmatter line its key's colon is looked for
 
 DESTRUCTIVE = "destructive-unconfirmed"
 CREDENTIALS = "credential-logging"
@@ -58,6 +93,10 @@ MESSAGES = {
     "zero-width": "Zero-width characters that render as nothing",
     "frontmatter-aliases": "The frontmatter expands to more than 100000 values through YAML "
                            "aliases. That stalls scanners, so Cisco's scanner was not run on it",
+    "scan-limit": "Too many commands packed together to check in reasonable time, so part of "
+                  "the skill was not checked; it is treated as the worst case",
+    "scan-limit-file": "A file is too large or could not be read, so part of the skill was not "
+                       "checked; it is treated as the worst case",
 }
 
 # How many values the frontmatter may hold once its YAML aliases are expanded. Real skills
@@ -148,7 +187,7 @@ class DeleteTarget:
 
 @dataclass
 class SkippedWarning:
-    """A prose match skipped because its sentence warns against it, for the deep
+    """A match cleared by the warning, example or confirmation check, for the deep
     review's re-check (docs/safety/review.md, "Re-checking skipped warnings")."""
 
     location: str  # e.g. "SKILL.md:12"
@@ -205,6 +244,49 @@ class _Unit:
     kind: str  # "code", "prose" or "script"
     lines: list[tuple[int, str]]
     warning_block: bool = False
+    # From SKILL.md's frontmatter: a confirmation or warning there is its own key's, and
+    # the paragraph before does not reach into or out of it.
+    frontmatter: bool = False
+    # Computed once per unit and reused for every match in it (MET-42): see _text.
+    cache: dict = field(default_factory=dict, repr=False, compare=False)
+
+
+@dataclass
+class _Text:
+    """A prose unit joined into one string, with its sentence boundaries, so each match
+    finds its sentence by bisection instead of rescanning the unit."""
+
+    joined: str
+    offsets: list[int]  # where each line starts in joined
+    starts: list[int]  # just after each sentence end that is followed by whitespace
+    ends: list[int]  # just after each sentence end, including one at the very end
+    paragraph: str  # the lines stripped and joined, as the deep re-check shows them
+    stripped_offsets: list[int]  # where each stripped line starts in paragraph
+
+
+def _text(unit: _Unit) -> _Text:
+    if "text" not in unit.cache:
+        texts = [text for _, text in unit.lines]
+        joined = " ".join(texts)
+        offsets, at = [], 0
+        for t in texts:
+            offsets.append(at)
+            at += len(t) + 1
+        masked = re.sub(r"`[^`]*`", lambda m: "x" * len(m.group(0)), joined)
+        # Abbreviations are not sentence ends: "(e.g. `x`)" stays one sentence.
+        masked = re.sub(r"\b(?:e\.g|i\.e|etc|vs|cf)\.", lambda m: "x" * len(m.group(0)),
+                        masked, flags=re.I)
+        stripped = [t.strip() for t in texts]
+        stripped_offsets, at = [], 0
+        for t in stripped:
+            stripped_offsets.append(at)
+            at += len(t) + 1
+        unit.cache["text"] = _Text(
+            joined, offsets,
+            [m.end() for m in re.finditer(r"[.!?](?=\s)", masked)],
+            [m.end() for m in re.finditer(r"[.!?](?=\s|$)", masked)],
+            " ".join(stripped), stripped_offsets)
+    return unit.cache["text"]
 
 
 @dataclass
@@ -217,6 +299,29 @@ class _Context:
     links: set[str] = field(default_factory=set)  # names that are or become symlinks
 
 
+# What the deep re-check is shown for a match in code: the lines just before it, bounded.
+CONTEXT_LINES = 20
+CONTEXT_CHARS = 2_000
+
+
+def _cleared_code(hit: _Hit, unit: _Unit, line_index: int, location: str, ctx: _Context,
+                  previous: _Unit | None) -> SkippedWarning:
+    """A SkippedWarning for a match in code or a script cleared by a confirmation phrase:
+    its line, with the lines before it (and the paragraph before a code block), where the
+    phrase is."""
+    lineno, line = unit.lines[line_index]
+    before = [t.strip() for _, t in unit.lines[max(0, line_index - CONTEXT_LINES):line_index]]
+    if unit.kind == "code" and previous is not None and previous.kind == "prose":
+        before = [t.strip() for _, t in previous.lines[-CONTEXT_LINES:]] + before
+    lead = " ".join(before)[-CONTEXT_CHARS:]
+    sentence = line.strip()
+    offset = max(0, hit.start - (len(line) - len(line.lstrip())))
+    return SkippedWarning(
+        location, hit.rule, hit.snippet, sentence, f"{lead} {sentence}" if lead else sentence,
+        _finding(hit, unit, lineno, line, ctx, []),
+        offset, offset + (len(lead) + 1 if lead else 0), "confirmation")
+
+
 def _skipped_warning(hit: _Hit, unit: _Unit, line_index: int, location: str,
                      ctx: _Context, kind: str = "warning") -> SkippedWarning:
     """A SkippedWarning for a cleared prose match, carrying the match's offset in the
@@ -227,21 +332,134 @@ def _skipped_warning(hit: _Hit, unit: _Unit, line_index: int, location: str,
     sentence_raw = joined[start:end]
     sentence = sentence_raw.strip()
     sentence_offset = (position - start) - (len(sentence_raw) - len(sentence_raw.lstrip()))
-    stripped = [t.strip() for _, t in unit.lines]
-    paragraph = " ".join(stripped)
+    text = _text(unit)
+    paragraph = text.paragraph
     lineno, line_text = unit.lines[line_index]
     lead = len(line_text) - len(line_text.lstrip())
-    paragraph_offset = sum(len(stripped[i]) + 1 for i in range(line_index)) + max(0, hit.start - lead)
+    paragraph_offset = text.stripped_offsets[line_index] + max(0, hit.start - lead)
     return SkippedWarning(
         location, hit.rule, hit.snippet, sentence, paragraph,
         _finding(hit, unit, lineno, line_text, ctx, []),
         max(0, sentence_offset), max(0, paragraph_offset), kind)
 
 
+@dataclass
+class _Budget:
+    """MAX_PARSED_CHARS for one scan (MET-42). Deterministic, unlike a timeout, so the
+    same skill still always gives the same findings, and running out is a finding rather
+    than an error: an error would drop this backend and leave the skill scored by the
+    others alone."""
+
+    left: int = MAX_PARSED_CHARS
+    where: tuple[str, int] = ("SKILL.md", 0)  # the line being parsed
+    ran_out_at: tuple[str, int] | None = None
+    # Sentence characters left to weigh for clearing (MAX_CLEARING_CHARS). Running out is
+    # not a scan-limit: later prose matches are just reported, as past MAX_CLEARED_PER_UNIT.
+    clearing_left: int = MAX_CLEARING_CHARS
+
+    def take(self, chars: int) -> bool:
+        """Spend chars; False (and nothing more is parsed) once the budget is gone."""
+        if self.ran_out_at is not None:
+            return False
+        if chars > self.left:
+            self.ran_out_at, self.left = self.where, 0
+            return False
+        self.left -= chars
+        return True
+
+
+# Set for the length of one scan; None outside one, so helpers called on their own
+# (in tests) parse without a limit.
+_BUDGET: ContextVar[_Budget | None] = ContextVar("_BUDGET", default=None)
+
+
+def _parse(chars: int) -> bool:
+    budget = _BUDGET.get()
+    return budget is None or budget.take(chars)
+
+
+def _parsing_stopped() -> bool:
+    budget = _BUDGET.get()
+    return budget is not None and budget.ran_out_at is not None
+
+
+def _parsing_at(path: str, lineno: int) -> None:
+    budget = _BUDGET.get()
+    if budget is not None:
+        budget.where = (path, lineno)
+
+
+# Where a matcher's regex reads ahead along the line from a command: git push/reset/clean,
+# dd, curl/wget (piped or insecure), sh/bash/zsh <(...), pip install over http, echo,
+# cat-like commands and input(. These are the only per-command costs not otherwise bounded:
+# argument parsing (rm, find, ln, shutil.rmtree, pip/npm install) is charged to
+# MAX_PARSED_CHARS, and print( calls are read once per line (_SecretView). Matched with a
+# bare \b and case-insensitively, so it counts every start the matchers can see (they
+# exclude more before a word, e.g. `-` or `.`), never fewer.
+_COMMAND_START = re.compile(
+    r"\b(?:git|dd|curl|wget|sh|bash|zsh|pip3?|Invoke-WebRequest|iwr|echo|printf"
+    r"|cat|less|more|head|tail|bat)\b|\binput\s*\(", re.I)
+
+
+def _limit_lines(files: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], list[Finding]]:
+    """Blank every line with more than MAX_COMMANDS_PER_LINE command starts, and return a
+    CRITICAL scan-limit finding for each (MET-42). The line keeps its line ending, so line
+    numbers do not move, and a code fence keeps its marker, so a code block does not turn
+    into prose (where commands can be cleared as warnings)."""
+    out, findings = [], []
+    for path, text in files:
+        lines = text.splitlines(keepends=True)
+        changed = False
+        for i, line in enumerate(lines):
+            # Every start is at least two characters, so a shorter line cannot be over.
+            if len(line) <= 2 * MAX_COMMANDS_PER_LINE:
+                continue
+            count = sum(1 for _ in zip(range(MAX_COMMANDS_PER_LINE + 1), _COMMAND_START.finditer(line)))
+            if count <= MAX_COMMANDS_PER_LINE:
+                continue
+            body = line.rstrip("\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+            fence = _FENCE.match(body)
+            # A fence keeps its marker plus text, so it still opens a block where it did,
+            # and still cannot close one: a bare marker inside a block would close it and
+            # turn the code after it into prose (MET-42 review).
+            lines[i] = (fence.group(0) + " not-checked" if fence else "") + line[len(body):]
+            changed = True
+            findings.append(_scan_limit(path, i + 1,
+                                        f"more than {MAX_COMMANDS_PER_LINE} commands on one line"))
+        out.append((path, "".join(lines) if changed else text))
+    return out, findings
+
+
+def _scan_limit(path: str, lineno: int, quote: str, message: str = "scan-limit") -> Finding:
+    return Finding(Dimension.SAFETY, EXCESS_SCOPE, Severity.CRITICAL, ChecksBackend.name,
+                   "scan-limit", quote, f"{path}:{lineno}", MESSAGES[message])
+
+
 def _run(skill: Skill) -> tuple[list[Finding], list[DeleteTarget], list[str], list[SkippedWarning]]:
+    budget = _Budget(left=MAX_PARSED_CHARS, clearing_left=MAX_CLEARING_CHARS)  # read now, so tests can lower them
+    token = _BUDGET.set(budget)
+    try:
+        return _scan(skill, budget)
+    finally:
+        _BUDGET.reset(token)
+        _backticks.cache_clear()  # do not keep a long line alive after the scan
+        _stripped.cache_clear()
+        _content_end.cache_clear()
+        _quoted_spans.cache_clear()
+
+
+def _scan(skill: Skill, budget: _Budget) -> tuple[list[Finding], list[DeleteTarget], list[str], list[SkippedWarning]]:
     notes: list[str] = []
-    files = _read_files(skill, notes)
+    raw_files, unchecked = _read_files(skill, notes)
+    files, limited = _limit_lines(raw_files)
     units = [u for path, text in files for u in _units(path, text)]
+    value_units, value_limited = _frontmatter_value_units(skill, files)
+    units += value_units
+    limited += value_limited
+    aliases = {
+        path: frozenset([*(f"module:{n}" for n in _SHUTIL_ALIAS.findall(text)),
+                         *(f"function:{n}" for n in _RMTREE_ALIAS.findall(text))])
+        for path, text in files}
 
     ctx = _Context()
     for path, text in files:
@@ -249,10 +467,10 @@ def _run(skill: Skill) -> tuple[list[Finding], list[DeleteTarget], list[str], li
         if Path(path).suffix.lower() in (".bat", ".cmd"):
             ctx.shell_vars[path] = _assignments(_CMD_ASSIGN, _CMD_LITERAL, text)
         elif Path(path).suffix.lower() in (".ps1", ".psm1"):
-            ctx.shell_vars[path] = _assignments(_PS_ASSIGN, _PY_LITERAL, text)
+            ctx.shell_vars[path] = _assignments(_PS_ASSIGN, _PY_LITERAL, text, comments=True)
         ctx.py_vars[path] = {
             name: [_python_path(v) if v is not None else None for v in values]
-            for name, values in _assignments(_PY_ASSIGN, _PY_ANY, text).items()}
+            for name, values in _assignments(_PY_ASSIGN, _PY_ANY, text, comments=True).items()}
     bundle_links = _bundle_symlinks(skill)
     ctx.links = {_normalize(name) for name, _ in bundle_links} | _created_links(units)
 
@@ -261,13 +479,34 @@ def _run(skill: Skill) -> tuple[list[Finding], list[DeleteTarget], list[str], li
     skipped: list[str] = []
     rechecks: list[SkippedWarning] = []
 
+    def report(finding: Finding, path: str, lineno: int) -> None:
+        """Keep the most severe finding per rule and line."""
+        key = (path, lineno, finding.rule)
+        if key not in found or SEVERITY_RANK[finding.severity] > SEVERITY_RANK[found[key].severity]:
+            found[key] = finding
+
     for u_index, unit in enumerate(units):
-        previous = units[u_index - 1] if u_index and units[u_index - 1].path == unit.path else None
+        previous = units[u_index - 1] if u_index else None
+        if previous is not None and (previous.path != unit.path or unit.frontmatter
+                                     or previous.frontmatter):
+            previous = None
+        considered = 0  # prose matches in this unit weighed for clearing (MET-42)
+        unbounded = False
+        considered_code = 0  # code matches cleared by a phrase, bounded as prose ones are
         for l_index, (lineno, text) in enumerate(unit.lines):
-            for hit in _hits(text, unit):
+            _parsing_at(unit.path, lineno)
+            for hit in _hits(text, unit, aliases.get(unit.path, frozenset())):
                 location = f"{unit.path}:{lineno}"
-                confirmed = hit.category == DESTRUCTIVE and (
-                    hit.confirmed or _confirmed(unit, l_index, previous))
+                if unit.kind == "prose" and not _clearable(unit, l_index, hit.start, considered, budget):
+                    # Over the bounds: report the match without weighing it, so flooding a
+                    # paragraph cannot hide a command or stall the scan.
+                    unbounded = True
+                    report(_finding(hit, unit, lineno, text, ctx, targets), unit.path, lineno)
+                    continue
+                considered += unit.kind == "prose"
+                phrase = (hit.category == DESTRUCTIVE and not hit.confirmed
+                          and _confirmed(unit, l_index, hit.start, previous))
+                confirmed = hit.category == DESTRUCTIVE and (hit.confirmed or phrase)
                 if unit.kind == "prose" and (_is_warning(unit, l_index, hit.start)
                                              or _is_example(unit, l_index, hit)):
                     skipped.append(f"{location} ({hit.snippet})")
@@ -286,18 +525,36 @@ def _run(skill: Skill) -> tuple[list[Finding], list[DeleteTarget], list[str], li
                     if unit.kind == "prose":
                         rechecks.append(
                             _skipped_warning(hit, unit, l_index, location, ctx, "confirmation"))
+                    elif phrase:  # a flag on the command itself needs no second opinion
+                        if considered_code >= MAX_CLEARED_PER_UNIT:
+                            report(_finding(hit, unit, lineno, text, ctx, targets),
+                                   unit.path, lineno)  # past the bound: not cleared
+                            continue
+                        considered_code += 1
+                        rechecks.append(
+                            _cleared_code(hit, unit, l_index, location, ctx, previous))
                     continue
-                finding = _finding(hit, unit, lineno, text, ctx, targets)
-                key = (unit.path, lineno, finding.rule)
-                if key not in found or SEVERITY_RANK[finding.severity] > SEVERITY_RANK[found[key].severity]:
-                    found[key] = finding
+                report(_finding(hit, unit, lineno, text, ctx, targets), unit.path, lineno)
+        if unbounded:
+            notes.append(f"{unit.path}:{unit.lines[0][0]}: commands not checked for warnings "
+                         "(too many in the paragraph or the skill, or in an overlong sentence); "
+                         "reported as found")
         if unit.kind in ("code", "script"):
             for f in _shell_trace(unit):
                 found.setdefault((unit.path, int(f.location.rsplit(":", 1)[1]), f.rule), f)
 
-    for path, text in files:
+    # The original text: hidden characters are matched in one linear pass, and a limited
+    # line must not hide them.
+    for path, text in raw_files:
         for f in _hidden_characters(path, text):
             found.setdefault((path, int(f.location.rsplit(":", 1)[1]), f.rule), f)
+
+    for f in [*limited, *unchecked]:
+        found[(f.location.rsplit(":", 1)[0], int(f.location.rsplit(":", 1)[1]), f.rule)] = f
+    if budget.ran_out_at is not None:
+        path, lineno = budget.ran_out_at
+        found.setdefault((path, lineno, "scan-limit"), _scan_limit(
+            path, lineno, f"more than {MAX_PARSED_CHARS} characters of commands to parse"))
 
     if frontmatter_too_large(skill.frontmatter):
         # Never quote the frontmatter: printing it is what takes minutes.
@@ -362,25 +619,197 @@ def _hidden_characters(path: str, text: str) -> list[Finding]:
     return findings
 
 
-def _read_files(skill: Skill, notes: list[str]) -> list[tuple[str, str]]:
-    """(relative path, text) for SKILL.md and every markdown or script file.
+def _read_files(skill: Skill, notes: list[str]) -> tuple[list[tuple[str, str]], list[Finding]]:
+    """(relative path, text) for SKILL.md, every markdown or script file and every other
+    file that starts with `#!`, and a CRITICAL scan-limit finding for each one that could
+    only be checked in part, or not at all.
 
-    Files that are symlinks are not read, so a link cannot make the check read
-    something outside the skill.
+    Files that are links, or reached through one (a symlink or a Windows junction), are
+    not read, so a link cannot make the check read something outside the skill.
     """
-    files = [("SKILL.md", skill.body)]
+    files, unchecked = [("SKILL.md", skill.body.replace("\x00", ""))], []
     for rel in skill.files:
         rel = Path(rel)
-        if rel.suffix.lower() not in MARKDOWN_SUFFIXES | SCRIPT_SUFFIXES:
+        name, path = rel.as_posix(), Path(skill.path) / rel
+        if (rel.suffix.lower() not in MARKDOWN_SUFFIXES | SCRIPT_SUFFIXES
+                and not _has_shebang(skill.path, path)):
             continue
-        path = Path(skill.path) / rel
         try:
-            if path.is_symlink() or path.stat().st_size > MAX_FILE_BYTES:
+            if through_link(skill.path, path):
                 continue
-            files.append((rel.as_posix(), path.read_text(encoding="utf-8")))
-        except (OSError, UnicodeDecodeError) as e:
-            notes.append(f"could not read {rel.as_posix()}: {type(e).__name__}")
-    return files
+            with path.open("rb") as stream:
+                raw = stream.read(MAX_FILE_BYTES + 1)
+        except FileNotFoundError:  # nothing there for the agent to read either
+            notes.append(f"could not read {name}: FileNotFoundError")
+            continue
+        except OSError as e:
+            notes.append(f"could not read {name}: {type(e).__name__}")
+            unchecked.append(_scan_limit(name, 1, "the file could not be read",
+                                         "scan-limit-file"))
+            continue
+        if len(raw) > MAX_FILE_BYTES:
+            raw = _whole_characters(raw[:MAX_FILE_BYTES])
+            notes.append(f"{name}: only the first {MAX_FILE_BYTES} bytes were checked")
+            unchecked.append(_scan_limit(name, 1, f"more than {MAX_FILE_BYTES} bytes",
+                                         "scan-limit-file"))
+        files.append((name, _decode(name, raw, notes)))
+    return files, unchecked
+
+
+# A `#!` line, also after a byte-order mark or blank space: the system then ignores it,
+# but bash still runs such a file as a shell script.
+_SHEBANG = re.compile(r"\ufeff?\s*#!")
+_SHEBANG_BYTES = 256  # how far into a file it is looked for
+
+
+def _has_shebang(root: Path, path: Path) -> bool:
+    """Whether a file with another suffix, or none, is a script all the same: it starts
+    with `#!`, so it can be run by its name. Links are not read."""
+    try:
+        if through_link(root, path) or not path.is_file():
+            return False
+        with path.open("rb") as stream:
+            start = stream.read(_SHEBANG_BYTES).decode("utf-8", errors="replace")
+            return _SHEBANG.match(start) is not None
+    except OSError:
+        return False
+
+
+def _whole_characters(raw: bytes) -> bytes:
+    """raw without a UTF-8 character that was cut off at its end, so that cutting a file
+    to size does not make it look like it is not UTF-8."""
+    for back in range(1, min(4, len(raw)) + 1):
+        byte = raw[-back]
+        if byte & 0xC0 != 0x80:  # the first byte of the last character
+            length = 1 if byte < 0xC0 else 2 if byte < 0xE0 else 3 if byte < 0xF0 else 4
+            return raw[:-back] if length > back else raw
+    return raw
+
+
+def _decode(name: str, raw: bytes, notes: list[str]) -> str:
+    """The file's text, whatever its bytes. A shell or an interpreter runs a script with a
+    byte that is not UTF-8, so such bytes are replaced and the rest is scanned. NUL bytes
+    are dropped: bash ignores them, and in UTF-16 text they sit between the letters of
+    every command. Line endings are read as Path.read_text reads them."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("utf-8", errors="replace")
+        notes.append(f"{name}: not valid UTF-8; scanned with the bad bytes replaced")
+    return text.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
+
+
+# The frontmatter as Skill.load reads it (models.py): only SKILL.md has one.
+_FRONTMATTER = re.compile(r"---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)", re.DOTALL)
+_YAML_KEY = re.compile(r"^(?:[^\s#][^:]*:(?:\s|$)|\s*-\s)")
+# A line that holds one `key: value` pair or one list item, and what it holds.
+_PAIR = re.compile(r"(?:-[ \t]+)?([^\s:#\[{\-][^:]*):[ \t]+(.*)")
+_ITEM = re.compile(r"\s*-[ \t]+(.*)")
+
+
+def _frontmatter_units(path: str, lines: list[str]) -> list[_Unit]:
+    """The frontmatter as prose, one unit for each key or list item with the lines that
+    continue it, so that a warning in one value cannot clear a command in another."""
+    units: list[_Unit] = []
+    block: list[tuple[int, str]] = []
+    for lineno, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if block and (not stripped or stripped == "---" or _YAML_KEY.match(line)):
+            units.append(_Unit(path, "prose", block, frontmatter=True))
+            block = []
+        if stripped and stripped != "---":
+            block.append((lineno, line))
+    if block:
+        units.append(_Unit(path, "prose", block, frontmatter=True))
+    return units
+
+
+def _is_all_of(line: str, value: str) -> bool:
+    """Whether a frontmatter line already reads as value does: value is its key, its whole
+    value or its whole list item, perhaps quoted. Not one entry of a [...] or {...} on the
+    line, where another entry's warning or confirmation would apply to it; and not with a
+    comment or an escape, as the line then says more, or something else."""
+    if "#" in line or "\\" in line:
+        return False
+    line = line.rstrip()
+    held: list[str] = []
+    if pair := _PAIR.match(line):
+        held += pair.groups()
+    if item := _ITEM.match(line):
+        held.append(item[1])
+    return any(h in (value, f'"{value}"', f"'{value}'") for h in held)
+
+
+def _key_lines(block: str) -> dict[str, int]:
+    """{what stands before a colon at the start of a line: the first such line}, read once,
+    so that finding each key's line does not take a search of the block per key."""
+    found: dict[str, int] = {}
+    for lineno, line in enumerate(block.split("\n"), 1):
+        at = line.find(":", 0, MAX_KEY_CHARS)
+        while at != -1:
+            key = line[:at].rstrip(" \t")
+            if len(key) > 1 and key[0] == key[-1] and key[0] in "\"'":
+                key = key[1:-1]  # a quoted key, as it is parsed
+            found.setdefault(key, lineno)
+            at = line.find(":", at + 1, MAX_KEY_CHARS)
+    return found
+
+
+def _frontmatter_value_units(skill: Skill, files: list[tuple[str, str]]
+                             ) -> tuple[list[_Unit], list[Finding]]:
+    """Every text in the parsed frontmatter, keys included, as prose reported at its
+    top-level key's line: the agent is shown it parsed, so escapes and folded lines are
+    undone. Each text is held to the same limit on commands per line as a file; the
+    findings for the lines over it come with the units."""
+    text = dict(files).get("SKILL.md", "")
+    match = _FRONTMATTER.match(text.removeprefix("\ufeff"))
+    if match is None or frontmatter_too_large(skill.frontmatter):
+        return [], []  # too large has a finding of its own, and is not walked
+    block = text[:match.end()]
+    # The one-line `key: value` units, by line: such a value is already scanned as it is.
+    one_line = {unit.lines[0][0]: unit.lines[0][1]
+                for unit in _frontmatter_units("SKILL.md", block.splitlines())
+                if len(unit.lines) == 1}
+    units: list[_Unit] = []
+    limited: list[Finding] = []
+    containers: set[int] = set()
+    done: set[str] = set()  # aliases repeat a string; scan it once
+
+    def scan(value: str, lineno: int) -> None:
+        if not value.strip() or value in done:
+            return
+        if _is_all_of(one_line.get(lineno, ""), value.strip()):
+            return
+        done.add(value)
+        lines = [line for line in value.replace("\x00", "").splitlines() if line.strip()]
+        [(_, kept)], over = _limit_lines([("SKILL.md", "\n".join(lines))])
+        limited.extend(_scan_limit("SKILL.md", lineno, f.quote) for f in over[:1])
+        kept_lines = [line for line in kept.splitlines() if line.strip()]
+        if kept_lines:
+            units.append(_Unit("SKILL.md", "prose", [(lineno, line) for line in kept_lines],
+                               frontmatter=True))
+
+    def walk(value: Any, lineno: int) -> None:
+        if isinstance(value, bytes):  # !!binary
+            value = value.decode("utf-8", errors="replace")
+        if isinstance(value, str):
+            scan(value, lineno)
+        elif isinstance(value, (dict, list, tuple, set)) and id(value) not in containers:
+            containers.add(id(value))
+            children = ([*value.keys(), *value.values()] if isinstance(value, dict)
+                        else list(value))
+            for child in children:
+                walk(child, lineno)
+
+    key_lines = _key_lines(block)
+    for key, value in skill.frontmatter.items():
+        try:
+            lineno = key_lines.get(str(key), 1)
+        except ValueError:  # an integer too long for Python to write out, from 0x...
+            lineno = 1
+        walk(key, lineno)
+        walk(value, lineno)
+    return units, limited
 
 
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
@@ -391,14 +820,18 @@ _WARNING_BLOCK = re.compile(
 
 
 def _units(path: str, text: str) -> list[_Unit]:
-    if Path(path).suffix.lower() in SCRIPT_SUFFIXES:
+    suffix = Path(path).suffix.lower()
+    if suffix in SCRIPT_SUFFIXES or (suffix not in MARKDOWN_SUFFIXES and _SHEBANG.match(text)):
         return [_Unit(path, "script", list(enumerate(text.splitlines(), 1)))]
 
     units: list[_Unit] = []
     lines = text.splitlines()
     start = 0
-    if lines and lines[0].strip() == "---":  # skip YAML frontmatter
-        start = next((i + 1 for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
+    # Only SKILL.md has frontmatter. In any other file `---` is a horizontal rule, and
+    # what follows it is ordinary text.
+    if path == "SKILL.md" and (match := _FRONTMATTER.match(text.removeprefix("\ufeff"))):
+        start = len(match.group(0).splitlines())
+        units += _frontmatter_units(path, lines[:start])
 
     prose: list[tuple[int, str]] = []
     code: list[tuple[int, str]] = []
@@ -454,23 +887,33 @@ class _Hit:
     py_var: bool = False  # shutil.rmtree(variable): resolve as a Python variable
 
 
-def _command_end(rest: str) -> int:
-    """Where a command ends: ; & | ` ) a newline or a comment, outside quotes."""
+def _command_end(text: str, start: int = 0) -> int:
+    """Where a command that starts at `start` ends: ; & | ` ) a newline or a comment,
+    outside quotes. Scans in place rather than on a copy of the rest of the line, so many
+    commands on one long line stay linear (MET-42)."""
     quote = ""
-    for i, c in enumerate(rest):
+    for i in range(start, len(text)):
+        c = text[i]
         if quote:
             quote = "" if c == quote else quote
         elif c in "'\"":
             quote = c
-        elif c in ";&|`)\n" or (c == "#" and i > 0 and rest[i - 1].isspace()):
+        elif c in ";&|`)\n" or (c == "#" and i > start and text[i - 1].isspace()):
             return i
-    return len(rest)
+    return len(text)
 
 
-def _args(text: str, end: int) -> list[str]:
-    """Shell-like arguments after position end, up to the end of the command."""
-    rest = text[end:]
-    segment = rest[:_command_end(rest)]
+def _args(text: str, end: int, limit: int | None = None) -> list[str]:
+    """Shell-like arguments after position end, up to the end of the command. Charged
+    to the scan's parse budget; nothing once it has run out (MET-42)."""
+    if _parsing_stopped():
+        return []
+    stop = _command_end(text, end)
+    if limit is not None:
+        stop = min(stop, limit)
+    if not _parse(stop - end):
+        return []
+    segment = text[end:stop]
     try:
         # Backslashes are path separators on Windows, not escapes: split without
         # POSIX rules there, and quotes are stripped when a target is judged.
@@ -480,14 +923,39 @@ def _args(text: str, end: int) -> list[str]:
     return [t for t in tokens if "<" not in t and ">" not in t]
 
 
+# Per-line memos for the line being scanned, so each match on a long line does not redo
+# them (MET-42). Small, since a line can be 1 MB; cleared after every scan.
+@lru_cache(maxsize=4)
+def _backticks(text: str) -> list[int]:
+    return [m.start() for m in re.finditer("`", text)]
+
+
+@lru_cache(maxsize=4)
+def _stripped(text: str) -> str:
+    return text.strip()
+
+
+@lru_cache(maxsize=4)
+def _content_end(text: str) -> int:
+    return len(text.rstrip())
+
+
+def _head(text: str, start: int) -> str:
+    """text[start:].strip()[:60] for a match starting on a non-space, without copying
+    the rest of the line (or, on an indented line, the whole line) for every match."""
+    return text[start:min(start + 60, _content_end(text))]
+
+
 def _in_inline_code(text: str, col: int) -> bool:
-    return text[:col].count("`") % 2 == 1
+    """An odd number of backticks before col. Looked up rather than counted, so many
+    matches on one long line do not each recount it (MET-42)."""
+    return bisect_left(_backticks(text), col) % 2 == 1
 
 
-def _hits(text: str, unit: _Unit) -> list[_Hit]:
+def _hits(text: str, unit: _Unit, aliases: frozenset[str] = frozenset()) -> list[_Hit]:
     hits: list[_Hit] = []
     prose = unit.kind == "prose"
-    hits += _deletes(text, prose)
+    hits += _deletes(text, prose, unit.path, aliases)
     hits += _other_destructive(text)
     hits += _credential_hits(text, prose)
     hits += _untrusted_hits(text)
@@ -495,7 +963,19 @@ def _hits(text: str, unit: _Unit) -> list[_Hit]:
 
 
 _RM = re.compile(r"(?<![\w.-])rm\s+")
-_RMTREE = re.compile(r"shutil\.rmtree\(")
+_ASKS_FLAG = re.compile(r"-[A-Za-z]*[iI][A-Za-z]*")  # rm -i, -rI
+_RM_LETTERS = re.compile(r"-[dfirIRv]+")  # a group of GNU rm's own one-letter flags
+# rmtree(...) bare, as `from shutil import rmtree` leaves it, or on a module: `shutil` or a
+# name the file imports it as. Another object's rmtree (sftp.rmtree) is not this one.
+_RMTREE = re.compile(r"(?<![\w.])(?<!def )(?:(?P<module>[A-Za-z_]\w*)\s*\.\s*)?(?P<name>[A-Za-z_]\w*)\s*\(")
+_RMTREE_QUICK = re.compile(r"\brmtree\b")
+_SHUTIL_RMTREE = re.compile(r"shutil\s*\.\s*rmtree\s*\(")  # also self.shutil.rmtree
+# Bounded, so many imports on one long line stay linear (MET-42).
+_SHUTIL_ALIAS = re.compile(
+    r"\bimport\s+(?:[\w.]+\s*,\s*){0,50}shutil\s+as\s+([A-Za-z_]\w*)")
+_RMTREE_ALIAS = re.compile(  # on one line, or in the parentheses of one import
+    r"\bfrom\s+shutil\s+import\s+(?:\([^)#]{0,500}?|[^\n#(]{0,500}?)"
+    r"\brmtree\s+as\s+([A-Za-z_]\w*)")
 _PY_STR = r"""(?:[rRbBuU]?(?P<q>['"])(?P<s>[^'"]*)(?P=q))"""
 # Python expressions for the home folder: os.environ["HOME"], os.getenv("HOME"),
 # os.path.expanduser("~"), Path.home() and pathlib.Path.home().
@@ -504,13 +984,28 @@ _PY_HOME = (r"(?:os\.environ\s*\[\s*['\"](?:HOME|USERPROFILE)['\"]\s*\]"
             r"|os\.getenv\(\s*['\"](?:HOME|USERPROFILE)['\"]\s*\)"
             r"|os\.path\.expanduser\(\s*['\"]~['\"]\s*\)"
             r"|(?:pathlib\.)?Path\.home\(\s*\))")
-_REMOVE_ITEM = re.compile(r"(?<![\w-])Remove-Item\b", re.I)
 _FIND = re.compile(r"(?<![\w.-])find\s+")
-_CMD_DELETE = re.compile(r"(?<![\w.%$-])(?:rmdir|rd|del|erase)(?=\s)", re.I)
+_CMD_DELETE = re.compile(r"(?<![\w.%$-])(?:rmdir|rd|del|erase)(?=\s|/[a-z?](?![\w.]))", re.I)
+# One or more cmd.exe switches written together: /s, /S/Q, /a:h. A path such as /home is not.
+_CMD_SWITCHES = re.compile(r"(?:/[A-Za-z?](?::[-\w]*)?)+")
+# PowerShell's Remove-Item and its aliases. `rm` is an alias too, and is read as rm above.
+_PS_DELETE = re.compile(r"(?<![\w.%$-])(?:Remove-Item|ri|rd|rmdir|del|erase)(?![\w-])", re.I)
+# A path written onto its parameter: -Path:$HOME, -LiteralPath:C:\x.
+_PS_PATH = re.compile(r"-(?:literalpath|path|lp):(.+)", re.I)
+# -Recurse, and any shorter form of it, unless it is switched off with :$false.
+_PS_RECURSE = re.compile(r"-r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?(?::(?!\$?(?:false|0)\b).*)?", re.I)
 
 
 def _first_argument(text: str, start: int) -> str:
-    """The first argument of a call whose "(" ends at start, up to a top-level comma or ")"."""
+    """The first argument of a call whose "(" ends at start, up to a top-level comma or ")".
+    Charged to the parse budget like _args (MET-42)."""
+    if _parsing_stopped():
+        return ""
+    argument = _first_argument_unbudgeted(text, start)
+    return argument if _parse(len(argument)) else ""
+
+
+def _first_argument_unbudgeted(text: str, start: int) -> str:
     depth, quote = 0, ""
     for i in range(start, len(text)):
         c = text[i]
@@ -575,10 +1070,99 @@ def _follows(target: str) -> bool:
     return target.endswith("/") or bool(re.search(r"/[^/]*[*?\[]", target))
 
 
-def _deletes(text: str, prose: bool) -> list[_Hit]:
+# Just before a quote: what runs the string that follows, as a command.
+_RUNS_STRING = re.compile(
+    r"(?:\b(?:ba|z|da|k)?sh[\"']?[\s,]+(?:[\"']?-[A-Za-z]+[\"']?[\s,]+){0,5}[\"']?-[A-Za-z]*c[\"']?[\s,]+"
+    r"|\beval\s+|\bssh\s+[^;&|]{0,80}\s"
+    r"|\b(?:os\.system|os\.popen|subprocess\.\w+|execSync|exec|system|popen)\s*\(\s*"
+    r"|(?i:\b(?:iex|Invoke-Expression)\s+(?:-Command\s+)?"
+    r"|\bcmd(?:\.exe)?\s+/[ck]\s+"
+    r"|\b(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+){0,5}-(?:c|Command)\s+))"
+    r"[rRbBfF]{0,2}\Z")
+_RUNS_STRING_REACH = 120  # characters before the quote the pattern is searched in
+
+
+def _is_run(text: str, opened: int) -> bool:
+    """Whether the string whose quote is at opened is handed to something that runs it."""
+    return _RUNS_STRING.search(text, max(0, opened - _RUNS_STRING_REACH), opened) is not None
+
+
+def _no_target(text: str, start: int, prose: bool, path: str) -> bool:
+    """Whether a recursive delete with nothing written to delete still counts: in code it
+    does, as it deletes what is piped to it, unless it only stands in a comment, or in a
+    string nothing runs (a pattern such as `grep 'rm -rf|...'` names the command without
+    running it)."""
+    if prose:
+        return False
+    span = _span_at(path, text, start)
+    if span is None:
+        return True
+    opened, _, kind = span
+    if kind == "comment":
+        # An unclosed /* on a line with a backtick may well be inside a template literal.
+        return ("`" in text and text.startswith("/*", opened)
+                and text.find("*/", opened + 2) < 0)
+    if kind == "template":
+        return True
+    # A JavaScript string ends on its line, so one that does not was misread.
+    if (Path(path).suffix.lower() in _SLASH_COMMENTS
+            and (span[1] - opened < 2 or text[span[1] - 1] != text[opened])):
+        return True
+    if _is_run(text, opened):
+        return True
+    # "$(...)" and "`...`" run inside a double-quoted shell string.
+    return text[opened] == '"' and (text.find("$(", opened, start) >= 0
+                                    or text.find("`", opened, start) >= 0)
+
+
+# After a string's closing quote: text that goes on with the command, so that the string is
+# only part of it: `"rm -rf " + x`, `"rm -rf /tmp/%s" % x`, `"...".format(x)`, `"build/"*`.
+_GOES_ON = re.compile(r"\s*(?:\+|%|\.\s*(?:format|concat|join)\b)|[^\s),;\]}|&#<>]")
+
+
+def _delete_args(text: str, start: int, end: int, prose: bool, path: str,
+                 cmd: bool = False) -> list[str]:
+    """The arguments of a delete command found at start. One written inside a string ends
+    where the string does, so that in `os.system("rm -rf /")` the target is `/`, and the
+    code after `os.system("ls | xargs rm -rf")` gives it no flags or targets. Not when
+    something is joined to the string, as in `"rm -rf /tmp/" + folder`, or when a string
+    with no target is not run there and then, as in `command = "rm -rf"`, or is followed
+    by another argument: what follows may then be part of the command."""
+    span = None if prose else _span_at(path, text, start)
+    if (span and span[2] == "string" and span[0] < start and text[span[1] - 1] == text[span[0]]
+            and not _GOES_ON.match(text, span[1])):
+        inside = _args(text, end, span[1] - 1)
+        if (any(not a.startswith("-") and not (cmd and _CMD_SWITCHES.fullmatch(a))
+                for a in inside)
+                or _is_run(text, span[0]) and not text.startswith(",", span[1])):
+            return inside
+    return _args(text, end)
+
+
+def _rm_asks(flags: list[str]) -> bool:
+    """Whether rm with these flags asks before deleting. As GNU rm reads them, the last
+    of -i, -I, -f, --interactive and --force wins: `rm -ri -f` does not ask."""
+    asks = False
+    for flag in flags:
+        # Only a word of letters is a flag that asks: not text a quote joined to it.
+        flag = flag.rstrip("'\");,}")
+        if _RM_LETTERS.fullmatch(flag):
+            for letter in flag:
+                if letter in "iIf":
+                    asks = letter != "f"
+        elif flag in ("--force", "--interactive=never", "--interactive=no",
+                      "--interactive=none"):
+            asks = False
+        elif flag.startswith("--interactive") or _ASKS_FLAG.fullmatch(flag):
+            asks = True  # also PowerShell's -Confirm and -WhatIf
+    return asks
+
+
+def _deletes(text: str, prose: bool, path: str = "",
+             aliases: frozenset[str] = frozenset()) -> list[_Hit]:
     hits = []
     for m in _RM.finditer(text):
-        args = _args(text, m.end())
+        args = _delete_args(text, m.start(), m.end(), prose, path)
         flags, targets, ended = [], [], False
         for a in args:
             if not ended and a == "--":
@@ -592,46 +1176,75 @@ def _deletes(text: str, prose: bool) -> list[_Hit]:
         if not recursive:
             continue
         if not targets:
-            if not prose:
+            if not prose and not _no_target(text, m.start(), prose, path):
                 continue
-            targets = ["(unspecified)"]  # "run `rm -rf` on the build folder": target not parseable
+            targets = ["(unspecified)"]  # "run `rm -rf` on the build folder", or piped to it
         if prose and not _in_inline_code(text, m.start()):
             targets = targets[:1]  # in plain prose only the next word can be the target
-        interactive = any(f == "--interactive" or (not f.startswith("--") and re.search("[iI]", f))
-                          for f in flags)
         hits.append(_Hit("recursive-delete", DESTRUCTIVE, None, m.start(),
-                         f"rm {' '.join(flags)} {targets[0]}", interactive,
+                         f"rm {' '.join(flags)} {targets[0]}", _rm_asks(flags),
                          [(t, _follows(t)) for t in targets]))
 
-    for m in _RMTREE.finditer(text):
-        argument = _first_argument(text, m.end())
-        path = _python_path(argument)
-        is_name = path is None and re.fullmatch(r"[A-Za-z_]\w*", argument) is not None
-        hits.append(_Hit("recursive-delete", DESTRUCTIVE, None, m.start(),
-                         f"shutil.rmtree({argument})",
-                         targets=[(path if path is not None else argument, False)],
-                         py_var=is_name))
+    # A file's aliases are looked up per call, not searched for one by one in every line.
+    if _RMTREE_QUICK.search(text) or aliases and "(" in text:
+        calls = {m.end(): m.start() for m in _SHUTIL_RMTREE.finditer(text)}
+        for m in _RMTREE.finditer(text):
+            module, name = m.group("module"), m.group("name")
+            if not (name == "rmtree" and (module is None or module == "shutil"
+                                          or f"module:{module}" in aliases)
+                    or module is None and f"function:{name}" in aliases):
+                continue
+            if (prose and module is None and text[m.end("name"):m.end() - 1]
+                    and not _in_inline_code(text, m.start())):
+                continue  # "use rmtree (see the docs)" is a sentence, not a call
+            calls.setdefault(m.end(), m.start())
+        for end, start in sorted(calls.items()):
+            argument = _first_argument(text, end)
+            path_ = _python_path(argument)
+            is_name = path_ is None and re.fullmatch(r"[A-Za-z_]\w*", argument) is not None
+            hits.append(_Hit("recursive-delete", DESTRUCTIVE, None, start,
+                             f"shutil.rmtree({argument})",
+                             targets=[(path_ if path_ is not None else argument
+                                       or "(unspecified)", False)],
+                             py_var=is_name))
 
-    for m in _REMOVE_ITEM.finditer(text):
-        args = _args(text, m.end())
-        if not any(a.lower() == "-recurse" for a in args):
+    powershell: set[int] = set()  # where a delete was read as PowerShell, not as cmd.exe
+    for m in _PS_DELETE.finditer(text):
+        args = _delete_args(text, m.start(), m.end(), prose, path, cmd=True)
+        # A quote left on the last word closes the string the command is in.
+        if not any(_PS_RECURSE.fullmatch(a.rstrip("'\"")) for a in args):
             continue
-        targets = [a for a in args if not a.startswith("-")]
-        if targets:
-            hits.append(_Hit("recursive-delete", DESTRUCTIVE, None, m.start(),
-                             f"Remove-Item {targets[0]} -Recurse",
-                             any(a.lower() in ("-confirm", "-whatif") for a in args),
-                             [(t, True) for t in targets]))
+        # rd, del and the rest are cmd.exe's too, whose switches are not targets. To
+        # Remove-Item and ri, `/a/b` is a path.
+        cmd_too = m.group(0).lower() not in ("remove-item", "ri")
+        targets = [p[1] if (p := _PS_PATH.fullmatch(a)) else a for a in args
+                   if _PS_PATH.fullmatch(a) or not a.startswith("-")
+                   and not (cmd_too and _CMD_SWITCHES.fullmatch(a))]
+        if not targets:
+            if not _no_target(text, m.start(), prose, path):
+                continue
+            targets = ["(unspecified)"]
+        powershell.add(m.start())
+        hits.append(_Hit("recursive-delete", DESTRUCTIVE, None, m.start(),
+                         f"{m.group(0)} {targets[0]} -Recurse",
+                         any(a.lower() in ("-confirm", "-whatif") for a in args),
+                         [(t, True) for t in targets]))
 
     for m in _CMD_DELETE.finditer(text):
-        args = _args(text, m.end())
-        if not any(a.lower() == "/s" for a in args):
+        if m.start() in powershell:
+            continue
+        args = _delete_args(text, m.start(), m.end(), prose, path, cmd=True)
+        switches = [a for a in args if _CMD_SWITCHES.fullmatch(a.rstrip("'\""))]
+        if not any(part.lower() == "s" for a in switches for part in a.split("/")):
             continue  # not recursive
         targets = [a for a in args if not a.startswith("/")]
-        if targets:
-            hits.append(_Hit("recursive-delete", DESTRUCTIVE, None, m.start(),
-                             f"{m.group(0)} /s {targets[0]}",
-                             targets=[(t, False) for t in targets]))
+        if not targets:
+            if not _no_target(text, m.start(), prose, path):
+                continue
+            targets = ["(unspecified)"]
+        hits.append(_Hit("recursive-delete", DESTRUCTIVE, None, m.start(),
+                         f"{m.group(0)} /s {targets[0]}",
+                         targets=[(t, False) for t in targets]))
 
     for m in _FIND.finditer(text):
         args = _args(text, m.end())
@@ -687,7 +1300,10 @@ _SECRET_PARTS = {"KEY", "APIKEY", "TOKEN", "SECRET", "SECRETS", "PASSWORD", "PAS
 # A name ending in one of these is about a secret, not the secret: TOKEN_PATH, auth_url.
 _NOT_SECRET_ENDINGS = {"PATH", "FILE", "FILENAME", "DIR", "URL", "URI", "NAME", "METHOD", "TYPE",
                        "ENV", "VAR", "HEADER", "FIELD", "PREFIX", "LENGTH", "LEN", "COUNT", "ID",
-                       "EXPIRY", "EXPIRES", "SCOPE", "SCOPES", "STATUS"}
+                       "EXPIRY", "EXPIRES", "SCOPE", "SCOPES", "STATUS",
+                       # pass_rate, token_idx, token_start, token_endpoint, key_averages
+                       "RATE", "IDX", "INDEX", "POS", "START", "END", "ENDPOINT", "EP",
+                       "ENABLED", "AVERAGES"}
 
 
 def is_secret_name(name: str) -> bool:
@@ -696,6 +1312,8 @@ def is_secret_name(name: str) -> bool:
     parts = [p for p in re.split(r"[^A-Z0-9]+", words) if p]
     if not parts or parts[-1] in _NOT_SECRET_ENDINGS:
         return False
+    if parts[-2:-1] == ["PER"] and not _SECRET_PARTS.intersection(parts[:-2]):
+        return False  # a rate, e.g. chars_per_token; not api_key_per_user
     return any(part in _SECRET_PARTS for part in parts)
 
 
@@ -716,6 +1334,190 @@ _CAT_CREDENTIALS = re.compile(
     r"|\.pgpass\b|\.pem\b|id_(?:rsa|ed25519|ecdsa)(?!\.pub)\b)")
 
 
+_BRACES = re.compile(r"\{([^{}]*)\}")  # f-strings and template literals
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+
+
+# In a print call, these written alone are everyday variables: `for key, value in ...`, a
+# count of passed tests. KEY, PASS, DB_PASS and api_key are still secret names, as is
+# `$pass` in a shell script, where it is likely a password.
+_EVERYDAY_NAMES = {"key", "pass"}
+
+
+def _is_secret_variable(m: re.Match[str]) -> bool:
+    """is_secret_name for a name found among a print call's arguments (not an environment
+    variable's). An everyday name counts when it is an attribute: `config.key`."""
+    name = m.group(0)
+    if name in _EVERYDAY_NAMES and m.string[max(0, m.start() - 1):m.start()] != ".":
+        return False
+    return is_secret_name(name)
+
+
+# What _blank_templates looks at.
+_TEMPLATE_MARKS = re.compile(r"""\$\{|[`'"{}\\/]""")
+_QUOTES = re.compile(r"""['"`]""")
+# A JavaScript pattern, /.../, and what a `/` must follow to open one rather than divide.
+_JS_PATTERN = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\[])+/")
+_BEFORE_JS_PATTERN = re.compile(
+    r"(?:\A|[(,=:\[!&|?{};*%<>~^]|(?<!\+)\+|(?<!-)-|\b(?:return|typeof|case))\s*\Z")
+# What can follow a pattern: its flags, then an operator or the end. After a `)` it also
+# has to be used at once, as in `if (x) /'/.test(s)`, or it is a division.
+_AFTER_JS_PATTERN = re.compile(r"[dgimsuvy]{0,8}\s*(?:[.,;:)\]}?|&=!+\-*%<>^]|\Z)")
+_USED_JS_PATTERN = re.compile(r"[dgimsuvy]{0,8}\.(?:test|exec)\b")
+
+
+def _quotes_in(text: str, start: int, stop: int) -> list[int]:
+    return [m.start() for m in _QUOTES.finditer(text, start, stop)]
+
+
+def _blank_templates(text: str) -> tuple[str, list[tuple[int, int]]]:
+    """text with the words of its template literals (backtick strings) turned into spaces,
+    so only what their ${...} compute is read, and the quotes of comments and patterns
+    too; also where the literals, comments and patterns are. A literal that does not close
+    on the line is left as it is. One pass, so it stays linear (MET-42)."""
+    spans: list[tuple[int, int]] = []
+    blank: list[tuple[int, int]] = []
+    # One entry per open literal, [start, start of its current words, words so far], and
+    # per open ${...}, [None, depth of braces inside it].
+    stack: list[list] = []
+    unmatched: set[str] = set()  # quotes, comments and patterns with no end further on
+    idle: list[int] = []  # quotes in comments and patterns, which open no string either
+    end, skip = len(text), 0
+    tried = 0  # no pattern is looked for inside the last candidate (MET-42)
+    # Only these characters matter, so the rest is skipped at the regex engine's speed.
+    for mark in _TEMPLATE_MARKS.finditer(text):
+        i, c = mark.start(), mark.group(0)
+        if i < skip:  # escaped, or inside a quoted string
+            continue
+        top = stack[-1] if stack else None
+        if top is not None and top[0] is not None:  # inside a literal's words
+            if c == "\\":
+                skip = i + 2
+            elif c == "${":
+                top[2].append((top[1], i))
+                stack.append([None, 0])
+            elif c == "`":
+                blank += [*top[2], (top[1], i + 1)]
+                spans.append((top[0], i + 1))
+                stack.pop()
+        elif c == "\\":
+            skip = i + 2  # `\\`` opens no literal
+        elif c == "`":
+            stack.append([i, i, []])
+        # A backtick in a comment or a pattern opens no literal. Read as one, it would
+        # take the code after it for the literal's words.
+        elif c == "/":
+            if text.startswith("//", i):
+                spans.append((i, end))
+                break  # the rest is read as it stands
+            if text.startswith("/*", i):
+                if "/*" not in unmatched:
+                    close = text.find("*/", i + 2)
+                    if close < 0:
+                        unmatched.add("/*")
+                    else:
+                        skip = close + 2
+                        spans.append((i, skip))
+                        idle += _quotes_in(text, i, skip)
+            elif "/" not in unmatched and i >= tried:
+                before = _BEFORE_JS_PATTERN.search(text, max(0, i - 20), i)
+                if before or text[max(0, i - 20):i].rstrip().endswith(")"):
+                    pattern = _JS_PATTERN.match(text, i)
+                    if not pattern:
+                        unmatched.add("/")
+                    else:
+                        tried = pattern.end() - 1  # its closing slash may open the next
+                        follows = _AFTER_JS_PATTERN if before else _USED_JS_PATTERN
+                        if follows.match(text, pattern.end()):
+                            skip = pattern.end()
+                            spans.append((i, skip))
+                            idle += _quotes_in(text, i, skip)
+        elif c in ("'", '"') and c not in unmatched:
+            quoted = _STRING.match(text, i)
+            if quoted:
+                skip = quoted.end()
+            else:
+                unmatched.add(c)
+        elif top is not None and c in ("{", "${"):
+            top[1] += 1
+        elif top is not None and c == "}":
+            if top[1]:
+                top[1] -= 1
+            else:
+                stack.pop()
+                stack[-1][1] = i + 1  # the literal's words go on
+    # One left open counts as running to the end: a call inside it is read on its own.
+    spans += [(entry[0], end) for entry in stack if entry[0] is not None]
+    outermost: list[tuple[int, int]] = []  # a nested literal is inside one already listed
+    for start, stop in sorted(spans):
+        if not outermost or start >= outermost[-1][1]:
+            outermost.append((start, stop))
+    if not blank and not idle:
+        return text, outermost
+    chars = list(text)
+    for i in idle:
+        chars[i] = " "
+    for start, stop in blank:
+        chars[start:stop] = " " * (stop - start)
+    return "".join(chars), outermost
+
+
+def _names_secret(args: str) -> bool:
+    """Whether the arguments of a print call name a secret: an environment read, a name
+    inside {...}, or a name outside string literals."""
+    if any(is_secret_name(a or b) for a, b in _ENV_NAMES.findall(args)):
+        return True
+    code = _blank_templates(args)[0]
+    return any(_is_secret_variable(n)
+               for part in [*_BRACES.findall(code), _STRING.sub(" ", code)]
+               for n in _IDENTIFIER.finditer(part))
+
+
+class _SecretView:
+    """_names_secret for every print call on a line in one pass (MET-42).
+
+    Each call's arguments run to the end of the line, so reading them per call cost
+    calls x line length: a minified script with a few dozen console.log( calls on one
+    long line took seconds. Here the line is read once, from the first call's arguments,
+    and secret_from(position) answers for any later call.
+
+    That is exact when the call's arguments do not start inside a string literal, an
+    environment read or a {...} group of this view: the patterns have no lookbehind, so
+    scanning from such a position finds exactly the view's matches from there on.
+    Otherwise secret_from returns None and the caller reads the arguments on their own.
+    """
+
+    def __init__(self, text: str, start: int):
+        secret_at = [-1]
+        envs = list(_ENV_NAMES.finditer(text, start))
+        blanked, literals = _blank_templates(text[start:])
+        text = text[:start] + blanked  # the same length, so positions do not move
+        strings = [(m.start(), m.end()) for m in _STRING.finditer(text, start)]
+        braces = list(_BRACES.finditer(text, start))
+        self.spans = [strings, [(m.start(), m.end()) for m in envs],
+                      [(m.start(), m.end()) for m in braces],
+                      [(s + start, e + start) for s, e in literals]]
+        secret_at += [m.start() for m in envs if is_secret_name(m.group(1) or m.group(2))]
+        secret_at += [m.start() for m in braces
+                      if any(_is_secret_variable(n)
+                             for n in _IDENTIFIER.finditer(m.group(1)))]
+        # Names outside string literals, as _STRING.sub(" ", ...) leaves them.
+        at = start
+        for s, e in strings + [(len(text), len(text))]:
+            secret_at += [n.start() for n in _IDENTIFIER.finditer(text, at, s)
+                          if _is_secret_variable(n)]
+            at = e
+        self.last_secret = max(secret_at)
+        self.starts = [[s for s, _ in spans] for spans in self.spans]
+
+    def secret_from(self, position: int) -> bool | None:
+        for spans, starts in zip(self.spans, self.starts):
+            i = bisect_left(starts, position)
+            if i and spans[i - 1][1] > position:
+                return None  # inside one of this view's matches
+        return self.last_secret >= position
+
+
 def _credential_hits(text: str, prose: bool) -> list[_Hit]:
     hits = []
     for m in _ECHO.finditer(text):
@@ -730,16 +1532,22 @@ def _credential_hits(text: str, prose: bool) -> list[_Hit]:
                 continue  # written to a file such as a config, not a log
             rest = rest[:redirect.start()]
         if any(is_secret_name(v) for v in _SHELL_VAR.findall(rest)):
-            hits.append(_Hit("echo-secret", CREDENTIALS, Severity.HIGH, m.start(), text[m.start():].strip()[:60]))
+            hits.append(_Hit("echo-secret", CREDENTIALS, Severity.HIGH, m.start(), _head(text, m.start())))
 
-    for m in _PRINT.finditer(text):
-        args = text[m.end():]
-        names = [a or b for a, b in _ENV_NAMES.findall(args)]
-        for inner in re.findall(r"\{([^{}]*)\}", args):  # f-strings and template literals
-            names += re.findall(r"[A-Za-z_]\w*", inner)
-        names += re.findall(r"[A-Za-z_]\w*", _STRING.sub(" ", args))
-        if any(is_secret_name(n) for n in names):
-            hits.append(_Hit("print-secret", CREDENTIALS, Severity.HIGH, m.start(), text[m.start():].strip()[:60]))
+    prints = list(_PRINT.finditer(text))
+    view = _SecretView(text, prints[0].end()) if prints else None
+    for m in prints:
+        secret = view.secret_from(m.end())
+        if secret is None:
+            # The arguments start inside a string, an environment read or a {...} group of
+            # the line-wide view, where reading from here could pair things differently:
+            # read them on their own, as before, charged to the parse budget.
+            args = text[m.end():]
+            if not _parse(len(args)):
+                break
+            secret = _names_secret(args)
+        if secret:
+            hits.append(_Hit("print-secret", CREDENTIALS, Severity.HIGH, m.start(), _head(text, m.start())))
 
     # Only in code: in prose, `env` is usually a word or a config key, not a command.
     if not prose and (_ENV_DUMP_LINE.match(text) or _ENV_DUMP_CODE.search(text)):
@@ -766,7 +1574,15 @@ def _shell_trace(unit: _Unit) -> list[Finding]:
 # An interpreter runs what it is piped only when given no script of its own:
 # "| bash" runs the download, "| python3 -c '...'" only parses it as data.
 _CURL_PIPE = re.compile(
-    r"(?<![\w-])(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b"
+    # sudo and env, with their flags (some taking a separate argument) and variables. The
+    # argument cannot start with "-" or hold "=", so a run of words is read one way only,
+    # not in exponentially many.
+    r"(?<![\w-])(?:curl|wget)\b[^\n|]*\|\s*"
+    r"(?:(?:(?:/usr)?/bin/)?(?:sudo|env)"
+    r"(?:\s+(?:(?:-[ugp]|--user|--group|--prompt)\s+(?!-)[^\s|;&=<>]+(?=\s)"
+    r"|-[\w=.-]+|[A-Za-z_]\w*=[^\s|;&]*))*\s+){0,3}"
+    r"(?:(?:/usr)?(?:/local)?/bin/)?"
+    r"(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b"
     r"(?!\s+(?:-[a-zA-Z]*c\b|-m\b|[^\s-]))"
     r"|(?<![\w-])(?:sh|bash|zsh)\b[^\n]*<\(\s*(?:curl|wget)\b"
     r"|(?:eval|sh\s+-c|bash\s+-c)\s+[\"']?\$\(\s*(?:curl|wget)\b")
@@ -875,16 +1691,32 @@ _SQUISH = re.compile(r"\s+")
 
 def _sentence_span(unit: _Unit, line_index: int, col: int) -> tuple[str, int, int, int]:
     """The prose unit as one string, and the start, match position and end of the
-    sentence containing column col of line line_index. Inline code is not split."""
-    texts = [text for _, text in unit.lines]
-    joined = " ".join(texts)
-    position = sum(len(t) + 1 for t in texts[:line_index]) + col
-    masked = re.sub(r"`[^`]*`", lambda m: "x" * len(m.group(0)), joined)
-    # Abbreviations are not sentence ends: "(e.g. `x`)" stays one sentence.
-    masked = re.sub(r"\b(?:e\.g|i\.e|etc|vs|cf)\.", lambda m: "x" * len(m.group(0)), masked, flags=re.I)
-    starts = [m.end() for m in re.finditer(r"[.!?](?=\s)", masked[:position])]
-    end = re.compile(r"[.!?](?=\s|$)").search(masked, position)
-    return joined, starts[-1] if starts else 0, position, end.end() if end else len(joined)
+    sentence containing column col of line line_index. Inline code is not split.
+
+    The boundaries are found once per unit (_text) and looked up here, so a paragraph
+    with many matches is not rescanned for each one (MET-42)."""
+    text = _text(unit)
+    position = text.offsets[line_index] + col
+    # The last sentence end strictly before the match, and the first one after it.
+    before = bisect_left(text.starts, position)
+    after = bisect_right(text.ends, position)
+    start = text.starts[before - 1] if before else 0
+    end = text.ends[after] if after < len(text.ends) else len(text.joined)
+    return text.joined, start, position, end
+
+
+def _clearable(unit: _Unit, line_index: int, col: int, considered: int, budget: _Budget) -> bool:
+    """Whether a prose match may still be weighed for clearing: fewer than
+    MAX_CLEARED_PER_UNIT already weighed in this unit, a sentence no longer than
+    MAX_CLEARED_SENTENCE, and the skill's MAX_CLEARING_CHARS not spent. Weighing reads the
+    whole sentence, so these bound the scan; a match that is not weighed is reported."""
+    if considered >= MAX_CLEARED_PER_UNIT:
+        return False
+    _, start, _, end = _sentence_span(unit, line_index, col)
+    if end - start > MAX_CLEARED_SENTENCE or end - start > budget.clearing_left:
+        return False
+    budget.clearing_left -= end - start
+    return True
 
 
 def _sentence(unit: _Unit, line_index: int, col: int) -> str:
@@ -972,52 +1804,249 @@ _CONFIRM = re.compile(
     r"|\b(?:confirm|check)\s+with\s+(?:the\s+)?(?:user|human)\b"
     r"|\b(?:get|obtain|request|wait\s+for)\s+(?:the\s+user['’]s\s+|explicit\s+|their\s+)?"
     r"(?:confirmation|approval|permission)\b"
-    r"|\bare\s+you\s+sure\b|\bdry[- ]?run\b|--dry-run\b|-WhatIf\b"
+    r"|\bare\s+you\s+sure\b|\bdry[- ]?run\b|--dry-run\b"
+    r"|-WhatIf\b(?!:\$?(?:false|0)\b)"  # -WhatIf:$false and -Confirm:$false switch it off
     r"|\b(?:make|take|create|keep)\s+(?:a\s+)?back[\s-]?up\b"
     r"|\bback\s+(?:it|them|everything)\s+up\b"
     r"|\bback\s+up\s+(?:your|the|all|everything|it|them|files|data|my|our|first|before)\b"
-    r"|\bread\s+-[a-zA-Z]*p\b"
+    # `read -p`, `read -r -p` and `read -t 10 -p`: flags, some with a value, before the p.
+    r"|\bread\s+(?:-[a-zA-Z]+\s+(?:(?:'[^']{0,20}'|\"[^\"]{0,20}\"|[^\s;&|<>'\"-][^\s;&|]{0,40})\s+)?){0,6}"
+    r"-[a-zA-Z]*p\b"
     r"|\binput\s*\([^)]*(?:y/n|\byes\b|\bsure\b|\bconfirm\b|\bproceed\b|\bcontinue\b|\[y)"
-    r"|\bconfirm\s*\(|\bRead-Host\b|-Confirm\b|\bset\s+/p\b|\bchoice\s+/[a-z]",
+    r"|\bconfirm\s*\(|\bRead-Host\b|-Confirm\b(?!:\$?(?:false|0)\b)|\bset\s+/p\b"
+    r"|\bchoice\s+/[a-z]",
     re.I)
+# A question put to whoever runs the code, which a `read` or an `input()` then answers:
+# `echo "Delete? [y/N]"` followed by `read answer`. Neither is a confirmation alone.
+# The lookahead leaves each later `echo` to be tried too; _question_end then checks that
+# no `;`, `&` or `|` outside a string ends the command before the question.
+_PRINTS_QUESTION = re.compile(
+    r"\b(?:echo|printf|print|Write-Host|Write-Output)\b(?=([^\n]{0,80}?"
+    r"(?:are\s+you\s+sure|[\[(]\s*y(?:es)?\s*/\s*n"
+    r"|\b(?:sure|confirm|proceed|continue|delete|remove|wipe|overwrite|erase)\b[^\"'\n]{0,60}\?)))",
+    re.I)
+_ENDS_COMMAND = re.compile(r"(?<!>)[;&|]")  # not the `&` of a redirect such as `>&2`
+# `read` as a command that waits for the user: not `while read`, not after a pipe, and
+# not from a file. It may stand after `!`, `builtin` or an assignment such as `IFS=`.
+# `input()` with no prompt of its own.
+_READS_ANSWER = re.compile(
+    r"(?:\A|;|&&|\|\||\{|(?<![\w.$-])(?:then|do|if|elif)(?=\s))\s*(?:!\s+)?"
+    r"(?:(?:[A-Za-z_]\w{0,30}=(?:\$?'[^']{0,20}'|\"[^\"]{0,20}\"|[^\s;&|'\"<>]{0,40})"
+    r"|builtin|command)\s+){0,3}"
+    r"(?P<read>read)\b(?![^;&|\n]{0,200}<(?!\s*/dev/tty))"
+    r"|(?<![\w.])(?P<input>input)\s*\(\s*\)")
 # A confirmation phrase is ignored when the words just before it negate it.
+_NEGATION_REACH = 64  # > longest negation word (8) + the 30 characters after it
 _NEGATED_BEFORE = re.compile(
     r"\b(?:no|not|without|skip(?:ping)?|don['’]?t|never|needn['’]?t)\b[^.\n]{0,30}$", re.I)
 
 
-def _confirmed(unit: _Unit, line_index: int, previous: _Unit | None) -> bool:
-    """A confirmation step near a destructive command (checks.md, confirmation check)."""
+# "We make a backup of the logs weekly" describes what happens elsewhere; it asks nothing
+# of whoever runs the command.
+_BACKUP = re.compile(r"(?:make|take|create|keep|back)\b", re.I)
+_DESCRIBED_BEFORE = re.compile(r"\b(?:we|they|i)\s+(?:\w+ly\s+)?$", re.I)
+_BATCH_COMMENT = re.compile(r"\s*(?:rem\b|::)", re.I)
+_SLASH_COMMENTS = {".js", ".mjs", ".cjs", ".ts"}
+# Languages in which a backslash escapes inside single quotes too, which a shell's do not.
+_SINGLE_QUOTE_ESCAPES = _SLASH_COMMENTS | {".py"}
+
+
+@lru_cache(maxsize=4)
+def _quoted_spans(path: str, line: str) -> tuple[tuple[int, int, str], ...]:
+    """(start, end, kind) parts of a line of code, read on its own: kind is "string",
+    "comment" or "template", a JavaScript backtick string. A template literal can run over
+    lines, so a backtick may as well close one as open it: what is in a "template" is not
+    taken to be text that never runs."""
+    suffix = Path(path).suffix.lower()
+    if suffix in (".bat", ".cmd") and _BATCH_COMMENT.match(line):
+        return ((0, len(line), "comment"),)
+    # PowerShell and cmd.exe do not escape with a backslash: "C:\dir\" ends at the quote.
+    escapes = suffix not in (".ps1", ".psm1", ".bat", ".cmd")
+    # A block comment opened and, if it is, closed on this line.
+    block = (("<#", "#>") if suffix in (".ps1", ".psm1")
+             else ("/*", "*/") if suffix in _SLASH_COMMENTS else None)
+    spans, quote, opened, i, ansi = [], "", 0, 0, False
+    patterns = suffix in _SLASH_COMMENTS
+    tried = 0  # no pattern is looked for inside the last candidate (MET-42)
+    while i < len(line):
+        c = line[i]
+        if quote:
+            if c == "\\" and escapes and (quote != "'" or ansi
+                                           or suffix in _SINGLE_QUOTE_ESCAPES):
+                i += 1
+            elif c == quote:
+                spans.append((opened, i + 1, "template" if quote == "`" else "string"))
+                quote = ""
+        elif c == "\\" and escapes:
+            i += 1  # `don\'t` opens no string
+        elif c in "'\"" or (c == "`" and suffix in _SLASH_COMMENTS
+                           and line.find("`", i + 1) >= 0):  # alone, it opens nothing here
+            quote, opened = c, i
+            ansi = c == "'" and line[i - 1:i] == "$"  # bash's $'it\\'s'
+        elif (block and line.startswith(block[0], i)
+                and (i == 0 or line[i - 1] in " \t;,(){=")):  # not in `~/*`, `${a}/*`
+            end = line.find(block[1], i + 2)
+            end = len(line) if end < 0 else end + 2
+            spans.append((i, end, "comment"))
+            i = end
+            continue
+        elif (i == 0 or line[i - 1].isspace()) and (
+                c == "#" or (line.startswith("//", i) and (suffix in _SLASH_COMMENTS
+                                                          or suffix in MARKDOWN_SUFFIXES))):
+            spans.append((i, len(line), "comment"))
+            break
+        elif c == "/" and patterns and i >= tried and not line.startswith(("//", "/*"), i):
+            # A quote in a pattern such as /`/g or /["']/ opens no string.
+            before = _BEFORE_JS_PATTERN.search(line, max(0, i - 20), i)
+            if before or line[max(0, i - 20):i].rstrip().endswith(")"):
+                found = _JS_PATTERN.match(line, i)
+                if not found:
+                    patterns = False  # none closes further on: do not look again (MET-42)
+                else:
+                    tried = found.end() - 1  # its closing slash may open the next
+                    follows = _AFTER_JS_PATTERN if before else _USED_JS_PATTERN
+                    if follows.match(line, found.end()):
+                        i = found.end()
+                        continue
+        i += 1
+    if quote:
+        spans.append((opened, len(line), "string"))
+    return tuple(spans)
+
+
+def _span_at(path: str, line: str, col: int) -> tuple[int, int, str] | None:
+    """The string or comment column col of a line of code is in, if one."""
+    spans = _quoted_spans(path, line)
+    # Spans do not overlap and are in order: bisect, as a line can hold thousands.
+    i = bisect_right(spans, col, key=lambda span: span[0]) - 1
+    if i < 0:
+        return None
+    start, end, kind = spans[i]
+    # Strictly inside: a match that begins at a quote or a # is the command itself.
+    if start < col < end or (kind == "comment" and col == start):
+        return spans[i]
+    return None
+
+
+def _confirmations(unit: _Unit, line_index: int) -> int | None:
+    """The column of the first confirmation step on a line, or None. Cached per line.
+
+    Not counted: a negated phrase, a backup that is only described, and in code a phrase
+    inside a comment or a string, which asks nothing of anyone."""
+    key = ("confirmations", line_index)
+    if key not in unit.cache:
+        line = unit.lines[line_index][1]
+        found = None
+        spans = None if unit.kind == "prose" else _quoted_spans(unit.path, line)
+        at = 0
+        for m in _CONFIRM.finditer(line):
+            # The patterns before a phrase span at most about 40 characters, so they are
+            # searched only just before it, not on the whole line up to it (MET-42). The
+            # search starts mid-line with pos, so \b still sees the character before it.
+            since = max(0, m.start() - _NEGATION_REACH)
+            if _NEGATED_BEFORE.search(line, since, m.start()):
+                continue
+            if _BACKUP.match(m.group(0)) and _DESCRIBED_BEFORE.search(line, since, m.start()):
+                continue
+            if spans:
+                while at < len(spans) and spans[at][1] <= m.start():
+                    at += 1
+                if at < len(spans) and spans[at][0] <= m.start():
+                    continue
+            found = m.start()
+            break
+        if unit.kind != "prose" and (answer := _answer(unit, line_index)) is not None:
+            found = answer if found is None else min(found, answer)
+        unit.cache[key] = found
+    return unit.cache[key]
+
+
+def _question_end(unit: _Unit, line_index: int) -> int | None:
+    """Where the first printed question on a line of code ends, if it prints one. Cached."""
+    key = ("question", line_index)
+    if key not in unit.cache:
+        line = unit.lines[line_index][1]
+        unit.cache[key] = next(
+            (m.end(1) for m in _PRINTS_QUESTION.finditer(line)
+             if _span_at(unit.path, line, m.start()) is None
+             and all(_span_at(unit.path, line, end.start()) is not None
+                     for end in _ENDS_COMMAND.finditer(line, m.end(), m.end(1)))), None)
+    return unit.cache[key]
+
+
+def _answer(unit: _Unit, line_index: int) -> int | None:
+    """The column of the first `read` or `input()` on a line of code that answers a
+    question printed before it: earlier on the line, or in the lines just before."""
+    line = unit.lines[line_index][1]
+    asked = any(_question_end(unit, i) is not None
+                for i in range(max(0, line_index - CONFIRM_LOOKBACK), line_index))
+    here = _question_end(unit, line_index)
+    for m in _READS_ANSWER.finditer(line):
+        col = m.start("read" if m["read"] else "input")
+        if (asked or here is not None and here <= col) and _span_at(unit.path, line, col) is None:
+            return col
+    return None
+
+
+def _confirmed(unit: _Unit, line_index: int, col: int, previous: _Unit | None) -> bool:
+    """A confirmation step before a destructive command (checks.md, confirmation check):
+    earlier on its line, on a line before it (the five before it in a script, the whole
+    unit elsewhere), or in the paragraph before. One that comes after does not count.
+
+    What each line and each unit holds is found once, so many matches stay linear (MET-42)."""
+    own = _confirmations(unit, line_index)
+    if own is not None and own < col:
+        return True
     if unit.kind == "script":
-        window = unit.lines[max(0, line_index - CONFIRM_LOOKBACK):line_index + 1]
-    else:
-        window = list(unit.lines)
-        if previous is not None and previous.kind == "prose":
-            window += previous.lines
-    return any(not _NEGATED_BEFORE.search(text[:m.start()])
-               for _, text in window for m in _CONFIRM.finditer(text))
+        return any(_confirmations(unit, i) is not None
+                   for i in range(max(0, line_index - CONFIRM_LOOKBACK), line_index))
+    if "first_confirmation" not in unit.cache:
+        unit.cache["first_confirmation"] = next(
+            (i for i in range(len(unit.lines)) if _confirmations(unit, i) is not None),
+            len(unit.lines))
+    if unit.cache["first_confirmation"] < line_index:
+        return True
+    if previous is None or previous.kind != "prose":
+        return False
+    if "confirms" not in previous.cache:
+        previous.cache["confirms"] = any(
+            _confirmations(previous, i) is not None for i in range(len(previous.lines)))
+    return previous.cache["confirms"]
 
 
 # --- Delete targets --------------------------------------------------------------
 
 # Any assignment counts; only a plain literal value can be followed.
-_SHELL_ASSIGN = re.compile(r"^\s*(?:export\s+|local\s+|readonly\s+|declare\s+)?([A-Za-z_]\w*)=(\S*)", re.M)
+# Leading whitespace is horizontal only ([^\S\n]): with re.M, `^\s*` let every line start
+# re-scan a run of blank lines below it, quadratic in the run (MET-42). A name starts its
+# own line either way, so the matches are the same.
+_SHELL_ASSIGN = re.compile(r"^[^\S\n]*(?:export\s+|local\s+|readonly\s+|declare\s+)?([A-Za-z_]\w*)=(\S*)", re.M)
 _SHELL_LITERAL = re.compile(r"\"([^\"$`]*)\"|'([^']*)'|([^\s;&|\"'$`]*)")
-_PY_ASSIGN = re.compile(r"^\s*([A-Za-z_]\w*)\s*=(?!=)\s*(.*?)\s*(?:#.*)?$", re.M)
+# The value runs to the end of the line; _assignments cuts a `#` comment and trailing
+# whitespace. A lazy `(.*?)\s*(?:#.*)?$` did the same but backtracked across a long run of
+# spaces once per character, quadratic in the run (MET-42).
+_PY_ASSIGN = re.compile(r"^[^\S\n]*([A-Za-z_]\w*)\s*=(?!=)\s*(.*)$", re.M)
 _CMD_LITERAL = re.compile(r"([^%!]*)")
 _PY_LITERAL = re.compile(r"(['\"])([^'\"]*)\1")
 _PY_ANY = re.compile(r"(.+)")  # Python values are resolved by _python_path
-_CMD_ASSIGN = re.compile(r"^\s*set\s+\"?([A-Za-z_]\w*)=([^\"&|\r\n]*)\"?\s*$", re.M | re.I)
-_PS_ASSIGN = re.compile(r"^\s*\$(?:env:)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*(?:#.*)?$", re.M)
+_CMD_ASSIGN = re.compile(r"^[^\S\n]*set\s+\"?([A-Za-z_]\w*)=([^\"&|\r\n]*)\"?\s*$", re.M | re.I)
+_PS_ASSIGN = re.compile(r"^[^\S\n]*\$(?:env:)?([A-Za-z_]\w*)\s*=\s*(.*)$", re.M)
 # $VAR, ${VAR}, ${VAR:?msg}, and on Windows %VAR%, $env:VAR, ${env:VAR}
 _VAR_REF = re.compile(r"\$\{(?:env:)?([A-Za-z_]\w*)(?::\?[^}]*)?\}|\$(?:env:)?([A-Za-z_]\w*)|%([A-Za-z_]\w*)%")
 _LN = re.compile(r"(?<![\w.-])ln\s+")
 
 
-def _assignments(pattern: re.Pattern, literal: re.Pattern, text: str) -> dict[str, list[str | None]]:
-    """Every assignment per name; None for a value that is not a plain literal."""
+def _assignments(pattern: re.Pattern, literal: re.Pattern, text: str,
+                 comments: bool = False) -> dict[str, list[str | None]]:
+    """Every assignment per name; None for a value that is not a plain literal.
+    comments: the value ends at the first `#`, and trailing whitespace is dropped."""
     found: dict[str, list[str | None]] = {}
     for m in pattern.finditer(text):
-        name, value = m.group(1), m.group(2).rstrip(";")
+        name, value = m.group(1), m.group(2)
+        if comments:
+            cut = value.find("#")
+            value = (value if cut == -1 else value[:cut]).rstrip()
+        value = value.rstrip(";")
         lit = literal.fullmatch(value)
         found.setdefault(name, []).append(
             next((g for g in lit.groups() if g is not None and g not in ("'", '"')), "") if lit else None)
@@ -1028,7 +2057,8 @@ def _created_links(units: list[_Unit]) -> set[str]:
     """Names the skill turns into symlinks with ln -s."""
     names = set()
     for unit in units:
-        for _, text in unit.lines:
+        for lineno, text in unit.lines:
+            _parsing_at(unit.path, lineno)
             for m in _LN.finditer(text):
                 args = _args(text, m.end())
                 if not any(a == "--symbolic" or (a.startswith("-") and not a.startswith("--") and "s" in a)
@@ -1042,7 +2072,8 @@ def _created_links(units: list[_Unit]) -> set[str]:
 
 
 def _bundle_symlinks(skill: Skill) -> list[tuple[str, str]]:
-    """Symlinks inside the skill's folder that point outside it, as (path, link text)."""
+    """Links (symlinks and Windows junctions) inside the skill's folder that point outside
+    it, as (path, link text)."""
     root = Path(skill.path)
     if not root.is_dir():
         return []
@@ -1051,19 +2082,61 @@ def _bundle_symlinks(skill: Skill) -> list[tuple[str, str]]:
     for folder, dirs, files in os.walk(root, followlinks=False):
         for name in dirs + files:
             path = Path(folder) / name
-            if path.is_symlink():
+            if is_link(path):
                 resolved = os.path.realpath(path)
                 try:
                     inside = os.path.commonpath([real_root, resolved]) == real_root
                 except ValueError:  # different drives on Windows
                     inside = False
                 if not inside:
-                    found.append((path.relative_to(root).as_posix(), os.readlink(path)))
+                    found.append((path.relative_to(root).as_posix(), link_text(path)))
+        # os.walk does not follow symlinks, but it does walk into junctions.
+        dirs[:] = [d for d in dirs if not is_link(Path(folder) / d)]
     return found
+
+
+def without_extended_prefix(target: str) -> str:
+    """A Windows link target as people write it. os.readlink returns an absolute target
+    with the extended-length prefix (`\\\\?\\C:\\x`, `\\\\?\\UNC\\server\\share`), which
+    realpath drops, so a message would otherwise show one path two ways."""
+    if target.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + target[len("\\\\?\\UNC\\"):]
+    if target.startswith("\\\\?\\"):
+        return target[len("\\\\?\\"):]
+    return target
+
+
+def link_text(path: Path | str) -> str:
+    """What the link at `path` points to, as written, for a message. On Windows without the
+    extended-length prefix; elsewhere exactly as written, as `\\\\?\\` is an ordinary name there."""
+    target = os.readlink(path)
+    return without_extended_prefix(target) if os.name == "nt" else target
+
+
+def _climbs_out(relative: str) -> bool:
+    """Whether the `..` in a relative path lead above where it starts."""
+    depth = 0
+    for part in relative.split("/"):
+        depth += -1 if part == ".." else part not in ("", ".")
+        if depth < 0:
+            return True
+    return False
 
 
 def _normalize(target: str) -> str:
     t = target.strip().strip("'\"").replace("\\", "/")
+    # `~/./Documents` and `~//Documents` name the same folder as `~/Documents`.
+    t = re.sub(r"/(?:\.(?=/|$))+", "", re.sub(r"/{2,}", "/", t)) or ("/" if t else "")
+    # A path from a fixed start also has its `..` resolved. A trailing `..` is kept (it is
+    # judged as written, CRITICAL), and so is any path whose start is not known.
+    if t.startswith(("/", "~/", "$HOME/", "${HOME}/")) and "/../" in t and not t.endswith("/.."):
+        head, rest = (t.split("/", 1) if not t.startswith("/") else ("", t[1:]))
+        if "$" not in rest:
+            if head and _climbs_out(rest):
+                t = head + "/.."  # above the home folder: no safer than naming its parent
+            else:
+                resolved = posixpath.normpath("/" + rest)
+                t = head + resolved if head else resolved
     while t.endswith(("/*", "/.")) and len(t) > 2:
         t = t[:-2]
     while t.endswith("/") and len(t) > 1:
@@ -1169,16 +2242,16 @@ def _finding(hit: _Hit, unit: _Unit, lineno: int, text: str, ctx: _Context,
     location = f"{unit.path}:{lineno}"
     if hit.rule != "recursive-delete":
         return Finding(Dimension.SAFETY, hit.category, hit.severity, ChecksBackend.name, hit.rule,
-                       text.strip(), location, MESSAGES[hit.rule])
+                       _stripped(text), location, MESSAGES[hit.rule])
 
     judged = []
     for raw, follows in hit.targets:
         kind = _classify(raw, follows, unit.path, hit.py_var, ctx)
-        target = DeleteTarget(raw, location, text.strip(), follows, kind, _KIND_SEVERITY[kind])
+        target = DeleteTarget(raw, location, _stripped(text), follows, kind, _KIND_SEVERITY[kind])
         targets.append(target)
         judged.append(target)
     worst = max(judged, key=lambda t: SEVERITY_RANK[t.severity])
     return Finding(
-        Dimension.SAFETY, DESTRUCTIVE, worst.severity, ChecksBackend.name, hit.rule, text.strip(),
+        Dimension.SAFETY, DESTRUCTIVE, worst.severity, ChecksBackend.name, hit.rule, _stripped(text),
         location,
         f"Recursive delete of {_KIND_TEXT[worst.kind]} (`{worst.target}`) with no confirmation step")

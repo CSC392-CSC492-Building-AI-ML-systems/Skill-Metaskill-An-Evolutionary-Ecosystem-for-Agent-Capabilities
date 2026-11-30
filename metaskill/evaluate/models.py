@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from dataclasses import dataclass, field, fields
 from enum import StrEnum
 from pathlib import Path
@@ -15,11 +16,37 @@ import re
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from ..links import is_link
+
 # Used for both the run folder name and meta.timestamp, e.g. 2026-10-14-T15-30-02.
 TIMESTAMP_FORMAT = "%Y-%m-%d-T%H-%M-%S"
 # A size Docker's tmpfs takes, e.g. 16m. Nothing else: it goes into the mount's options,
 # so a comma would add options of its own.
 DISK_SIZE = re.compile(r"[1-9][0-9]*[kmg]")
+DEFAULT_AGENT_MAX_ITERATIONS = 30  # model turns per task session
+DEFAULT_AGENT_TIMEOUT = 600.0  # seconds per task session
+# Further tries of a run Docker, Hermes or a provider failed (evaluate.md 4.4): two, as the
+# scoring draft proposes (evaluation/scoring.md), so three in all. Each is a paid session.
+DEFAULT_INFRA_RETRIES = 2
+MAX_INFRA_RETRIES = 5
+# Task sessions run at once (runner.md 2.7). A session is mostly waiting on the model (about
+# 21 s of work per run, ~1 s of it Docker), so this sets the wall time. Runs finish in
+# waves of this many, each as long as its slowest run: 30 runs took 668 s one at a time,
+# 308 s at 2 and 85 s at 10 (3 waves); 16 makes that 2 waves. A rate limit pauses and
+# retries, and the runner caps it at what Docker can hold.
+DEFAULT_MAX_PARALLEL_RUNS = 16
+MAX_PARALLEL_RUNS = 16
+# Upper limits for the config's counts: past them a typo (300 for 3) would make hundreds of
+# paid agent sessions or judge calls before anything is reported.
+MAX_RUNS_PER_TASK = 100
+MAX_JUDGE_RETRIES = 10
+# A day. Past it, waiting on a session's process overflows on some systems (a timeout of
+# 1e10 s raises OverflowError on Linux), and no task session needs longer.
+MAX_AGENT_TIMEOUT = 86_400.0
+# Why a task dimension is skipped, and the ways out: the user sees it in the report's notes.
+# The same text for each task dimension, so a ranking's note names them together.
+NO_TASKS = ("needs task runs; no tasks were given: add --tasks <file>, or draft them with "
+            "/metaskill configure <skill>")
 SANDBOX_MEMORY = "512m"  # the sandbox's memory limit, which its run folder counts against
 
 
@@ -89,24 +116,81 @@ DEFAULT_WEIGHTS: Mapping[Dimension, float] = MappingProxyType({
     Dimension.CONFIG_CLEANLINESS: 1,
 })
 
+# Version of the overall formula (evaluate.md 5.1), recorded as ReportMeta.overall_version.
+# The config hash covers the weights, not the formula, so bump this whenever the formula
+# changes: overall from different versions does not compare. 1: plain weighted mean of the
+# six dimensions. 2: Robustness scaled by the with-skill pass rate (MET-60).
+OVERALL_VERSION = "2"
+
+
+class ConfigError(ValueError):
+    """An EvaluationConfig setting that cannot be used. The message names the setting and
+    what it must be, never the value given, so evaluate can show it to the user: a config
+    file can hold anything, a pasted key included."""
+
+
+def _kind(value: Any) -> str:
+    """What a bad value is, for a message that must not repeat it."""
+    if isinstance(value, bool):
+        return "true or false"
+    if isinstance(value, (int, float)):
+        return ("a number" if isinstance(value, int) or math.isfinite(value)
+                else "a number that is not finite")
+    return {str: "text", list: "a list", dict: "an object", type(None): "null"}.get(
+        type(value), type(value).__name__)
+
 
 def check_weights(weights: Mapping[Dimension, float]) -> None:
-    """Raise ValueError unless every key is a Dimension, every weight is a number >= 0
+    """Raise ConfigError unless every key is a Dimension, every weight is a number >= 0
     and finite, one is above 0, and their sum is finite: overall divides by it."""
+    # A config file's weights can be null or a list.
+    if not isinstance(weights, Mapping):
+        raise ConfigError(f"weights must be a mapping of dimension to weight, got {_kind(weights)}")
+    total = 0.0
     for dimension, weight in weights.items():
         if not isinstance(dimension, Dimension):
-            raise ValueError(f"weights has an unknown dimension: {dimension!r}")
+            raise ConfigError(f"weights has an unknown dimension; the dimensions are "
+                              f"{', '.join(d.value for d in Dimension)}")
         # A weight from a JSON or YAML config can be text or true/false.
         if isinstance(weight, bool) or not isinstance(weight, (int, float)):
-            raise ValueError(f"weights[{dimension}] must be a number, got {weight!r}")
+            raise ConfigError(f"weights[{dimension}] must be a number, got {_kind(weight)}")
+        try:
+            # As overall uses it: an integer too large for a float would overflow there.
+            weight = float(weight)
+        except OverflowError:
+            raise ConfigError(f"weights[{dimension}] must be >= 0 and finite, "
+                              "got an integer too large") from None
         if not 0.0 <= weight < math.inf:
-            raise ValueError(
-                f"weights[{dimension}] must be >= 0 and finite, got {weight}")
-    total = sum(weights.values())
+            got = "a negative number" if weight < 0 else _kind(weight)
+            raise ConfigError(f"weights[{dimension}] must be >= 0 and finite, got {got}")
+        # Summed as floats, as overall sums them: two integer weights of 10**308 add up as
+        # integers, but to inf as floats, which made every overall 0.
+        total += weight
     if not total > 0:
-        raise ValueError("at least one weight must be above 0")
+        raise ConfigError("at least one weight must be above 0")
     if total == math.inf:
-        raise ValueError("the sum of the weights must be finite")
+        raise ConfigError("the sum of the weights must be finite")
+
+
+def _check_int(name: str, value: Any, low: int, high: int | None = None) -> None:
+    """Raise ConfigError unless value is an integer (not a bool, float or text, as a JSON or
+    YAML config could give) from low to high."""
+    if (type(value) is not int or value < low
+            or (high is not None and value > high)):
+        bounds = f">= {low}" if high is None else f"from {low} to {high}"
+        # JSON gives 100000.0 for a number written with a decimal point.
+        got = ("a number with a decimal point" if isinstance(value, float) and math.isfinite(value)
+               else "a number out of range" if type(value) is int else _kind(value))
+        raise ConfigError(f"{name} must be an integer {bounds}, got {got}")
+
+
+def _check_str(name: str, value: Any) -> None:
+    if not isinstance(value, str):
+        raise ConfigError(f"{name} must be text, got {_kind(value)}")
+
+
+# The shape of a setting's name, so a key is shown in an error only when it is one.
+_SETTING_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 
 def _check_unit(name: str, value: float) -> None:
@@ -126,6 +210,26 @@ def load_yaml(text: str) -> Any:
         raise ImportError("Hermes' YAML loader (hermes_yaml) was not found: reading YAML "
                           "needs Hermes") from e
     return safe_load(text)
+
+
+def _bundled_files(root: Path) -> list[Path]:
+    """A skill's files other than its own SKILL.md, relative to root and sorted, without hidden
+    ones, __pycache__ and node_modules. Linked folders are not entered. os.walk and rglob
+    would enter a Windows junction (links.py), and a few junctions that lead back into the
+    skill make that walk take practically forever."""
+    def listed(name: str) -> bool:
+        return not name.startswith(".") and name not in ("__pycache__", "node_modules")
+
+    files = []
+    for folder, dirs, names in os.walk(root):
+        here = Path(folder)
+        dirs[:] = [d for d in dirs if listed(d) and not is_link(here / d)]
+        files += [(here / name).relative_to(root) for name in names
+                  # The skill's own SKILL.md is `body`. One in a subfolder is a bundled
+                  # file like any other, copied to the agent and so checked.
+                  if (here, name) != (root, "SKILL.md") and listed(name)
+                  and (here / name).is_file()]
+    return sorted(files)
 
 
 @dataclass
@@ -160,14 +264,7 @@ class Skill:
             name = str(name)
         if not isinstance(name, str) or not name.strip():
             name = path.name
-        skip = {"__pycache__", "node_modules"}
-        files = sorted(
-            f.relative_to(path)
-            for f in path.rglob("*")
-            if f.is_file()
-            and f.name != "SKILL.md"
-            and not any(p.startswith(".") or p in skip for p in f.relative_to(path).parts)
-        )
+        files = _bundled_files(path)
         return Skill(
             path=path,
             name=name,
@@ -198,38 +295,94 @@ class EvaluationConfig:
     # Size of each run's folder in the sandbox (runner.md 2.6); fixtures must fit too.
     sandbox_disk: str = "16m"
     output_dir: Path = Path("evaluation-reports")  # each run writes [timestamp]/ here
+    # The task file every skill of the call runs (evaluate.md 4.3); None runs no tasks, and
+    # the task-based dimensions are skipped. Giving it is the opt-in to task runs (agent
+    # sessions); dimensions an LLM judges still call the judge without it.
+    tasks_path: Path | None = None
+    # The Hermes model and provider the task runs use; empty is the user's default.
+    agent_model: str = ""
+    agent_provider: str = ""
+    # The task agent's limits per session (hermes_agent.md): model turns, and seconds for the
+    # whole session. They change what an agent can finish, so they are part of the hash.
+    agent_max_iterations: int = DEFAULT_AGENT_MAX_ITERATIONS
+    agent_timeout: float = DEFAULT_AGENT_TIMEOUT
+    # Task sessions of one skill run at once (runner.md 2.7). The results are the same as one
+    # at a time, so it is not part of the hash.
+    max_parallel_runs: int = DEFAULT_MAX_PARALLEL_RUNS
+    # Start Hermes for the next sessions ahead of them (hermes_agent.md, warm start), saving
+    # each session the ~2 s Hermes takes to import, at the cost of up to max_parallel_runs
+    # idle Hermes processes. Timing only, so not part of the hash.
+    prewarm_agents: bool = True
+    # Times a run that failed for an infrastructure reason (Docker, Hermes or a provider,
+    # not the task or the skill) is made again (runner.md 2.8). Fixed before the runs and
+    # part of the hash, as the evaluation.md 4.4 policy asks.
+    infra_retries: int = DEFAULT_INFRA_RETRIES
 
     def __post_init__(self) -> None:
-        if self.runs_per_task < 1:
-            raise ValueError(
-                f"runs_per_task must be >= 1, got {self.runs_per_task}")
-        if self.judge_retries < 0:
-            raise ValueError(
-                f"judge_retries must be >= 0, got {self.judge_retries}")
-        if self.judge_max_chars < 1:
-            raise ValueError(
-                f"judge_max_chars must be >= 1, got {self.judge_max_chars}")
+        # Checked here, at load, since a bad value would otherwise fail in the runner or a
+        # scorer, after every task run was paid for.
+        _check_int("runs_per_task", self.runs_per_task, 1, MAX_RUNS_PER_TASK)
+        _check_int("judge_retries", self.judge_retries, 0, MAX_JUDGE_RETRIES)
+        _check_int("judge_max_chars", self.judge_max_chars, 1)
+        # 1 or more: 0 would keep none of the output for the report or for Robustness to
+        # compare, and a negative count would cut from the end instead. The full output is
+        # in the run's log either way.
+        _check_int("output_max_chars", self.output_max_chars, 1)
+        for name in ("judge_provider", "judge_model", "agent_model", "agent_provider"):
+            _check_str(name, getattr(self, name))
+        if not isinstance(self.prewarm_agents, bool):
+            raise ConfigError(f"prewarm_agents must be true or false, got {_kind(self.prewarm_agents)}")
+        if not isinstance(self.safety_tier, SafetyTier):
+            raise ConfigError(f"safety_tier must be one of "
+                              f"{', '.join(t.value for t in SafetyTier)}, got {_kind(self.safety_tier)}")
         if not isinstance(self.sandbox_disk, str) or not DISK_SIZE.fullmatch(self.sandbox_disk):
-            raise ValueError(
-                f"sandbox_disk must be a size like 16m, got {self.sandbox_disk!r}")
+            raise ConfigError(f"sandbox_disk must be a size like 16m, got {_kind(self.sandbox_disk)}")
         if size_bytes(self.sandbox_disk) >= size_bytes(SANDBOX_MEMORY):
             # The folder is in memory, so a larger one could never be filled.
-            raise ValueError(f"sandbox_disk must be under the sandbox's memory limit of "
-                             f"{SANDBOX_MEMORY}, got {self.sandbox_disk}")
+            raise ConfigError(f"sandbox_disk must be under the sandbox's memory limit of "
+                              f"{SANDBOX_MEMORY}")
+        if not isinstance(self.output_dir, Path) or not str(self.output_dir):
+            raise ConfigError("output_dir must be a folder")
+        if self.tasks_path is not None and not isinstance(self.tasks_path, Path):
+            raise ConfigError("tasks_path must be a file or null")
+        _check_int("agent_max_iterations", self.agent_max_iterations, 1)
+        # Compared before float(): an integer such as 10**400 compares exactly, but would
+        # overflow in float().
+        if (isinstance(self.agent_timeout, bool) or not isinstance(self.agent_timeout, (int, float))
+                or not 0 < self.agent_timeout <= MAX_AGENT_TIMEOUT):  # False for NaN too
+            numeric = (isinstance(self.agent_timeout, (int, float))
+                       and not isinstance(self.agent_timeout, bool))
+            raise ConfigError(
+                f"agent_timeout must be a number of seconds > 0 and at most "
+                f"{MAX_AGENT_TIMEOUT:g}, got "
+                # x == x is False for NaN only, and needs no float(), which 10**400 overflows.
+                + ("a number out of range" if numeric and self.agent_timeout == self.agent_timeout
+                   else _kind(self.agent_timeout)))
+        # 600 and 600.0 are the same limit, so they must be the same in the hash.
+        self.agent_timeout = float(self.agent_timeout)
+        _check_int("max_parallel_runs", self.max_parallel_runs, 1, MAX_PARALLEL_RUNS)
+        # A ConfigError, as the other settings' are, so evaluate shows why without the value.
+        _check_int("infra_retries", self.infra_retries, 0, MAX_INFRA_RETRIES)
         check_weights(self.weights)
 
     def hash(self) -> str:
         """Hash of the settings that affect scores; becomes ReportMeta.config.
 
-        output_dir is left out, since where reports are written does not change them.
+        output_dir is left out, since where reports are written does not change them, and so
+        is where the task file is: the tasks themselves are what change scores, and the same
+        file read from another folder is the same tasks. max_parallel_runs and prewarm_agents
+        are left out too: they change how long the runs take, not what they give.
         """
         settings = self.to_dict()
         del settings["output_dir"]
+        del settings["tasks_path"]
+        del settings["max_parallel_runs"]
+        del settings["prewarm_agents"]
         encoded = json.dumps(settings, sort_keys=True).encode()
         return hashlib.sha256(encoded).hexdigest()[:16]
 
     def to_meta(self, timestamp: str, skills: list[str], scanner_version: str,
-                checks_version: str) -> ReportMeta:
+                checks_version: str, clarity_rubric_version: str = "") -> ReportMeta:
         return ReportMeta(
             timestamp=timestamp,
             skills=skills,
@@ -239,6 +392,8 @@ class EvaluationConfig:
             safety_tier=self.safety_tier,
             scanner_version=scanner_version,
             checks_version=checks_version,
+            clarity_rubric_version=clarity_rubric_version,
+            overall_version=OVERALL_VERSION,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -253,25 +408,69 @@ class EvaluationConfig:
             "output_max_chars": self.output_max_chars,
             "sandbox_disk": self.sandbox_disk,
             "output_dir": str(self.output_dir),
+            "tasks_path": str(self.tasks_path) if self.tasks_path is not None else None,
+            "agent_model": self.agent_model,
+            "agent_provider": self.agent_provider,
+            "agent_max_iterations": self.agent_max_iterations,
+            "agent_timeout": self.agent_timeout,
+            "max_parallel_runs": self.max_parallel_runs,
+            "prewarm_agents": self.prewarm_agents,
+            "infra_retries": self.infra_retries,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> EvaluationConfig:
+        """A config from parsed JSON. Raises ConfigError, naming the setting, for anything
+        it cannot use: a misspelled setting too, which would otherwise be its default."""
+        if not isinstance(data, dict):
+            raise ConfigError(f"an evaluation config must be a JSON object, got {_kind(data)}")
+        known = {f.name for f in fields(cls)}
+        unknown = sorted(k for k in data if k not in known)
+        if unknown:
+            # A name is shown only if it looks like one: a key can be a pasted value.
+            names = [repr(k) if isinstance(k, str) and _SETTING_NAME.fullmatch(k)
+                     else "a key that is not a setting name" for k in unknown]
+            raise ConfigError(f"unknown setting(s): {', '.join(names)}; the settings are "
+                              f"{', '.join(sorted(known))}")
+        tier = data.get("safety_tier", SafetyTier.STATIC.value)
+        if not isinstance(tier, str) or tier not in {t.value for t in SafetyTier}:
+            raise ConfigError(f"safety_tier must be one of "
+                              f"{', '.join(t.value for t in SafetyTier)}, got {_kind(tier)}")
+        output_dir = data.get("output_dir", "evaluation-reports")
+        if not isinstance(output_dir, str) or not output_dir:
+            raise ConfigError(f"output_dir must be a folder (non-empty text), got {_kind(output_dir)}")
+        tasks_path = data.get("tasks_path")
+        if tasks_path is not None and (not isinstance(tasks_path, str) or not tasks_path):
+            raise ConfigError(f"tasks_path must be a file (non-empty text) or null, "
+                              f"got {_kind(tasks_path)}")
         config = EvaluationConfig(
             runs_per_task=data.get("runs_per_task", 3),
             judge_provider=data.get("judge_provider", ""),
             judge_model=data.get("judge_model", ""),
             judge_retries=data.get("judge_retries", 1),
             judge_max_chars=data.get("judge_max_chars", 100_000),
-            safety_tier=SafetyTier(
-                data.get("safety_tier", SafetyTier.STATIC.value)),
+            safety_tier=SafetyTier(tier),
             output_max_chars=data.get("output_max_chars", 2000),
             sandbox_disk=data.get("sandbox_disk", "16m"),
-            output_dir=Path(data.get("output_dir", "evaluation-reports")),
+            output_dir=Path(output_dir),
+            tasks_path=Path(tasks_path) if tasks_path is not None else None,
+            agent_model=data.get("agent_model", ""),
+            agent_provider=data.get("agent_provider", ""),
+            agent_max_iterations=data.get("agent_max_iterations", DEFAULT_AGENT_MAX_ITERATIONS),
+            agent_timeout=data.get("agent_timeout", DEFAULT_AGENT_TIMEOUT),
+            max_parallel_runs=data.get("max_parallel_runs", DEFAULT_MAX_PARALLEL_RUNS),
+            prewarm_agents=data.get("prewarm_agents", True),
+            infra_retries=data.get("infra_retries", DEFAULT_INFRA_RETRIES),
         )
         if "weights" in data:
-            config.weights = {
-                Dimension(d): w for d, w in data["weights"].items()}
+            weights = data["weights"]
+            if not isinstance(weights, Mapping):
+                raise ConfigError(
+                    f"weights must be a mapping of dimension to weight, got {_kind(weights)}")
+            if any(d not in {dim.value for dim in Dimension} for d in weights):
+                raise ConfigError(f"weights has an unknown dimension; the dimensions are "
+                                  f"{', '.join(d.value for d in Dimension)}")
+            config.weights = {Dimension(d): w for d, w in weights.items()}
             config.__post_init__()
         return config
 
@@ -369,9 +568,28 @@ class ReportMeta:
     safety_tier: SafetyTier = SafetyTier.STATIC
     scanner_version: str = ""  # empty if the scanner did not run
     checks_version: str = ""  # version of our own safety rule set
+    # The model(s) that ran the task sessions, as Hermes reported them; empty if no task ran.
+    agent_model: str = ""
+    # Tokens and calls the judge used ({input_tokens, output_tokens, calls}); empty if none.
+    judge_usage: dict[str, int] = field(default_factory=dict)
+    clarity_rubric_version: str = ""  # clarity.RUBRIC_VERSION; ratings across versions differ
+    # The evaluation plan the run used (plans.py); empty, and left out of to_dict(), without one.
+    plan_id: str = ""
+    # OVERALL_VERSION; empty in reports written before it was recorded. overall from
+    # different versions does not compare, even with the same config hash.
+    overall_version: str = ""
+    # Each setting that was not its default: {name: {"value", "source"}}, the source being
+    # saved, --config or plan (settings.py). Left out of to_dict() when empty.
+    settings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # A plan run with the user's settings instead of its own (--override).
+    settings_override: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            **({"plan_id": self.plan_id} if self.plan_id else {}),
+            **({"settings_override": True} if self.settings_override else {}),
+            **({"settings": {k: dict(v) for k, v in self.settings.items()}}
+               if self.settings else {}),
             "timestamp": self.timestamp,
             "skills": self.skills,
             "config": self.config,
@@ -380,6 +598,10 @@ class ReportMeta:
             "safety_tier": self.safety_tier.value,
             "scanner_version": self.scanner_version,
             "checks_version": self.checks_version,
+            "agent_model": self.agent_model,
+            "judge_usage": dict(self.judge_usage),
+            "clarity_rubric_version": self.clarity_rubric_version,
+            "overall_version": self.overall_version,
         }
 
     @classmethod
@@ -394,6 +616,14 @@ class ReportMeta:
                 data.get("safety_tier", SafetyTier.STATIC.value)),
             scanner_version=data.get("scanner_version", ""),
             checks_version=data.get("checks_version", ""),
+            agent_model=data.get("agent_model", ""),
+            judge_usage=dict(data.get("judge_usage") or {}),
+            clarity_rubric_version=data.get("clarity_rubric_version", ""),
+            plan_id=data.get("plan_id", ""),
+            overall_version=data.get("overall_version", ""),
+            settings={str(k): dict(v) for k, v in (data.get("settings") or {}).items()
+                      if isinstance(v, dict)},
+            settings_override=data.get("settings_override") is True,
         )
 
 
@@ -432,6 +662,18 @@ class Metrics:
     def total_tokens(self) -> int:
         """Every token processed, for display. Reasoning is already in output_tokens."""
         return self.reproducible_input + self.output_tokens
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
+            "cache_read_tokens": self.cache_read_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+            "llm_calls": self.llm_calls,
+            "tool_calls": self.tool_calls,
+            "seconds": self.seconds,
+        }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Metrics:
@@ -481,16 +723,7 @@ class TestResult:
             "passed": self.passed,
             "score": self.score,
             "reason": self.reason,
-            "metrics": {
-                "input_tokens": self.metrics.input_tokens,
-                "output_tokens": self.metrics.output_tokens,
-                "reasoning_tokens": self.metrics.reasoning_tokens,
-                "cache_read_tokens": self.metrics.cache_read_tokens,
-                "cache_write_tokens": self.metrics.cache_write_tokens,
-                "llm_calls": self.metrics.llm_calls,
-                "tool_calls": self.metrics.tool_calls,
-                "seconds": self.metrics.seconds,
-            },
+            "metrics": self.metrics.to_dict(),
             "output": self.output,
             "evidence": self.evidence,
         }
@@ -595,6 +828,11 @@ class DimensionScore:
     detail: str = ""  # what was missing or went wrong, when status is not OK
     rubric: list[RubricRating] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
+    # The model(s) an LLM judged this dimension with, as "provider/model" joined by ", ",
+    # and their tokens and calls ({input_tokens, output_tokens, calls}); empty when no model
+    # ran. Evaluate merges these into ReportMeta.judge_model/judge_usage (models.md).
+    judge_model: str = ""
+    judge_usage: dict[str, int] = field(default_factory=dict)
 
     def to_status(self) -> DimensionStatus:
         """The part of this result the report keeps per dimension."""
@@ -609,6 +847,8 @@ class DimensionScore:
             "detail": self.detail,
             "rubric": [r.to_dict() for r in self.rubric],
             "findings": [f.to_dict() for f in self.findings],
+            "judge_model": self.judge_model,
+            "judge_usage": dict(self.judge_usage),
         }
 
     @classmethod
@@ -621,6 +861,8 @@ class DimensionScore:
             detail=data.get("detail", ""),
             rubric=[RubricRating.from_dict(r) for r in data["rubric"]],
             findings=[Finding.from_dict(f) for f in data["findings"]],
+            judge_model=data.get("judge_model", ""),
+            judge_usage=dict(data.get("judge_usage") or {}),
         )
 
     def __post_init__(self) -> None:
@@ -737,6 +979,57 @@ class LocalWarning:
 
 
 @dataclass
+class RetriedAttempt:
+    """A try of a run that failed for an infrastructure reason and was made again
+    (runner.md 2.8). Kept apart from `tests`, so it is never scored: its cost is the
+    evaluation's, not the skill's."""
+
+    task_id: str
+    variant: Variant
+    run: int
+    attempt: int  # which try of the run this was, from 1
+    # The exception's type only, e.g. SandboxError: its message can hold this machine's
+    # paths (a stderr tail), so it stays in the log.
+    error: str
+    seconds: float
+    log: str  # the attempt's own log, relative to the report's folder
+    # Whether the run was made again after it; False for a run's last try, when no tries
+    # were left (the run is then in the runner's errors).
+    retried: bool = True
+    # The session's usage when it finished and what came after failed (judging it, Docker
+    # copying its folder out); None when the session itself did not finish. Never counted
+    # toward efficiency: retry costs are the evaluation's (evaluate.md 4.4).
+    metrics: Metrics | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "variant": self.variant.value,
+            "run": self.run,
+            "attempt": self.attempt,
+            "error": self.error,
+            "seconds": self.seconds,
+            "log": self.log,
+            "retried": self.retried,
+            "metrics": self.metrics.to_dict() if self.metrics else None,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RetriedAttempt:
+        return RetriedAttempt(
+            task_id=data["task_id"],
+            variant=Variant(data["variant"]),
+            run=data["run"],
+            attempt=data["attempt"],
+            error=data["error"],
+            seconds=data["seconds"],
+            log=data["log"],
+            retried=data.get("retried", True),
+            metrics=Metrics.from_dict(data["metrics"]) if data.get("metrics") else None,
+        )
+
+
+@dataclass
 class SkillResult:
     """Everything evaluated for one skill."""
 
@@ -749,6 +1042,13 @@ class SkillResult:
     rubric: list[RubricRating] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     local_warnings: list[LocalWarning] = field(default_factory=list)  # this machine only
+    # The folder, inside the report's folder, that holds this skill's run logs (skill-01, ...):
+    # never the name, so the report records which folder is whose. Left out of to_dict() when
+    # None.
+    log_folder: str | None = None
+    # Tries of its runs that infrastructure failed and that were made again (runner.md 2.8).
+    # Left out of to_dict() when there are none.
+    retries: list[RetriedAttempt] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         # Also refuses NaN, which would make the ranking's order depend on input order.
@@ -765,6 +1065,8 @@ class SkillResult:
             "rubric": [r.to_dict() for r in self.rubric],
             "findings": [f.to_dict() for f in self.findings],
             "local_warnings": [w.to_dict() for w in self.local_warnings],
+            **({"log_folder": self.log_folder} if self.log_folder else {}),
+            **({"retries": [r.to_dict() for r in self.retries]} if self.retries else {}),
         }
 
     @classmethod
@@ -780,6 +1082,8 @@ class SkillResult:
             rubric=[RubricRating.from_dict(r) for r in data["rubric"]],
             findings=[Finding.from_dict(f) for f in data["findings"]],
             local_warnings=[LocalWarning.from_dict(w) for w in data.get("local_warnings", [])],
+            log_folder=data.get("log_folder"),
+            retries=[RetriedAttempt.from_dict(r) for r in data.get("retries", [])],
         )
 
 

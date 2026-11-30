@@ -1,60 +1,182 @@
-"""End-to-end skill generalization pipeline."""
+"""generalize_skill: the entry point the metaskill tool calls (tools._ENTRY_POINTS).
+
+It inventories the skill, runs the regex layer and any extra detectors from add-on
+plugins (extras.py), replaces every value marked replace (and every review finding a
+decisions file approves) with a {{config.<key>}} placeholder, and writes:
+
+    <output>/generalized-skill/    the inventoried files, with placeholders
+    <output>/config.schema.json    one required field per placeholder
+    <output>/config.example.json   the same fields, blank
+    <output>/findings.json         every finding by location and rule, never a value
+
+Review findings stay unchanged unless approved. The source is never modified, files
+the inventory skipped are not copied, and the output is staged beside its destination
+and moved into place only once complete.
+
+The written skill is rescanned by the regex layer to check what is left. Extra
+detectors run once, on the source: they are slow, and a rerun on the output would
+only report again the review findings that were left unchanged.
+
+The optional classifier (classify.py) runs only when a caller passes one, after every
+detector, on the findings left for review. Its suggestions never change what is
+replaced (docs/generalize/classify.md).
+
+The result goes into the agent's context, so it carries counts and locations only,
+never a detected value.
+"""
 
 from __future__ import annotations
 
-import importlib
 import json
 import os
 import re
 import secrets
 import shutil
 import stat
-from dataclasses import replace
+import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .config import (
-    PLACEHOLDER_PATTERN,
-    ConfigField,
-    assign_config_fields,
-    build_config_template,
-)
-from .detect import Action, Candidate, Category, Finding, ScanResult, _to_finding, scan_skill
-from .inventory import MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES, SourceFile
+from ..links import is_link
+from . import extras
+from .classify import Classifier, classify
+from .config import PLACEHOLDER_PATTERN, ConfigField, assign_config_fields, build_config_template
+from .detect import Action, Category, Finding, ScanResult, detect_file, detect_file_with_claims
+from .inventory import MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES, InventoryError, load_inventory
 from .transform import replace_spans
 
-_DEFAULT_LAYA_NEXT_STEP = (
-    "Install the optional metaskill-laya plugin, restart Hermes, then retry with "
-    "use_laya=True."
+TEMPLATE_DIR = "generalized-skill"
+SCHEMA_FILE = "config.schema.json"
+EXAMPLE_FILE = "config.example.json"
+REPORT_FILE = "findings.json"
+
+ADDON_INSTALL = (
+    "hermes plugins install CSC392-CSC492-Building-AI-ML-systems/"
+    "Skill-Metaskill-An-Evolutionary-Ecosystem-for-Agent-Capabilities#plugins/metaskill-laya"
 )
-_LABEL_WORDS = re.compile(r"[^a-zA-Z0-9]+")
+# Read by the model when no add-on is installed. The add-on is large and slow, so it
+# is offered, never pushed, and only the user decides to install it.
+ADDON_NOTE = (
+    "Optional add-on metaskill-laya (not installed) also finds names, street addresses, "
+    "birth dates, and ID and card numbers, using a local model (about 1 GB, slower). "
+    "Mention it only if the user wants deeper detection, and ask before they install it: "
+    f"{ADDON_INSTALL}"
+)
+
+Span = tuple[int, int]
+Replacement = tuple[Finding, str]
 
 
-def _read_decisions(decisions_path: str | Path | None, findings: list[Finding]) -> dict[str, str]:
-    if decisions_path is None:
+class GeneralizeError(ValueError):
+    """A refused run. The message names a path or a rule, never file content."""
+
+
+def generalize_skill(skill_path: str | Path, output_path: str | Path,
+                     classifier: Classifier | None = None, *,
+                     decisions_path: str | Path | None = None, **limits: int) -> dict:
+    """Write a generalized copy of *skill_path* to *output_path* and report counts.
+
+    *classifier* opts in to the semantic stage; without one nothing leaves the machine.
+    *decisions_path* is a JSON object mapping review finding IDs to "approve" or "skip".
+    A refused run returns status "error" and writes nothing.
+    """
+    try:
+        return _generalize(Path(skill_path).expanduser(), Path(output_path).expanduser(),
+                           classifier, decisions_path, limits)
+    except (GeneralizeError, InventoryError) as exc:
+        return {"status": "error", "error": str(exc)}
+
+
+# --- paths ------------------------------------------------------------------------
+
+def _check_paths(source: Path, output: Path) -> tuple[Path, Path]:
+    """Refuse links, overlap and an existing output before any work is done."""
+    if is_link(source):  # a Windows junction too
+        raise GeneralizeError(f"{source}: refusing to generalize a symlink")
+    try:
+        resolved = source.resolve(strict=True)
+    except (FileNotFoundError, RuntimeError):
+        raise GeneralizeError(f"{source}: skill path does not exist") from None
+    if is_link(output):
+        raise GeneralizeError("output path: refusing to write through a symlink")
+    target = output.resolve()
+    if resolved.is_file():  # a standalone SKILL.md: only that file is read
+        if target == resolved or resolved.is_relative_to(target):
+            raise GeneralizeError("output path: must be outside the source skill")
+    elif target.is_relative_to(resolved) or resolved.is_relative_to(target):
+        raise GeneralizeError("output path: must be outside the source skill")
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise GeneralizeError("output path: already exists and is not an empty directory")
+    return resolved, target
+
+
+def _create_parents(parent: Path) -> list[Path]:
+    """Create the missing parents of the output; return them so a failure can remove them."""
+    missing = []
+    current = parent
+    while not current.exists():
+        missing.append(current)
+        current = current.parent
+    created: list[Path] = []
+    try:
+        for directory in reversed(missing):
+            try:
+                directory.mkdir()
+                created.append(directory)
+            except FileExistsError:
+                if not directory.is_dir():
+                    raise
+    except BaseException:
+        _remove_dirs(created)
+        raise
+    return created
+
+
+def _remove_dirs(directories: list[Path]) -> None:
+    for directory in reversed(directories):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+
+
+def _make_stage(parent: Path, name: str) -> Path:
+    """A unique staging folder beside the output. mkdir, unlike tempfile.mkdtemp, follows
+    the umask, so the moved result can be read by whoever could read a new folder there."""
+    for _ in range(100):
+        stage = parent / f".{name}-{secrets.token_hex(6)}"
+        try:
+            stage.mkdir()
+            return stage
+        except FileExistsError:
+            continue
+    raise GeneralizeError("output path: could not create a staging folder beside it")
+
+
+# --- decisions and report rows ------------------------------------------------------
+
+def _read_decisions(path: str | Path | None, findings: list[Finding]) -> dict[str, str]:
+    if path is None:
         return {}
     try:
-        data = json.loads(Path(decisions_path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        raise ValueError("decisions file must be readable UTF-8 JSON") from None
+        data = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):  # the parse error quotes the file
+        raise GeneralizeError("decisions file must be readable UTF-8 JSON") from None
     if not isinstance(data, dict):
-        raise ValueError("decisions file must map finding IDs to 'approve' or 'skip'")
-    review_ids = {finding.id for finding in findings if finding.action is Action.REVIEW}
+        raise GeneralizeError("decisions file must map finding IDs to 'approve' or 'skip'")
+    review = {f.id for f in findings if f.action is Action.REVIEW}
     for finding_id, decision in data.items():
-        if (finding_id not in review_ids or not isinstance(decision, str)
-                or decision not in {"approve", "skip"}):
-            raise ValueError("decisions file contains an unknown finding or invalid decision")
+        if finding_id not in review or decision not in ("approve", "skip"):
+            raise GeneralizeError(
+                "decisions file: every key must be the ID of a finding left for review, "
+                "and every value 'approve' or 'skip'")
     return data
 
 
-def _safe_report_finding(
-    finding: Finding,
-    *,
-    action: str,
-    status: str,
-    placeholder: str | None = None,
-) -> dict[str, Any]:
-    """Report location and classification only; never serialize candidate values."""
+def _row(finding: Finding, action: str, status: str, decision: str | None = None,
+         placeholder: str | None = None) -> dict[str, Any]:
+    """A finding by location and rule; never its value."""
     row: dict[str, Any] = {
         "id": finding.id,
         "file": finding.file,
@@ -69,456 +191,267 @@ def _safe_report_finding(
         "status": status,
         "sensitive": finding.sensitive,
     }
+    if decision:
+        row["decision"] = decision
     if placeholder:
         row["placeholder"] = f"{{{{config.{placeholder}}}}}"
     return row
+
+
+# --- output checks -------------------------------------------------------------------
+
+def _shift(position: int, replacements: list[Replacement]) -> int:
+    """Where *position* in the source lands in the output."""
+    return position + sum(len(new) - (f.end - f.start)
+                          for f, new in replacements if f.end <= position)
+
+
+def _overlaps(spans: list[Span], start: int, end: int) -> bool:
+    return any(start < e and s < end for s, e in spans)
+
+
+def _value_copies(text: str, value: str, allowed: list[Span]) -> list[int]:
+    """Starts of whole-word copies of *value* in *text* outside the *allowed* spans."""
+    if not value:
+        return []
+    pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(value)}(?![A-Za-z0-9_])")
+    return [m.start() for m in pattern.finditer(text)
+            if not _overlaps(allowed, m.start(), m.end())]
+
+
+def _output_limits(texts: dict[str, str], limits: dict[str, int]) -> dict[str, int]:
+    """The source's limits, raised to fit the output: a placeholder is often longer than
+    the value it replaced, and a file must not escape the check by growing past them."""
+    sizes = [len(text.encode("utf-8")) for text in texts.values()]
+    return {
+        "max_files": max(limits.get("max_files", MAX_FILES), len(sizes)),
+        "max_file_bytes": max(limits.get("max_file_bytes", MAX_FILE_BYTES), max(sizes, default=0)),
+        "max_total_bytes": max(limits.get("max_total_bytes", MAX_TOTAL_BYTES), sum(sizes)),
+    }
 
 
 def _write_json(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _copy_inventory(result: ScanResult, destination: Path, transformed: dict[str, str]) -> None:
-    """Copy only inventoried files, retaining their permission bits."""
-    for source in result.files:
-        relative = Path(source.path)
-        target = destination.joinpath(*relative.parts)
+def _copy_inventory(root: Path, files, destination: Path, texts: dict[str, str]) -> None:
+    """Write each inventoried file with its read, write and execute bits (never setuid,
+    setgid or sticky, which a shared bundle must not carry)."""
+    for source in files:
+        parts = Path(source.path).parts
+        target = destination.joinpath(*parts)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(transformed[source.path], encoding="utf-8", newline="")
-        source_path = result.root.joinpath(*relative.parts)
-        source_stat = source_path.lstat()
-        if stat.S_ISLNK(source_stat.st_mode):
-            raise ValueError("a scanned source file changed into a symlink")
-        os.chmod(target, stat.S_IMODE(source_stat.st_mode))
+        target.write_text(texts[source.path], encoding="utf-8", newline="")
+        mode = root.joinpath(*parts).lstat().st_mode
+        if stat.S_ISLNK(mode):
+            raise GeneralizeError(f"{source.path}: became a symlink while generalizing")
+        os.chmod(target, stat.S_IMODE(mode) & 0o777)
 
 
-def _iter_laya_hits(raw: Any) -> list[Any]:
-    if isinstance(raw, dict):
-        raw = raw.get("findings", raw.get("entities", [raw]))
-    elif not isinstance(raw, (list, tuple)):
-        raw = getattr(raw, "findings", getattr(raw, "entities", []))
-    try:
-        return list(raw)
-    except TypeError:
-        return []
+# --- the pipeline ------------------------------------------------------------------
 
-
-def _hit_value(hit: Any, name: str, default: Any = None) -> Any:
-    if isinstance(hit, dict):
-        return hit.get(name, default)
-    return getattr(hit, name, default)
-
-
-def _laya_findings(
-    files: list[SourceFile],
-    existing: list[Finding],
-    model_path: str,
-) -> tuple[list[Finding], int, str | None, str | None]:
-    """Run the optional laya_pii scanner; unavailable-model errors remain value-free."""
-    try:
-        module = importlib.import_module("laya_pii")
-    except ImportError:
-        return [], 0, _DEFAULT_LAYA_NEXT_STEP, "Laya detector is not installed"
-
-    scan = getattr(module, "scan", None)
-    if not callable(scan):
-        return [], 0, _DEFAULT_LAYA_NEXT_STEP, "Laya package has no scan function"
-    unavailable_type = getattr(module, "LayaUnavailable", None)
-    unavailable_type = unavailable_type if isinstance(unavailable_type, type) else None
-
-    claimed: dict[str, list[tuple[int, int]]] = {}
-    for finding in existing:
-        claimed.setdefault(finding.file, []).append((finding.start, finding.end))
+def _generalize(source: Path, output: Path, classifier: Classifier | None,
+                decisions_path: str | Path | None, limits: dict[str, int]) -> dict:
+    resolved, output = _check_paths(source, output)
+    inventory = load_inventory(resolved, **limits)
 
     findings: list[Finding] = []
-    scanned = 0
-    for source in files:
-        try:
-            hits = scan(source.text, model_path=model_path) if model_path else scan(source.text)
-        except Exception as exc:
-            unavailable = (
-                (unavailable_type is not None and isinstance(exc, unavailable_type))
-                or type(exc).__name__ == "LayaUnavailable"
-            )
-            if unavailable:
-                next_step = getattr(exc, "next_step", getattr(exc, "hint", None))
-                return findings, scanned, (
-                    next_step if isinstance(next_step, str) and next_step else _DEFAULT_LAYA_NEXT_STEP
-                ), None
-            return findings, scanned, None, f"Laya detector failed ({type(exc).__name__})"
-        scanned += 1
-        occupied = claimed.setdefault(source.path, [])
-        for hit in _iter_laya_hits(hits):
-            try:
-                start = int(_hit_value(hit, "start"))
-                end = int(_hit_value(hit, "end"))
-                score = float(_hit_value(hit, "score", _hit_value(hit, "confidence", 0.0)))
-                label = str(_hit_value(hit, "label", "personal_data"))
-            except (TypeError, ValueError):
-                continue
-            if not (0 <= start < end <= len(source.text)) or not 0.0 <= score <= 1.0:
-                continue
-            if any(start < claimed_end and claimed_start < end for claimed_start, claimed_end in occupied):
-                continue
-            label_key = _LABEL_WORDS.sub("_", label.strip().lower()).strip("_") or "personal_data"
-            candidate = Candidate(
-                start=start,
-                end=end,
-                category=Category.PERSONAL_DATA,
-                rule=f"laya:{label_key}",
-                confidence=round(score, 4),
-                name=label_key,
-            )
-            finding = replace(_to_finding(source, candidate), action=Action.REVIEW, detector="laya")
-            findings.append(finding)
-            occupied.append((start, end))
-    return findings, scanned, None, None
+    claimed: dict[str, list[Span]] = {}
+    for item in inventory.files:
+        found, claimed[item.path] = detect_file_with_claims(item)
+        findings += found
 
+    detectors, warnings, incomplete = ["regex"], [], False
+    entries = extras.registered()
+    deadline = time.monotonic() + extras.time_limit()
+    for entry in entries:
+        run = extras.run_extra(entry, inventory.files, claimed, deadline)
+        findings += run.findings
+        if run.files_scanned:
+            detectors.append(run.name)
+        if run.warning:
+            warnings.append(run.warning)
+            incomplete = True
+    if inventory.skipped:
+        reasons = Counter(s.reason.value for s in inventory.skipped)
+        warnings.append("skipped files: " + ", ".join(f"{n} {r}" for r, n in sorted(reasons.items())))
 
-def _output_scan_limits(transformed: dict[str, str], limits: dict[str, int]) -> dict[str, int]:
-    """Raise output scan byte bounds to fit the transformed text, including placeholders."""
-    byte_sizes = [len(text.encode("utf-8")) for text in transformed.values()]
-    return {
-        "max_files": max(limits.get("max_files", MAX_FILES), len(transformed)),
-        "max_file_bytes": max(limits.get("max_file_bytes", MAX_FILE_BYTES), max(byte_sizes, default=0)),
-        "max_total_bytes": max(
-            limits.get("max_total_bytes", MAX_TOTAL_BYTES), sum(byte_sizes)
-        ),
-    }
+    classification: dict = {"used": False}
+    if classifier is not None:
+        classified = classify(
+            ScanResult(inventory.root, inventory.files, inventory.skipped, findings), classifier)
+        classification = classified.summary()
+        if classified.error:
+            warnings.append(classified.error)
 
+    decisions = _read_decisions(decisions_path, findings)
+    texts = {item.path: item.text for item in inventory.files}
+    selected: list[Replacement] = [
+        (f, texts[f.file][f.start:f.end]) for f in findings
+        if f.action is Action.REPLACE or decisions.get(f.id) == "approve"]
 
-def _validate_output(
-    skill_dir: Path,
-    schema: dict[str, Any],
-    example: dict[str, str],
-    limits: dict[str, int],
-    *,
-    expected_files: set[str],
-    use_laya: bool = False,
-    laya_model_path: str = "",
-) -> tuple[ScanResult, str | None, str | None]:
-    """Check config consistency and rescan every generated file for residuals."""
-    output = scan_skill(skill_dir, **limits)
-    scanned_paths = {source.path for source in output.files}
-    if scanned_paths != expected_files:
-        raise ValueError("output validation did not scan every generated file")
-
-    schema_keys = set(schema.get("properties", {}))
-    example_keys = set(example)
-    placeholder_keys = {
-        key for source in output.files for key in PLACEHOLDER_PATTERN.findall(source.text)
-    }
-    if placeholder_keys - schema_keys:
-        raise ValueError("output contains a placeholder without a config schema field")
-    if schema_keys != example_keys:
-        raise ValueError("config schema and example fields do not match")
-    if any(value != "" for value in example.values()):
-        raise ValueError("config example values must be blank")
-    if set(schema.get("required", [])) != schema_keys:
-        raise ValueError("config schema required fields do not match its properties")
-
-    next_step = warning = None
-    if use_laya:
-        laya, _scanned, next_step, warning = _laya_findings(
-            output.files, output.findings, laya_model_path
-        )
-        output.findings.extend(laya)
-    return output, next_step, warning
-
-
-def _offset_after_replacements(
-    finding: Finding,
-    replacements: list[tuple[Finding, str]],
-) -> int:
-    shift = sum(
-        len(replacement) - (item.end - item.start)
-        for item, replacement in replacements
-        if item.end <= finding.start
-    )
-    return finding.start + shift
-
-
-def _retained_key(finding: Finding, replacements: list[tuple[Finding, str]]) -> tuple:
-    start = _offset_after_replacements(finding, replacements)
-    return (finding.file, start, start + (finding.end - finding.start), finding.category, finding.rule)
-
-
-def _create_output_parents(parent: Path) -> list[Path]:
-    missing: list[Path] = []
-    current = parent
-    while not current.exists():
-        missing.append(current)
-        current = current.parent
-    created: list[Path] = []
-    try:
-        for directory in reversed(missing):
-            try:
-                directory.mkdir(mode=0o777)
-                created.append(directory)
-            except FileExistsError:
-                if not directory.is_dir():
-                    raise
-        return created
-    except BaseException:
-        for directory in reversed(created):
-            try:
-                directory.rmdir()
-            except OSError:
-                pass
-        raise
-
-
-def _make_stage(parent: Path, name: str) -> Path:
-    """Create a unique staging directory with normal umask-derived permissions."""
-    for _ in range(100):
-        stage = parent / f".{name}-{secrets.token_hex(6)}"
-        try:
-            stage.mkdir(mode=0o777)
-            return stage
-        except FileExistsError:
-            continue
-    raise FileExistsError("could not create a unique output staging directory")
-
-
-def generalize_skill(
-    skill_path: str | Path,
-    *,
-    output_path: str | Path,
-    decisions_path: str | Path | None = None,
-    use_laya: bool = False,
-    laya_model_path: str = "",
-    **limits: int,
-) -> dict[str, Any]:
-    """Create a generalized skill bundle without modifying the source tree."""
-    source_path = Path(skill_path).expanduser()
-    if source_path.is_symlink():
-        raise ValueError("skill_path must not be a symlink")
-    resolved_source = source_path.resolve(strict=True)
-    standalone_file = resolved_source.is_file()
-    result = scan_skill(resolved_source, **limits)
-
-    next_step = None
-    laya_warning = None
-    detectors = ["regex"]
-    if use_laya:
-        laya, laya_files_scanned, next_step, laya_warning = _laya_findings(
-            result.files, result.findings, laya_model_path
-        )
-        result.findings.extend(laya)
-        if laya_files_scanned:
-            detectors.append("laya")
-    decisions = _read_decisions(decisions_path, result.findings)
-
-    source_by_path = {item.path: item for item in result.files}
-    selected: list[tuple[Finding, str]] = []
-    for finding in result.findings:
-        decision = decisions.get(finding.id)
-        if finding.action is Action.REPLACE or (
-            finding.action is Action.REVIEW and decision == "approve"
-        ):
-            selected.append((finding, source_by_path[finding.file].text[finding.start:finding.end]))
-
-    original_placeholder_keys = {
-        key for source in result.files for key in PLACEHOLDER_PATTERN.findall(source.text)
-    }
-    generated_fields, placeholders = assign_config_fields(
-        selected, reserved_names=original_placeholder_keys
-    )
-    fields = {
-        key: ConfigField(key, Category.CONFIGURATION, False)
-        for key in sorted(original_placeholder_keys)
-    }
-    fields.update(generated_fields)
+    # Placeholders already in the source are kept and defined, and new keys avoid them.
+    existing_keys = {k for text in texts.values() for k in PLACEHOLDER_PATTERN.findall(text)}
+    new_fields, keys = assign_config_fields(selected, reserved_names=existing_keys)
+    fields = {k: ConfigField(k, Category.CONFIGURATION, False) for k in sorted(existing_keys)}
+    fields.update(new_fields)
     schema, example = build_config_template(fields)
 
-    replacements_by_file: dict[str, list[tuple[Finding, str]]] = {}
-    for finding, _raw in selected:
-        replacements_by_file.setdefault(finding.file, []).append(
-            (finding, f"{{{{config.{placeholders[finding.id]}}}}}")
-        )
-    replacement_texts = {
-        path: [(finding, replacement) for finding, replacement in entries]
-        for path, entries in replacements_by_file.items()
-    }
-    transformed = {
-        source.path: replace_spans(source.text, replacements_by_file.get(source.path, []))
-        for source in result.files
-    }
+    replacements: dict[str, list[Replacement]] = {}
+    for finding, _ in selected:
+        replacements.setdefault(finding.file, []).append(
+            (finding, f"{{{{config.{keys[finding.id]}}}}}"))
+    transformed = {path: replace_spans(text, replacements.get(path, []))
+                   for path, text in texts.items()}
 
-    requested_output = Path(output_path).expanduser()
-    if requested_output.is_symlink():
-        raise ValueError("output_path must not be a symlink")
-    output_dir = requested_output.resolve(strict=False)
-    source_root = result.root.resolve(strict=True)
-    if not standalone_file and (output_dir == source_root or source_root in output_dir.parents):
-        raise ValueError("output_path must be outside the source skill root")
-    if standalone_file and output_dir == resolved_source:
-        raise ValueError("output_path must not overwrite the standalone source file")
-    if output_dir.exists() or output_dir.is_symlink():
-        raise FileExistsError(output_dir)
+    # Spans, in the output, of the findings left as they were: a residual there is known,
+    # and a copy of an approved value there belongs to a finding the user skipped.
+    retained: dict[str, list[Span]] = {}
+    for f in findings:
+        if f.id not in keys and f.action is not Action.KEEP:
+            start = _shift(f.start, replacements.get(f.file, []))
+            retained.setdefault(f.file, []).append((start, start + f.end - f.start))
 
-    created_parents = _create_output_parents(output_dir.parent)
+    rows, unresolved = [], []
+    for f in findings:
+        decision = decisions.get(f.id)
+        if f.id in keys:
+            row = _row(f, "replace", "replaced", decision, keys[f.id])
+        elif f.action is Action.KEEP:
+            row = _row(f, "keep", "kept")
+        elif decision == "skip":
+            row = _row(f, "keep", "skipped", decision)
+        else:
+            row = _row(f, "review", "review")
+            unresolved.append(row)
+        rows.append(row)
+
+    created = _create_parents(output.parent)
     stage: Path | None = None
     try:
-        stage = _make_stage(output_dir.parent, output_dir.name)
-        skill_dir = stage / "generalized-skill"
-        skill_dir.mkdir(mode=0o777)
-        _copy_inventory(result, skill_dir, transformed)
+        stage = _make_stage(output.parent, output.name)
+        skill_dir = stage / TEMPLATE_DIR
+        skill_dir.mkdir()
+        _copy_inventory(inventory.root, inventory.files, skill_dir, transformed)
 
-        output_limits = _output_scan_limits(transformed, limits)
-        residual, output_next_step, output_laya_warning = _validate_output(
-            skill_dir,
-            schema,
-            example,
-            output_limits,
-            expected_files=set(transformed),
-            use_laya=use_laya,
-            laya_model_path=laya_model_path,
-        )
-        next_step = next_step or output_next_step
-        laya_warning = laya_warning or output_laya_warning
-        if use_laya and "laya" not in detectors and residual.files:
-            # The output pass is useful too; it means the detector did run on generated files.
-            if output_next_step is None and output_laya_warning is None:
-                detectors.append("laya")
+        residual = _rescan(skill_dir, transformed, limits)
+        placeholders = {k for item in residual.files for k in PLACEHOLDER_PATTERN.findall(item.text)}
+        if placeholders - set(fields):
+            raise GeneralizeError("output contains a placeholder without a config field")
 
-        unresolved_rows: list[dict[str, Any]] = []
-        rows: list[dict[str, Any]] = []
-        for finding in result.findings:
-            decision = decisions.get(finding.id)
-            if finding.id in placeholders:
-                action, status = "replace", "replaced"
-            elif finding.action is Action.KEEP:
-                action, status = "keep", "kept"
-            elif decision == "skip":
-                action, status = "keep", "skipped"
-                unresolved_rows.append(_safe_report_finding(
-                    finding, action=action, status=status
-                ))
+        residual_rows, unexpected = [], 0
+        for f in residual.findings:
+            if f.action is Action.KEEP:
+                residual_rows.append(_row(f, "keep", "kept"))
+            elif _overlaps(retained.get(f.file, []), f.start, f.end):
+                residual_rows.append(_row(f, "review", "expected_review"))
             else:
-                action, status = "review", "review"
-                unresolved_rows.append(_safe_report_finding(finding, action=action, status=status))
-            row = _safe_report_finding(
-                finding, action=action, status=status, placeholder=placeholders.get(finding.id)
-            )
-            if decision:
-                row["decision"] = decision
-            rows.append(row)
-            if unresolved_rows and unresolved_rows[-1].get("id") == finding.id and decision:
-                unresolved_rows[-1]["decision"] = decision
+                residual_rows.append(_row(f, "review", "unexpected_residual"))
+                unexpected += 1
 
-        expected_retained = {
-            _retained_key(finding, replacement_texts.get(finding.file, []))
-            for finding in result.findings
-            if finding.action is not Action.KEEP and finding.id not in placeholders
-        }
-        residual_rows = []
-        unexpected_residuals = []
-        for finding in residual.findings:
-            expected = _retained_key(finding, []) in expected_retained
-            status = "kept" if finding.action is Action.KEEP else (
-                "expected_review" if expected else "unexpected_residual"
-            )
-            residual_rows.append(_safe_report_finding(
-                finding,
-                action="keep" if finding.action is Action.KEEP else "review",
-                status=status,
-            ))
-            if finding.action is not Action.KEEP and not expected:
-                unexpected_residuals.append(finding)
+        # Search what was written, not what was meant to be: an approved value must not
+        # be left anywhere, including where no detector found it.
+        written = {item.path: item.text for item in residual.files}
+        remaining, seen = [], set()
+        for f, value in selected:
+            if (f.category, value) in seen:
+                continue
+            seen.add((f.category, value))
+            for path, text in written.items():
+                for start in _value_copies(text, value, retained.get(path, [])):
+                    remaining.append({"id": f.id, "file": path, "category": f.category.value,
+                                      "line": text.count("\n", 0, start) + 1})
 
-        approved_values_remaining = []
-        for finding, _raw_value in selected:
-            replacement = f"{{{{config.{placeholders[finding.id]}}}}}"
-            output_text = transformed[finding.file]
-            expected_start = _offset_after_replacements(
-                finding, replacement_texts.get(finding.file, [])
-            )
-            if output_text[expected_start:expected_start + len(replacement)] != replacement:
-                approved_values_remaining.append({
-                    "id": finding.id,
-                    "file": finding.file,
-                    "line": finding.line,
-                    "category": finding.category.value,
-                    "rule": finding.rule,
-                })
-
-        findings_report = {
+        report = {
             "version": 1,
             "detectors": detectors,
-            "scanned_files": [item.path for item in result.files],
-            "skipped_files": [item.to_dict() for item in result.skipped],
+            "scanned_files": [item.path for item in inventory.files],
+            "skipped_files": [item.to_dict() for item in inventory.skipped],
             "findings": rows,
-            "unresolved_review_findings": unresolved_rows,
+            "unresolved_review_findings": unresolved,
             "residual_findings": residual_rows,
-            "unexpected_residual_count": len(unexpected_residuals),
-            "approved_values_remaining": approved_values_remaining,
+            "approved_values_remaining": remaining,
+            "classification": classification,
             "validation": {
                 "all_placeholders_defined": True,
-                "schema_and_example_match": True,
-                "example_values_blank": True,
-                "approved_values_replaced": not approved_values_remaining,
+                "schema_and_example_match": set(example) == set(schema["properties"]),
+                "example_values_blank": all(v == "" for v in example.values()),
+                "approved_values_replaced": not remaining,
                 "residual_detection_ran": True,
                 "residual_count": len(residual.findings),
-                "unexpected_residual_count": len(unexpected_residuals),
+                "unexpected_residual_count": unexpected,
             },
         }
-        _write_json(stage / "config.schema.json", schema)
-        _write_json(stage / "config.example.json", example)
-        _write_json(stage / "findings.json", findings_report)
-        os.replace(stage, output_dir)
+        _write_json(stage / SCHEMA_FILE, schema)
+        _write_json(stage / EXAMPLE_FILE, example)
+        _write_json(stage / REPORT_FILE, report)
+        if output.exists():  # an empty directory, checked above
+            output.rmdir()
+        os.replace(stage, output)
         stage = None
-    except BaseException:
+    except BaseException:  # Ctrl-C too: leave nothing half written behind
         if stage is not None:
             shutil.rmtree(stage, ignore_errors=True)
-        for directory in reversed(created_parents):
-            try:
-                directory.rmdir()
-            except OSError:
-                pass
+        _remove_dirs(created)
         raise
 
-    warnings = [
-        {"file": skipped.path, "reason": skipped.reason.value}
-        for skipped in result.skipped
-    ]
-    if unexpected_residuals:
-        warnings.append({"reason": "residual_candidates", "count": len(unexpected_residuals)})
-    if approved_values_remaining:
-        warnings.append({
-            "reason": "approved_values_remain_unexpectedly",
-            "count": len(approved_values_remaining),
-        })
-    if unresolved_rows:
-        warnings.append({"reason": "unresolved_review_findings", "count": len(unresolved_rows)})
-    if laya_warning:
-        warnings.append({"reason": "laya_unavailable", "detail": laya_warning})
+    skipped = sum(1 for row in rows if row["status"] == "skipped")
+    if unresolved:
+        warnings.append(f"{len(unresolved)} findings left for review are unchanged in the template")
+    if unexpected:
+        warnings.append(f"{unexpected} findings after generalization were not expected")
+    if remaining:
+        warnings.append(f"{len(remaining)} copies of approved values remain in the output")
+    partial = bool(unresolved or unexpected or remaining or incomplete)
 
-    response = {
-        "status": "partial" if (
-            approved_values_remaining or unresolved_rows or unexpected_residuals
-            or (use_laya and (next_step or laya_warning))
-        ) else "ok",
+    result = {
+        "status": "partial" if partial else "ok",
+        "message": _message(partial, unresolved, incomplete),
         "detectors": detectors,
-        "artifacts": [
-            str(output_dir / "generalized-skill"),
-            str(output_dir / "config.schema.json"),
-            str(output_dir / "config.example.json"),
-            str(output_dir / "findings.json"),
-        ],
+        "artifacts": [str(output / name)
+                      for name in (TEMPLATE_DIR, SCHEMA_FILE, EXAMPLE_FILE, REPORT_FILE)],
         "counts": {
-            "files_scanned": len(result.files),
-            "findings": len(result.findings),
+            "files_scanned": len(inventory.files),
+            "files_skipped": len(inventory.skipped),
+            "findings": len(findings),
+            "by_action": dict(sorted(Counter(f.action.value for f in findings).items())),
+            "by_category": dict(sorted(Counter(f.category.value for f in findings).items())),
+            "by_detector": dict(sorted(Counter(f.detector for f in findings).items())),
             "placeholders": len(fields),
             "replacements": len(selected),
+            "skipped_reviews": skipped,
+            "unresolved_reviews": len(unresolved),
             "residual_findings": len(residual.findings),
-            "unexpected_residual_findings": len(unexpected_residuals),
-            "approved_values_remaining": len(approved_values_remaining),
-            "unresolved_reviews": len(unresolved_rows),
+            "unexpected_residual_findings": unexpected,
+            "approved_values_remaining": len(remaining),
         },
-        "unresolved": unresolved_rows,
+        "classification": classification,
+        "unresolved": unresolved,
         "warnings": warnings,
     }
-    if next_step:
-        response["next_step"] = next_step
-    return response
+    if not entries:
+        result["note"] = ADDON_NOTE
+    return result
+
+
+def _rescan(skill_dir: Path, transformed: dict[str, str], limits: dict[str, int]) -> ScanResult:
+    """Run the regex layer over the written skill; every written file must be scanned."""
+    inventory = load_inventory(skill_dir, **_output_limits(transformed, limits))
+    if {item.path for item in inventory.files} != set(transformed):
+        raise GeneralizeError("output check did not scan every generated file")
+    findings = [f for item in inventory.files for f in detect_file(item)]
+    return ScanResult(inventory.root, inventory.files, inventory.skipped, findings)
+
+
+def _message(partial: bool, unresolved: list, incomplete: bool) -> str:
+    if not partial:
+        return ("The skill was generalized: values were replaced with placeholders and "
+                "nothing is left for review.")
+    parts = ["The template was written, but it is not fully generalized."]
+    if unresolved:
+        parts.append(f"{len(unresolved)} findings left for review are still in it unchanged; "
+                     "they are listed by file and line in unresolved and findings.json. Tell "
+                     "the user, and do not say the skill was fully generalized.")
+    if incomplete:
+        parts.append("An extra detector did not finish, so some files were not checked by it.")
+    return " ".join(parts)
