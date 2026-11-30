@@ -110,7 +110,7 @@ class Finding:
 
     @property
     def sensitive(self) -> bool:
-        return self.category is Category.CREDENTIAL
+        return self.category in {Category.CREDENTIAL, Category.PERSONAL_DATA}
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -140,5 +140,5 @@ Whenever a candidate is left without an answer for any of these reasons, or beca
 ## 7. Not done yet
 
 - The `/metaskill` tool has no opt-in flag for the classifier yet, so a Hermes user cannot turn it on. A caller of `generalize_skill` can.
-- Labels are not shown anywhere yet: `findings.json` and the decisions file are MET-12. They should list each label and suggested `config_key` next to its finding for review, without changing its action.
+- Labels are not listed next to their findings yet: `findings.json` does not show each label and suggested `config_key` beside its finding for review. It should, without changing the finding's action.
 - `LlmClassifier` runs on the user's active model. It has no auxiliary task of its own, as the judge does (`auxiliary.metaskill_judge`), though a caller can pass `task=`.
