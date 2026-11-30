@@ -141,47 +141,83 @@ def test_a_file_that_cannot_be_written_is_a_clear_error(monkeypatch, tmp_path):
 # --- The menu ------------------------------------------------------------------
 
 
-def test_the_menu_picks_a_setting_then_a_value_saves_it_and_comes_back(saved_file):
-    ask = Asker("runs_per_task", "5", settings.EXIT)
+def test_the_menu_picks_a_group_a_setting_then_a_value_saves_it_and_comes_back(saved_file):
+    ask = Asker("runs", "runs_per_task", "5", settings.BACK, settings.EXIT)
     out = settings.menu(ask)
     assert json.loads(saved_file.read_text()) == {"runs_per_task": 5}
-    question, choices = ask.asked[0]
-    assert [c["value"] for c in choices][-1] == settings.EXIT
+    question, groups = ask.asked[0]
+    assert question == "What settings would you like to change?"
+    assert [c["value"] for c in groups] == ["runs", "models", "reports", settings.EXIT]
+    # The group's settings, then Back.
+    choices = ask.asked[1][1]
     assert choices[0]["label"] == "runs_per_task: 3 (default)"
+    assert [c["value"] for c in choices[-2:]] == [settings.BACK, settings.EXIT]
     # The value menu: the default, the suggested values, a custom value, back.
-    values = [c["value"] for c in ask.asked[1][1]]
+    values = [c["value"] for c in ask.asked[2][1]]
     assert values == [settings.DEFAULT, "1", "2", "3", "5", "10", settings.CUSTOM, settings.BACK]
-    assert "(current)" in ask.asked[1][1][3]["label"]
-    # Back at the setting menu, which says what was saved.
-    assert ask.asked[2][0].startswith("Saved runs_per_task: 3 → 5.")
-    assert ask.asked[2][1][0]["label"] == "runs_per_task: 5 (saved; default 3)"
+    assert "(current)" in ask.asked[2][1][3]["label"]
+    # Back at the group's settings, which says what was saved.
+    assert ask.asked[3][0].startswith("Saved runs_per_task: 3 → 5.")
+    assert ask.asked[3][1][0]["label"] == "runs_per_task: 5 (saved; default 3)"
+    # Back again: the groups, which count what is saved.
+    assert ask.asked[4][1][0]["label"] == "Task runs (1 saved)"
     assert "runs_per_task: 3 → 5" in out
+
+
+def test_every_setting_is_in_exactly_one_group():
+    grouped = [n for _, _, names in settings.MENU_GROUPS for n in names]
+    assert sorted(grouped) == sorted(s.name for s in settings.SETTINGS)
+
+
+def test_no_list_has_more_options_than_hermes_can_number(saved_file):
+    """Hermes numbers rows 1 to 9 and adds an "Other" row, so 8 options at most."""
+    lists = [[*(g for g, _, _ in settings.MENU_GROUPS), settings.EXIT]]
+    for group, _, names in settings.MENU_GROUPS:
+        ask = Asker(group, settings.BACK, settings.EXIT)
+        settings.menu(ask)
+        lists.append(ask.asked[1][1])
+        for name in names:
+            ask = Asker(group, name)
+            settings.menu(ask)
+            lists.append(ask.asked[2][1])
+    assert max(len(options) for options in lists) <= settings.MAX_MENU_OPTIONS
+
+
+def test_one_run_per_task_says_robustness_is_skipped(saved_file):
+    ask = Asker("runs", "runs_per_task", "1", settings.EXIT)
+    settings.menu(ask)
+    one = next(c for c in ask.asked[2][1] if c["value"] == "1")
+    assert one["label"] == "1 (skips Robustness, which compares at least two runs of a task)"
+    assert "skips Robustness" in ask.asked[3][0]  # the note after saving
+    assert "runs_per_task: 1 (saved; default 3); skips Robustness" in ask.asked[3][1][0]["label"]
+    assert "skips Robustness" in settings.show()
+    assert settings.note_for("max_parallel_runs") == ""
 
 
 def test_default_resets_and_back_changes_nothing(saved_file):
     settings.set_value("safety_tier", "deep")
-    out = settings.menu(Asker("safety_tier", settings.BACK, "safety_tier", settings.DEFAULT,
-                              settings.EXIT))
+    out = settings.menu(Asker("reports", "safety_tier", settings.BACK, "safety_tier",
+                              settings.DEFAULT, settings.EXIT))
     assert not json.loads(saved_file.read_text())
     assert "safety_tier: deep → static" in out
 
 
 def test_a_cancel_or_timeout_ends_the_menu_keeping_what_was_saved(saved_file):
-    out = settings.menu(Asker("max_parallel_runs", "4"))  # then None: cancelled
+    out = settings.menu(Asker("runs", "max_parallel_runs", "4"))  # then None: cancelled
     assert json.loads(saved_file.read_text()) == {"max_parallel_runs": 4}
     assert "max_parallel_runs: 16 → 4" in out
 
 
 def test_custom_value_ends_with_the_command_to_type(saved_file):
-    out = settings.menu(Asker("agent_model", settings.CUSTOM))
+    out = settings.menu(Asker("models", "agent_model", settings.CUSTOM))
     assert "/metaskill settings set agent_model <value>" in out
     assert "No settings changed." in out
 
 
 def test_choices_without_free_text_offer_no_custom_value():
-    ask = Asker("safety_tier")
+    ask = Asker("reports", "safety_tier")
     settings.menu(ask)
-    assert [c["value"] for c in ask.asked[1][1]] == [settings.DEFAULT, "static", "deep",
+    assert [c["value"] for c in ask.asked[2][1]] == [settings.DEFAULT, "static", "deep",
                                                      settings.BACK]
 
 
@@ -189,9 +225,9 @@ def test_a_refused_value_is_said_and_the_menu_goes_on(saved_file, monkeypatch):
     def refuse(name, text, path=None):
         raise settings.SettingsError("max_parallel_runs must be an integer from 1 to 16")
     monkeypatch.setattr(settings, "set_value", refuse)
-    ask = Asker("max_parallel_runs", "8", settings.EXIT)
+    ask = Asker("runs", "max_parallel_runs", "8", settings.EXIT)
     settings.menu(ask)
-    assert ask.asked[2][0].startswith("Not saved: max_parallel_runs must be")
+    assert ask.asked[3][0].startswith("Not saved: max_parallel_runs must be")
 
 
 def test_no_answer_to_the_first_question_means_nothing_can_ask():
@@ -202,7 +238,7 @@ def test_no_answer_to_the_first_question_means_nothing_can_ask():
 
 
 def test_the_command_opens_the_menu_where_hermes_can_ask(saved_file):
-    out = handler(ask_choice=Asker("runs_per_task", "2", settings.EXIT))("settings")
+    out = handler(ask_choice=Asker("runs", "runs_per_task", "2"))("settings")
     assert "runs_per_task: 3 → 2" in out
 
 
@@ -217,6 +253,13 @@ def test_without_a_prompt_the_command_prints_the_settings_and_the_usage(ctx):
                                       "settings reset a b"])
 def test_an_incomplete_or_unknown_settings_command_gets_the_usage(request_):
     assert handler()(request_) == settings.USAGE
+
+
+def test_set_through_the_command_says_one_run_skips_robustness(saved_file):
+    out = handler()("settings set runs_per_task 1")
+    assert out.splitlines()[-1] == ("Note: skips Robustness, which compares at least two "
+                                    "runs of a task.")
+    assert "Note:" not in handler()("settings set runs_per_task 2")
 
 
 def test_set_show_and_reset_through_the_command(saved_file):

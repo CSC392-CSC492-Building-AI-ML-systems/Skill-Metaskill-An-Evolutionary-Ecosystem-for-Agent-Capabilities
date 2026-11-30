@@ -415,6 +415,17 @@ def test_a_dependency_without_a_command_shows_what_to_do(monkeypatch):
     assert "Not installed: scanner (run `hermes plugins enable x` in a terminal)" in out
 
 
+def test_docker_that_is_installed_but_stopped_is_not_called_not_installed(monkeypatch):
+    module = types.ModuleType("metaskill.evaluate")
+    module.evaluate_skill = lambda target, **kwargs: {"dependencies": [
+        {"package": "Docker", "install_command": "", "install_url": "", "installed": True,
+         "reason": "Docker is not usable: error during connect"}]}
+    monkeypatch.setitem(sys.modules, "metaskill.evaluate", module)
+    out = tools.make_command_handler(FakeCtx())("evaluate x")
+    assert "Not running or not reachable: Docker (Docker is not usable: error during connect)" in out
+    assert "Not installed" not in out
+
+
 def test_an_unreadable_skill_is_still_found_by_its_folder(hermes_skills):
     folder = hermes_skills / "devops" / "deploy"
     folder.mkdir(parents=True)

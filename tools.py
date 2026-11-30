@@ -409,8 +409,10 @@ def _settings(rest, ctx):
             return settings.show()
         if action == "set" and len(words) == 3:
             old, new = settings.set_value(words[1], words[2])
-            return (f"{words[1]}: {old} \u2192 {new}. Saved in {settings.settings_file()}"
+            text = (f"{words[1]}: {old} \u2192 {new}. Saved in {settings.settings_file()}"
                     if old != new else f"{words[1]} is already {new}.")
+            cost = settings.note_for(words[1])  # e.g. runs_per_task 1 skips Robustness
+            return f"{text}\nNote: {cost}." if cost else text
         if action == "reset" and len(words) <= 2:
             name = words[1] if len(words) == 2 else None
             done = settings.reset(name)
@@ -635,7 +637,9 @@ def _summary(result, paths=()):
     lines += [f"Warning: {warning}" for warning in result.get("warnings", [])]
     for missing in result.get("dependencies", []):
         how = missing["install_command"] or missing["install_url"] or missing.get("reason")
-        lines.append(f"Not installed: {missing['package']}" + (f" ({how})" if how else ""))
+        # Installed but not usable (Docker not started): installing it again would not help.
+        label = "Not running or not reachable" if missing.get("installed") else "Not installed"
+        lines.append(f"{label}: {missing['package']}" + (f" ({how})" if how else ""))
     if result.get("unresolved"):
         lines.append(f"Unresolved: {len(result['unresolved'])}")
     lines += _saved(result.get("artifacts", []))

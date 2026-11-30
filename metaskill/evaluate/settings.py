@@ -71,6 +71,21 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("sandbox_disk", "size", "size of each run's folder, e.g. 16m"),
 )
 BY_NAME = {s.name: s for s in SETTINGS}
+# What a value costs, shown next to it in the menu and in `show`.
+VALUE_NOTES: dict[tuple[str, Any], str] = {
+    ("runs_per_task", 1): "skips Robustness, which compares at least two runs of a task",
+}
+# The menu's groups (value, label, settings). Hermes numbers a picker's rows 1 to 9 only, and
+# adds an "Other" row of its own, so no list the menu shows may hold more than
+# MAX_MENU_OPTIONS; the settings are split so that every one fits.
+MAX_MENU_OPTIONS = 8
+MENU_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("runs", "Task runs", ("runs_per_task", "max_parallel_runs", "prewarm_agents",
+                           "agent_max_iterations", "agent_timeout", "sandbox_disk")),
+    ("models", "Models and judge", ("agent_model", "agent_provider", "judge_model",
+                                    "judge_provider", "judge_retries", "judge_max_chars")),
+    ("reports", "Safety and reports", ("safety_tier", "output_max_chars", "output_dir")),
+)
 NOT_SETTINGS = {
     "weights": ("the weights of overall are a team decision (docs/evaluate.md, open question "
                 "3), so they are set only in a --config file"),
@@ -275,9 +290,24 @@ def show(path: Path | None = None) -> str:
 
 def _line(item: Setting, saved: dict[str, Any], base: dict[str, Any]) -> str:
     if item.name in saved:
-        return (f"{item.name}: {shown(item, saved[item.name])} "
+        line = (f"{item.name}: {shown(item, saved[item.name])} "
                 f"(saved; default {shown(item, base[item.name])})")
-    return f"{item.name}: {shown(item, base[item.name])} (default)"
+    else:
+        line = f"{item.name}: {shown(item, base[item.name])} (default)"
+    note = VALUE_NOTES.get((item.name, saved.get(item.name, base[item.name])))
+    return f"{line}; {note}" if note else line
+
+
+def note_for(name: str, path: Path | None = None) -> str:
+    """What the setting's current value costs (VALUE_NOTES), or ""."""
+    item = setting(name)
+    saved, _ = load_saved(path or settings_file())
+    return VALUE_NOTES.get((item.name, saved.get(item.name, defaults()[item.name])), "")
+
+
+def _value_label(item: Setting, value: Any) -> str:
+    note = VALUE_NOTES.get((item.name, value))
+    return f"{shown(item, value)} ({note})" if note else shown(item, value)
 
 
 # --- The menu ------------------------------------------------------------------
@@ -287,30 +317,47 @@ Ask = Callable[[str, list], Any]
 
 
 def menu(ask: Ask, path: Path | None = None) -> str | None:
-    """The settings menu: pick a setting, then its new value, which is saved at once; then
-    the setting menu again, until Exit, a cancel or a timeout. Returns what to print, or
-    None if the very first question got no answer (nothing can ask here): the caller then
-    prints the settings and the usage instead."""
+    """The settings menu: pick a group, then a setting in it, then its new value, which is
+    saved at once; then that group's settings again. Back goes up one list, and Exit (in
+    the group list), a cancel or a timeout ends it. Returns what to print, or None if the
+    very first question got no answer (nothing can ask here): the caller then prints the
+    settings and the usage instead."""
     path = path or settings_file()
     changes: list[str] = []
-    note, first = "", True
+    note, first, group = "", True, None
     while True:
         saved, _ = load_saved(path)
         base = defaults()
-        choices = [{"value": s.name, "label": _line(s, saved, base), "description": s.description}
-                   for s in SETTINGS]
-        choices.append({"value": EXIT, "label": "Exit"})
-        picked = ask(f"{note}Evaluate settings: pick one to change, or Exit.".strip(), choices)
-        if picked is None and first:
-            return None
-        first = False
-        if picked in (None, EXIT):
+        if group is None:
+            choices = [{"value": value, "label": _group_label(label, names, saved),
+                        "description": ", ".join(names)}
+                       for value, label, names in MENU_GROUPS]
+            choices.append({"value": EXIT, "label": "Exit"})
+            picked = ask(f"{note}What settings would you like to change?".strip(), choices)
+            if picked is None and first:
+                return None
+            first, note = False, ""
+            if picked in (None, EXIT):
+                break
+            group = picked
+            continue
+        label, names = next((g[1], g[2]) for g in MENU_GROUPS if g[0] == group)
+        choices = [{"value": n, "label": _line(BY_NAME[n], saved, base),
+                    "description": BY_NAME[n].description} for n in names]
+        choices += [{"value": BACK, "label": "Back"}, {"value": EXIT, "label": "Exit"}]
+        picked = ask(f"{note}{label}: which setting would you like to change?".strip(), choices)
+        note = ""
+        if picked in (None, EXIT):  # None: cancelled or timed out
             break
+        if picked == BACK:
+            group = None
+            continue
         item = BY_NAME[picked]
         current = saved.get(item.name, base[item.name])
-        options = [{"value": DEFAULT, "label": f"Default ({shown(item, base[item.name])})"}]
-        options += [{"value": str(v), "label": shown(item, v) + (" (current)" if v == current
-                                                                   else "")}
+        options = [{"value": DEFAULT,
+                    "label": f"Default ({_value_label(item, base[item.name])})"}]
+        options += [{"value": str(v), "label": _value_label(item, v) + (" (current)"
+                                                                         if v == current else "")}
                     for v in item.suggestions]
         if item.kind != "choice" and item.kind != "bool":
             options.append({"value": CUSTOM, "label": "Custom value"})
@@ -319,7 +366,6 @@ def menu(ask: Ask, path: Path | None = None) -> str | None:
         if answer is None:  # cancelled or timed out
             break
         if answer == BACK:
-            note = ""
             continue
         if answer == CUSTOM:
             changes.append(f"For a custom {item.name}, type: /metaskill settings set "
@@ -337,12 +383,18 @@ def menu(ask: Ask, path: Path | None = None) -> str | None:
             continue
         if old != new:
             changes.append(f"{item.name}: {old} → {new}")
-        note = f"Saved {item.name}: {old} → {new}. "
+        cost = note_for(item.name, path)
+        note = f"Saved {item.name}: {old} → {new}" + (f" ({cost})" if cost else "") + ". "
     edits = [c for c in changes if not c.startswith("For a custom")]
     lines = (["Settings changed:", *(f"  {c}" for c in edits), f"Saved in {path}"]
              if edits else ["No settings changed."])
     lines += [c for c in changes if c.startswith("For a custom")]
     return "\n".join(lines)
+
+
+def _group_label(label: str, names: tuple[str, ...], saved: dict[str, Any]) -> str:
+    count = sum(n in saved for n in names)
+    return f"{label} ({count} saved)" if count else label
 
 
 # --- What a run uses -----------------------------------------------------------

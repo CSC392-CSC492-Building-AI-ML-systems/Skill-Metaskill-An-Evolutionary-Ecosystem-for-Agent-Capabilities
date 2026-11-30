@@ -22,10 +22,15 @@ The settings `evaluate` and `rank` use, set once and saved, so the user does not
 
 `/metaskill settings` asks with Hermes' `ctx.ask_choice` (buttons on Telegram, Discord and Slack; a numbered list elsewhere; the clarify panel in the classic CLI, the TUI and Desktop):
 
-1. **Setting menu.** One entry per setting, `runs_per_task: 5 (saved; default 3)`, common ones first, then **Exit**.
-2. **Value menu.** **Default (value)**; suggested values where the range is small, the current one marked; **Custom value** for settings that take more than the suggestions; **Back**.
-3. A picked value is validated and **saved at once**, so a menu that is closed or times out loses nothing. The setting menu comes back, saying what was saved ("Saved runs_per_task: 3 → 5.") or why not.
-4. **Exit**, a cancel or a timeout ends the menu with the list of what changed.
+1. **Group menu.** "What settings would you like to change?": **Task runs**, **Models and judge**, **Safety and reports** (each with how many of its settings are saved, e.g. "Task runs (1 saved)"), then **Exit**.
+2. **Setting menu.** One entry per setting in the group, `runs_per_task: 5 (saved; default 3)`, then **Back** (to the groups) and **Exit**.
+3. **Value menu.** **Default (value)**; suggested values where the range is small, the current one marked; **Custom value** for settings that take more than the suggestions; **Back**.
+4. A picked value is validated and **saved at once**, so a menu that is closed or times out loses nothing. The group's setting menu comes back, saying what was saved ("Saved runs_per_task: 3 → 5.") or why not.
+5. **Exit**, a cancel or a timeout ends the menu with the list of what changed.
+
+The settings are grouped because Hermes' pickers number rows 1 to 9 only (the classic CLI gives the 10th row `0` and later rows no number) and add an "Other" row of their own. A single list of all 15 settings left the last ones without a number, so no list holds more than 8 options (`MAX_MENU_OPTIONS`); a test checks every list.
+
+A value with a cost says so where it is offered, in `show`, and after `set`: `runs_per_task` 1 reads "1 (skips Robustness, which compares at least two runs of a task)" (`VALUE_NOTES`; [evaluate-robustness.md](../evaluate-robustness.md)).
 
 **Custom value** ends the menu and prints the command to type, `/metaskill settings set agent_model <value>`: `ask_choice` returns only one of its options, so it cannot take a model name or a size. This is open question 1 of the ticket: a free-text prompt (`ctx.ask_text`) would be asked of Hermes upstream.
 
@@ -36,7 +41,7 @@ Where nothing can ask (an older Hermes without `ask_choice`, or one that answers
 | Setting | Default | Suggested in the menu |
 |---|---|---|
 | **Common** | | |
-| `runs_per_task` | 3 | 1, 2, 3, 5, 10 |
+| `runs_per_task` | 3 | 1 (skips Robustness), 2, 3, 5, 10 |
 | `max_parallel_runs` | 16 | 1, 2, 4, 8, 16 |
 | `prewarm_agents` | on | on, off |
 | `safety_tier` | static | static, deep |

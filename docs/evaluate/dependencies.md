@@ -30,6 +30,7 @@ def require_dependencies(sandbox: DockerSandbox | None = None) -> None: ...  # r
 | `required` | `True`: evaluate does not run without it. `False`: it runs with less |
 | `install_url` | Where to get it, when no command installs it |
 | `reason` | What is wrong, from the check |
+| `installed` | `True` when it is installed but cannot be used now (Docker not started, or on Linux no access to its socket), so the user starts it rather than installing it. The tool then shows it as "Not running or not reachable", not "Not installed" |
 
 | Situation (`DockerSandbox.check()`) | Listed | Required |
 |---|---|---|
