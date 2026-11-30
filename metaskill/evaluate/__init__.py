@@ -44,6 +44,7 @@ from .judge import (
     JUDGE_TASK, MAX_REASON_CHARS, Judge, JudgeCallFailed, JudgeError, JudgeUnavailable,
     TokenUsage, clean)
 from .models import (
+    NO_TASKS,
     ConfigError,
     Dimension,
     DimensionScore,
@@ -56,7 +57,7 @@ from .models import (
 # Under another name: `rank` here would hide the rank module.
 from .rank import Ranking, make_scores, markdown, table
 from .rank import rank as rank_results
-from . import cancel, host, settings
+from . import cancel, first_run, host, settings
 from .backoff import BackedOffLlm, Backoff
 from .runner import MEASURE, RunnerResult, report_dir, run_tasks, timestamp
 from .tasks import TaskError, load_tasks
@@ -95,12 +96,16 @@ def evaluate_skill(skill_path: str | Path, *, config_path: str | Path | None = N
                    output_path: str | Path | None = None, tasks_path: str | Path | None = None,
                    ctx: Any = None, agent: Any = None, sandbox: Any = None,
                    judges: Any = None, plan_id: str = "",
-                   settings_mode: str = "user") -> dict[str, Any]:
+                   settings_mode: str = "user", preview: bool = False) -> dict[str, Any]:
     """Score one skill, a folder or its SKILL.md, and write its report. With tasks_path,
     its tasks run first (real model calls). plan_id is recorded in the report (plans.py).
     settings_mode says which settings apply (SETTINGS_MODES): "user", the saved settings and
     then config_path's; "plan", config_path's only (a plan's config.json); "override", the
-    user's for a plan (--override); "fixed", never the saved settings (the Quality pilot)."""
+    user's for a plan (--override); "fixed", never the saved settings (the Quality pilot).
+    With preview, nothing runs: the response's `preview` says what the call would do."""
+    if preview:
+        return _preview([skill_path], config_path, output_path, tasks_path, ctx, plan_id,
+                        settings_mode)
     return _evaluate([skill_path], config_path, output_path, tasks_path, ctx, agent, sandbox,
                      judges, plan_id, settings_mode)
 
@@ -109,10 +114,13 @@ def rank_skills(skill_paths: list[str | Path], *, config_path: str | Path | None
                 output_path: str | Path | None = None, tasks_path: str | Path | None = None,
                 ctx: Any = None, agent: Any = None, sandbox: Any = None,
                 judges: Any = None, plan_id: str = "",
-                settings_mode: str = "user") -> dict[str, Any]:
+                settings_mode: str = "user", preview: bool = False) -> dict[str, Any]:
     """Score skills in one run, rank them and write their report. With tasks_path, every
     skill runs the same tasks. A skill that cannot be loaded is listed in `warnings`; the
-    others go on. settings_mode as for evaluate_skill."""
+    others go on. settings_mode and preview as for evaluate_skill."""
+    if preview:
+        return _preview(skill_paths, config_path, output_path, tasks_path, ctx, plan_id,
+                        settings_mode)
     return _evaluate(skill_paths, config_path, output_path, tasks_path, ctx, agent, sandbox,
                      judges, plan_id, settings_mode)
 
@@ -155,6 +163,93 @@ def _evaluate(paths: list[str | Path], config_path: str | Path | None,
                     _log.warning("metaskill: the task agent could not be closed", exc_info=True)
 
 
+class _Refused(Exception):
+    """A call that cannot start; `response` says why."""
+
+    def __init__(self, error: str):
+        super().__init__(error)
+        self.response = {"status": "error", "error": error}
+
+
+def _call_config(config_path: str | Path | None, output_path: str | Path | None,
+                 tasks_path: str | Path | None, settings_mode: str, ctx: Any,
+                 ) -> tuple[EvaluationConfig, dict[str, str], list[str]]:
+    """_config, with relative folders from the user's session. Raises _Refused."""
+    try:
+        config, sources, warnings = _config(config_path, output_path, tasks_path,
+                                            settings_mode)
+    except settings.SettingsError as e:  # the saved settings: names their file, not values
+        raise _Refused(str(e)) from None
+    except ConfigError as e:
+        # Its message names the setting and what it must be, never the value, so the user
+        # is told which setting to fix.
+        raise _Refused(f"config_path is not a valid evaluation config: "
+                       f"{clean(str(e), MAX_REASON_CHARS)}") from None
+    except (OSError, ValueError, TypeError, AttributeError):
+        # Not the exception's message: it may echo the file (tools.py), e.g. a JSON error.
+        raise _Refused("config_path is not a valid evaluation config") from None
+    # A relative folder means the user's session, not the gateway's own folder (tools.py).
+    session_cwd = getattr(ctx, "session_cwd", None)
+    if callable(session_cwd):
+        config.output_dir = Path(session_cwd()) / config.output_dir
+        if config.tasks_path is not None:
+            config.tasks_path = Path(session_cwd()) / config.tasks_path
+    return config, sources, warnings
+
+
+def _call_tasks(config: EvaluationConfig, paths: list[str | Path], plan_id: str,
+                ) -> list | None:
+    """The call's tasks, or None without a task file. Raises _Refused."""
+    if config.tasks_path is None:
+        return None
+    # A plan's tasks run only through the plan, which checks that they were approved
+    # (plans.ready). Checked here, as tasks_path can also come from the config file.
+    if not plan_id:
+        from . import plans
+
+        if plans.holds(config.tasks_path):
+            raise _Refused("this task file belongs to an evaluation plan, whose tasks run "
+                           "only once approved, by its ID or name: /metaskill evaluate "
+                           "<plan> or /metaskill rank <plan>; nothing was run")
+    try:
+        tasks = load_tasks(config.tasks_path)
+    except TaskError as e:  # names the file and the task: the user's own, not a skill's
+        raise _Refused(clean(f"tasks_path is not a usable task file: {e}",
+                             MAX_REASON_CHARS)) from None
+    inside = _task_files_in_skills(config.tasks_path, tasks, paths)
+    if inside:  # the with-skill agent would read the checks and expected answers
+        raise _Refused(clean(f"the task file must be outside every evaluated skill: "
+                             f"{inside} is inside one, so the skill's copy in the sandbox "
+                             f"would hold the answers; nothing was run", MAX_REASON_CHARS))
+    return tasks
+
+
+def _preview(paths: list[str | Path], config_path: str | Path | None,
+             output_path: str | Path | None, tasks_path: str | Path | None, ctx: Any,
+             plan_id: str, settings_mode: str) -> dict[str, Any]:
+    """What the call would do (first_run.preview), refused for what would refuse the call.
+    No agent, sandbox, judge or report folder is made."""
+    try:
+        config, _, warnings = _call_config(config_path, output_path, tasks_path,
+                                           settings_mode, ctx)
+        tasks = _call_tasks(config, paths, plan_id)
+    except _Refused as e:
+        return e.response
+    names: list[str] = []
+    for path in paths:
+        try:
+            names.append(clean(Skill.load(_folder(path)).name, MAX_REASON_CHARS))
+        except Exception as e:  # as in a run: one bad skill does not stop the others
+            warnings.append(clean(f"{path} could not be evaluated: {type(e).__name__}",
+                                  MAX_REASON_CHARS))
+    if not names:
+        return {"status": "error", "error": "no skill could be evaluated",
+                "warnings": warnings}
+    judge = _judge(ctx, config) is not None  # made, not called
+    return {"status": "ok", "preview": first_run.preview(names, config, tasks, judge),
+            "warnings": warnings}
+
+
 def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
                    output_path: str | Path | None, tasks_path: str | Path | None,
                    ctx: Any, agent: Any, sandbox: Any, judges: Any, plan_id: str,
@@ -162,52 +257,17 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
     from . import safety
 
     try:
-        config, sources, settings_warnings = _config(config_path, output_path, tasks_path,
-                                                     settings_mode)
-    except settings.SettingsError as e:  # the saved settings: names their file, not values
-        return {"status": "error", "error": str(e)}
-    except ConfigError as e:
-        # Its message names the setting and what it must be, never the value, so the user
-        # is told which setting to fix.
-        return {"status": "error", "error": f"config_path is not a valid evaluation config: "
-                                            f"{clean(str(e), MAX_REASON_CHARS)}"}
-    except (OSError, ValueError, TypeError, AttributeError):
-        # Not the exception's message: it may echo the file (tools.py), e.g. a JSON error.
-        return {"status": "error", "error": "config_path is not a valid evaluation config"}
-    # A relative folder means the user's session, not the gateway's own folder (tools.py).
-    session_cwd = getattr(ctx, "session_cwd", None)
-    if callable(session_cwd):
-        config.output_dir = Path(session_cwd()) / config.output_dir
-        if config.tasks_path is not None:
-            config.tasks_path = Path(session_cwd()) / config.tasks_path
+        config, sources, settings_warnings = _call_config(config_path, output_path,
+                                                          tasks_path, settings_mode, ctx)
+        tasks = _call_tasks(config, paths, plan_id)
+    except _Refused as e:
+        return e.response
 
-    tasks = None
     host_room: int | None = None  # how many sessions the host's memory holds (host.py)
-    # A plan's tasks run only through the plan, which checks that they were approved
-    # (plans.ready). Checked here, as tasks_path can also come from the config file.
-    if config.tasks_path is not None and not plan_id:
-        from . import plans
-
-        if plans.holds(config.tasks_path):
-            return {"status": "error",
-                    "error": "this task file belongs to an evaluation plan, whose tasks run "
-                             "only once approved, by its ID or name: /metaskill evaluate "
-                             "<plan> or /metaskill rank <plan>; nothing was run"}
     if config.tasks_path is None:
         # Nothing runs, so only what safety needs; Docker is not asked for.
         missing = safety.missing_dependencies()
     else:
-        try:
-            tasks = load_tasks(config.tasks_path)
-        except TaskError as e:  # names the file and the task: the user's own, not a skill's
-            return {"status": "error",
-                    "error": clean(f"tasks_path is not a usable task file: {e}", MAX_REASON_CHARS)}
-        inside = _task_files_in_skills(config.tasks_path, tasks, paths)
-        if inside:  # the with-skill agent would read the checks and expected answers
-            return {"status": "error",
-                    "error": clean(f"the task file must be outside every evaluated skill: "
-                                   f"{inside} is inside one, so the skill's copy in the sandbox "
-                                   f"would hold the answers; nothing was run", MAX_REASON_CHARS)}
         from . import dependencies
 
         sandbox = sandbox if sandbox is not None else _make_sandbox(config)
@@ -712,8 +772,7 @@ def _score(dimension: Dimension, skill: Skill, config: EvaluationConfig,
         if dimension in TASK_DIMENSIONS:
             if runs is None:
                 return DimensionScore(dimension, None, Status.SKIPPED, reason="Not scored",
-                                      detail=f"{dimension.value} needs task runs; no tasks "
-                                             "were given (tasks_path)")
+                                      detail=NO_TASKS)
             return scorer.score_runs(skill, config, runs)
         extra: dict[str, Any] = {"judge": judge} if dimension in JUDGED else {}
         if dimension in TASKED and task:
