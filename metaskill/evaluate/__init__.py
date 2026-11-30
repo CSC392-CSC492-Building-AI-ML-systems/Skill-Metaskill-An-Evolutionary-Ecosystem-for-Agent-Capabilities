@@ -44,6 +44,7 @@ from .judge import (
     JUDGE_TASK, MAX_REASON_CHARS, Judge, JudgeCallFailed, JudgeError, JudgeUnavailable,
     TokenUsage, clean)
 from .models import (
+    ConfigError,
     Dimension,
     DimensionScore,
     EvaluationConfig,
@@ -154,8 +155,13 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
 
     try:
         config = _config(config_path, output_path, tasks_path)
+    except ConfigError as e:
+        # Its message names the setting and what it must be, never the value, so the user
+        # is told which setting to fix.
+        return {"status": "error", "error": f"config_path is not a valid evaluation config: "
+                                            f"{clean(str(e), MAX_REASON_CHARS)}"}
     except (OSError, ValueError, TypeError, AttributeError):
-        # Not the exception's message: it may echo the file (tools.py).
+        # Not the exception's message: it may echo the file (tools.py), e.g. a JSON error.
         return {"status": "error", "error": "config_path is not a valid evaluation config"}
     # A relative folder means the user's session, not the gateway's own folder (tools.py).
     session_cwd = getattr(ctx, "session_cwd", None)

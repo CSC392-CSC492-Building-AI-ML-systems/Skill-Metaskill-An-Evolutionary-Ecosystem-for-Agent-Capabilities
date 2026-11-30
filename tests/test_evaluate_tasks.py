@@ -13,8 +13,10 @@ import pytest
 import metaskill.evaluate as evaluate
 from metaskill.evaluate import evaluate_skill, rank_skills
 from metaskill.evaluate.hermes_agent import HermesAgentUnavailable
-from metaskill.evaluate.models import (MAX_JUDGE_RETRIES, MAX_RUNS_PER_TASK, Dimension,
-                                       EvaluationConfig, Report, Status, Variant)
+from metaskill.evaluate.models import (MAX_AGENT_TIMEOUT, MAX_JUDGE_RETRIES, MAX_RUNS_PER_TASK,
+                                       ConfigError, Dimension, DimensionScore, EvaluationConfig,
+                                       Report, Status, Variant)
+from metaskill.evaluate.rank import make_scores
 from metaskill.evaluate.runner import AgentRun
 from metaskill.evaluate.sandbox import Problem
 from metaskill.evaluate.sandbox import RunFailed
@@ -742,6 +744,73 @@ def test_a_bad_setting_in_the_config_file_stops_before_any_run(tmp_path, harness
     result = evaluate_skill(make_skill(tmp_path, "s"), config_path=bad, output_path=tmp_path / "out",
                             tasks_path=harness.tasks)
     assert result["status"] == "error" and "not a valid evaluation config" in result["error"]
+    assert harness.agents == []
+
+
+@pytest.mark.parametrize("data, named", [
+    # Too large to wait on: 10**400 would overflow in float(), 1e10 when the process is waited on.
+    ({"agent_timeout": 10 ** 400}, "agent_timeout must be a number of seconds > 0 and at most 86400"),
+    ({"agent_timeout": 1e10}, "agent_timeout"),
+    ({"agent_timeout": MAX_AGENT_TIMEOUT + 1}, "agent_timeout"),
+    # Misspelled: it would otherwise be ignored, and its default used.
+    ({"runs_per_tasks": 30}, "unknown setting(s): 'runs_per_tasks'"),
+    ({"ABC-123": 1}, "a key that is not a setting name"),
+    # Falsy values that loaded as no task file, or as the current folder.
+    ({"tasks_path": False}, "tasks_path must be a file (non-empty text) or null"),
+    ({"tasks_path": ""}, "tasks_path"), ({"tasks_path": 5}, "tasks_path"),
+    ({"output_dir": ""}, "output_dir must be a folder"), ({"output_dir": 5}, "output_dir"),
+    ({"output_dir": None}, "output_dir"),
+    ({"safety_tier": []}, "safety_tier must be one of static, deep"),
+    ({"safety_tier": "thorough"}, "safety_tier"),
+    ({"weights": {"bogus": 1}}, "weights has an unknown dimension"),
+    ({"weights": {"safety": 10 ** 308, "quality": 10 ** 308}}, "the sum of the weights must be finite"),
+    ({"weights": {"safety": 10 ** 400}}, "weights[safety]"),
+])
+def test_bad_settings_are_config_errors_naming_the_setting(data, named):
+    with pytest.raises(ConfigError) as error:
+        EvaluationConfig.from_dict(data)
+    assert named in str(error.value)
+
+
+@pytest.mark.parametrize("data", [[1], "x", None, 3])
+def test_a_config_that_is_not_an_object_is_a_config_error(data):
+    with pytest.raises(ConfigError, match="must be a JSON object"):
+        EvaluationConfig.from_dict(data)
+
+
+def test_values_are_never_in_a_config_errors_message():
+    secret = "sk-live-0123456789abcdef"
+    for data in ({"judge_model": [secret]}, {"sandbox_disk": secret}, {"safety_tier": secret},
+                 {"weights": {"safety": secret}}, {"output_dir": [secret]}, {"agent_timeout": secret},
+                 {"runs_per_task": secret}, {secret: 1}):
+        with pytest.raises(ConfigError) as error:
+            EvaluationConfig.from_dict(data)
+        assert secret not in str(error.value)
+
+
+def test_large_finite_weights_are_summed_as_floats_as_overall_sums_them():
+    # 10**308 is a float, and so is the sum with 1.5: overall is a normal mean, not 0 or an error.
+    config = EvaluationConfig.from_dict({"weights": {"safety": 10 ** 308, "quality": 1.5}})
+    scores = {d: DimensionScore(d, 1.0, Status.OK) for d in Dimension}
+    assert make_scores(scores, config).overall == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("data", [
+    {"agent_timeout": MAX_AGENT_TIMEOUT}, {"tasks_path": None}, {"tasks_path": "evals/tasks.json"},
+    {"output_dir": "reports"}, {"safety_tier": "deep"}, EvaluationConfig().to_dict(),
+])
+def test_good_settings_still_load(data):
+    EvaluationConfig.from_dict(data)
+
+
+def test_the_user_is_told_which_setting_is_wrong(tmp_path, harness):
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"judge_max_chars": 100000.0}))
+    result = evaluate_skill(make_skill(tmp_path, "s"), config_path=bad, output_path=tmp_path / "out",
+                            tasks_path=harness.tasks)
+    assert result == {"status": "error", "error": (
+        "config_path is not a valid evaluation config: judge_max_chars must be an integer >= 1, "
+        "got a number with a decimal point")}
     assert harness.agents == []
 
 

@@ -33,6 +33,9 @@ MAX_PARALLEL_RUNS = 16
 # paid agent sessions or judge calls before anything is reported.
 MAX_RUNS_PER_TASK = 100
 MAX_JUDGE_RETRIES = 10
+# A day. Past it, waiting on a session's process overflows on some systems (a timeout of
+# 1e10 s raises OverflowError on Linux), and no task session needs longer.
+MAX_AGENT_TIMEOUT = 86_400.0
 SANDBOX_MEMORY = "512m"  # the sandbox's memory limit, which its run folder counts against
 
 
@@ -109,47 +112,74 @@ DEFAULT_WEIGHTS: Mapping[Dimension, float] = MappingProxyType({
 OVERALL_VERSION = "2"
 
 
+class ConfigError(ValueError):
+    """An EvaluationConfig setting that cannot be used. The message names the setting and
+    what it must be, never the value given, so evaluate can show it to the user: a config
+    file can hold anything, a pasted key included."""
+
+
+def _kind(value: Any) -> str:
+    """What a bad value is, for a message that must not repeat it."""
+    if isinstance(value, bool):
+        return "true or false"
+    if isinstance(value, (int, float)):
+        return ("a number" if isinstance(value, int) or math.isfinite(value)
+                else "a number that is not finite")
+    return {str: "text", list: "a list", dict: "an object", type(None): "null"}.get(
+        type(value), type(value).__name__)
+
+
 def check_weights(weights: Mapping[Dimension, float]) -> None:
-    """Raise ValueError unless every key is a Dimension, every weight is a number >= 0
+    """Raise ConfigError unless every key is a Dimension, every weight is a number >= 0
     and finite, one is above 0, and their sum is finite: overall divides by it."""
     # A config file's weights can be null or a list.
     if not isinstance(weights, Mapping):
-        raise ValueError(f"weights must be a mapping of dimension to weight, got {weights!r}")
+        raise ConfigError(f"weights must be a mapping of dimension to weight, got {_kind(weights)}")
+    total = 0.0
     for dimension, weight in weights.items():
         if not isinstance(dimension, Dimension):
-            raise ValueError(f"weights has an unknown dimension: {dimension!r}")
+            raise ConfigError(f"weights has an unknown dimension; the dimensions are "
+                              f"{', '.join(d.value for d in Dimension)}")
         # A weight from a JSON or YAML config can be text or true/false.
         if isinstance(weight, bool) or not isinstance(weight, (int, float)):
-            raise ValueError(f"weights[{dimension}] must be a number, got {weight!r}")
+            raise ConfigError(f"weights[{dimension}] must be a number, got {_kind(weight)}")
         try:
-            # An integer too large for a float passes the range check below, then overflows
-            # in overall's weight * value.
-            float(weight)
+            # As overall uses it: an integer too large for a float would overflow there.
+            weight = float(weight)
         except OverflowError:
-            raise ValueError(
-                f"weights[{dimension}] must be >= 0 and finite, got an integer too large") from None
+            raise ConfigError(f"weights[{dimension}] must be >= 0 and finite, "
+                              "got an integer too large") from None
         if not 0.0 <= weight < math.inf:
-            raise ValueError(
-                f"weights[{dimension}] must be >= 0 and finite, got {weight}")
-    total = sum(weights.values())
+            got = "a negative number" if weight < 0 else _kind(weight)
+            raise ConfigError(f"weights[{dimension}] must be >= 0 and finite, got {got}")
+        # Summed as floats, as overall sums them: two integer weights of 10**308 add up as
+        # integers, but to inf as floats, which made every overall 0.
+        total += weight
     if not total > 0:
-        raise ValueError("at least one weight must be above 0")
+        raise ConfigError("at least one weight must be above 0")
     if total == math.inf:
-        raise ValueError("the sum of the weights must be finite")
+        raise ConfigError("the sum of the weights must be finite")
 
 
 def _check_int(name: str, value: Any, low: int, high: int | None = None) -> None:
-    """Raise ValueError unless value is an integer (not a bool, float or text, as a JSON or
+    """Raise ConfigError unless value is an integer (not a bool, float or text, as a JSON or
     YAML config could give) from low to high."""
     if (type(value) is not int or value < low
             or (high is not None and value > high)):
         bounds = f">= {low}" if high is None else f"from {low} to {high}"
-        raise ValueError(f"{name} must be an integer {bounds}, got {value!r}")
+        # JSON gives 100000.0 for a number written with a decimal point.
+        got = ("a number with a decimal point" if isinstance(value, float) and math.isfinite(value)
+               else "a number out of range" if type(value) is int else _kind(value))
+        raise ConfigError(f"{name} must be an integer {bounds}, got {got}")
 
 
 def _check_str(name: str, value: Any) -> None:
     if not isinstance(value, str):
-        raise ValueError(f"{name} must be text, got {value!r}")
+        raise ConfigError(f"{name} must be text, got {_kind(value)}")
+
+
+# The shape of a setting's name, so a key is shown in an error only when it is one.
+_SETTING_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 
 def _check_unit(name: str, value: float) -> None:
@@ -272,24 +302,36 @@ class EvaluationConfig:
         for name in ("judge_provider", "judge_model", "agent_model", "agent_provider"):
             _check_str(name, getattr(self, name))
         if not isinstance(self.safety_tier, SafetyTier):
-            raise ValueError(f"safety_tier must be a SafetyTier, got {self.safety_tier!r}")
+            raise ConfigError(f"safety_tier must be one of "
+                              f"{', '.join(t.value for t in SafetyTier)}, got {_kind(self.safety_tier)}")
         if not isinstance(self.sandbox_disk, str) or not DISK_SIZE.fullmatch(self.sandbox_disk):
-            raise ValueError(
-                f"sandbox_disk must be a size like 16m, got {self.sandbox_disk!r}")
+            raise ConfigError(f"sandbox_disk must be a size like 16m, got {_kind(self.sandbox_disk)}")
         if size_bytes(self.sandbox_disk) >= size_bytes(SANDBOX_MEMORY):
             # The folder is in memory, so a larger one could never be filled.
-            raise ValueError(f"sandbox_disk must be under the sandbox's memory limit of "
-                             f"{SANDBOX_MEMORY}, got {self.sandbox_disk}")
+            raise ConfigError(f"sandbox_disk must be under the sandbox's memory limit of "
+                              f"{SANDBOX_MEMORY}")
+        if not isinstance(self.output_dir, Path) or not str(self.output_dir):
+            raise ConfigError("output_dir must be a folder")
+        if self.tasks_path is not None and not isinstance(self.tasks_path, Path):
+            raise ConfigError("tasks_path must be a file or null")
         _check_int("agent_max_iterations", self.agent_max_iterations, 1)
+        # Compared before float(): an integer such as 10**400 compares exactly, but would
+        # overflow in float().
         if (isinstance(self.agent_timeout, bool) or not isinstance(self.agent_timeout, (int, float))
-                or not 0 < self.agent_timeout < math.inf):  # False for NaN too
-            raise ValueError(
-                f"agent_timeout must be a number of seconds > 0, got {self.agent_timeout!r}")
+                or not 0 < self.agent_timeout <= MAX_AGENT_TIMEOUT):  # False for NaN too
+            numeric = (isinstance(self.agent_timeout, (int, float))
+                       and not isinstance(self.agent_timeout, bool))
+            raise ConfigError(
+                f"agent_timeout must be a number of seconds > 0 and at most "
+                f"{MAX_AGENT_TIMEOUT:g}, got "
+                # x == x is False for NaN only, and needs no float(), which 10**400 overflows.
+                + ("a number out of range" if numeric and self.agent_timeout == self.agent_timeout
+                   else _kind(self.agent_timeout)))
         # 600 and 600.0 are the same limit, so they must be the same in the hash.
         self.agent_timeout = float(self.agent_timeout)
         _check_int("max_parallel_runs", self.max_parallel_runs, 1, MAX_PARALLEL_RUNS)
         if not isinstance(self.prewarm_agents, bool):
-            raise ValueError(f"prewarm_agents must be true or false, got {self.prewarm_agents!r}")
+            raise ConfigError(f"prewarm_agents must be true or false, got {_kind(self.prewarm_agents)}")
         check_weights(self.weights)
 
     def hash(self) -> str:
@@ -346,18 +388,40 @@ class EvaluationConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> EvaluationConfig:
+        """A config from parsed JSON. Raises ConfigError, naming the setting, for anything
+        it cannot use: a misspelled setting too, which would otherwise be its default."""
+        if not isinstance(data, dict):
+            raise ConfigError(f"an evaluation config must be a JSON object, got {_kind(data)}")
+        known = {f.name for f in fields(cls)}
+        unknown = sorted(k for k in data if k not in known)
+        if unknown:
+            # A name is shown only if it looks like one: a key can be a pasted value.
+            names = [repr(k) if isinstance(k, str) and _SETTING_NAME.fullmatch(k)
+                     else "a key that is not a setting name" for k in unknown]
+            raise ConfigError(f"unknown setting(s): {', '.join(names)}; the settings are "
+                              f"{', '.join(sorted(known))}")
+        tier = data.get("safety_tier", SafetyTier.STATIC.value)
+        if not isinstance(tier, str) or tier not in {t.value for t in SafetyTier}:
+            raise ConfigError(f"safety_tier must be one of "
+                              f"{', '.join(t.value for t in SafetyTier)}, got {_kind(tier)}")
+        output_dir = data.get("output_dir", "evaluation-reports")
+        if not isinstance(output_dir, str) or not output_dir:
+            raise ConfigError(f"output_dir must be a folder (non-empty text), got {_kind(output_dir)}")
+        tasks_path = data.get("tasks_path")
+        if tasks_path is not None and (not isinstance(tasks_path, str) or not tasks_path):
+            raise ConfigError(f"tasks_path must be a file (non-empty text) or null, "
+                              f"got {_kind(tasks_path)}")
         config = EvaluationConfig(
             runs_per_task=data.get("runs_per_task", 3),
             judge_provider=data.get("judge_provider", ""),
             judge_model=data.get("judge_model", ""),
             judge_retries=data.get("judge_retries", 1),
             judge_max_chars=data.get("judge_max_chars", 100_000),
-            safety_tier=SafetyTier(
-                data.get("safety_tier", SafetyTier.STATIC.value)),
+            safety_tier=SafetyTier(tier),
             output_max_chars=data.get("output_max_chars", 2000),
             sandbox_disk=data.get("sandbox_disk", "16m"),
-            output_dir=Path(data.get("output_dir", "evaluation-reports")),
-            tasks_path=Path(data["tasks_path"]) if data.get("tasks_path") else None,
+            output_dir=Path(output_dir),
+            tasks_path=Path(tasks_path) if tasks_path is not None else None,
             agent_model=data.get("agent_model", ""),
             agent_provider=data.get("agent_provider", ""),
             agent_max_iterations=data.get("agent_max_iterations", DEFAULT_AGENT_MAX_ITERATIONS),
@@ -368,8 +432,11 @@ class EvaluationConfig:
         if "weights" in data:
             weights = data["weights"]
             if not isinstance(weights, Mapping):
-                raise ValueError(
-                    f"weights must be a mapping of dimension to weight, got {weights!r}")
+                raise ConfigError(
+                    f"weights must be a mapping of dimension to weight, got {_kind(weights)}")
+            if any(d not in {dim.value for dim in Dimension} for d in weights):
+                raise ConfigError(f"weights has an unknown dimension; the dimensions are "
+                                  f"{', '.join(d.value for d in Dimension)}")
             config.weights = {Dimension(d): w for d, w in weights.items()}
             config.__post_init__()
         return config

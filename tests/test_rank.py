@@ -137,7 +137,7 @@ def test_unknown_weights_set_after_the_config_was_made_are_refused(call):
 
 
 def test_text_weight_from_a_config_file_is_a_clear_error():
-    with pytest.raises(ValueError, match="must be a number, got '4'"):
+    with pytest.raises(ValueError, match="must be a number, got text"):
         EvaluationConfig.from_dict({"weights": {"safety": "4"}})
 
 
