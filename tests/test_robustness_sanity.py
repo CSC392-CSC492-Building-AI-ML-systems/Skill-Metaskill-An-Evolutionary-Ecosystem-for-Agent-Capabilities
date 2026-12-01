@@ -90,9 +90,10 @@ def test_passing_every_run_does_not_saturate_output_or_method():
 def test_neither_variant_is_pinned_near_the_ceiling(variant):
     # Version 2 scored these runs 0.973 with the skill and 0.970 without: a skill's
     # Robustness said little beyond "it passed". Whether the skill beats its baseline on
-    # recorded runs is the agent's doing, not the formula's (with the skill ahead in 17 of
-    # 21 recorded evaluations, under version 2 and 3 alike), so it is not asserted here;
-    # the design tests below check that the formula can tell the two apart.
+    # recorded runs is the agent's doing, not the formula's (the skill is ahead in 13 of 14
+    # recorded Opus evaluations and 8 of 11 Haiku ones, under version 2 and 3 alike), so it
+    # is not asserted here; the design tests below check that the formula can tell the two
+    # apart.
     assert scored(variant).value < 0.95
 
 

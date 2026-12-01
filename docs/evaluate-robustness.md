@@ -23,40 +23,30 @@ in `[0, 1]`:
 | Method | `seq(tools_i, tools_j)` over each call's tool name and the programs and files it names, or call-count agreement when the agent records no tool calls | Passing by very different routes |
 
 Output and method compare **what the run did** more than how the agent worded it (MET-74,
-`robustness_version` 3). Version 1 compared a line diff of the replies and of the whole
-transcripts; on `ab-test-readout` that held Robustness near 0.67 for a skill whose
-readouts were identical every run, and moved it by ±0.03 with the wording of the prose
-(SD 0.018 across 11 evaluations), enough to reorder skills on `overall`. Version 2,
-rescored from the logs of all 16 `claude-opus-5-5` evaluations at 3 runs per task, gives
-0.981 with an SD of 0.014; with `claude-haiku-5-5`, 0.93 with an SD of about 0.045, most
-of it from Haiku's own variation (a with-skill run that sometimes fails, tools used in a
-different order).
+`robustness_version` 3). The formula has had three versions; §6 gives how each was
+measured and the results.
 
-A first version 2 compared JSON files exactly and tool calls with their arguments, and was
-**noisier** than version 1 (Opus SD 0.040): every model rounds the same p-value
-differently from run to run (`0.0163`, `0.016341`, `0.03235`), and two runs almost never
-write a command or a script the same way. Both are now compared more loosely (below).
-
-Version 2 then went too far the other way, and **inflated** the score. Its output term
-compared only the produced files, and on `ab-test-readout` the only file is
-`readout.json`, whose three values are exactly what the checks assert: any two passing
-runs agreed on it, so output was 1.00 on every task that passed. Its method term compared
-tool names only, and every run used just `terminal` and `write_file`. On the 21 recorded
-Opus evaluations, the same runs scored 0.655 under version 1 and 0.957 under version 2;
-none of the rise came from the agent. The skill's baseline, scored the same way, came to
-0.923, and Robustness said little beyond "it passed".
-
-Version 3 keeps the loose comparisons and gives each term back something to measure: the
-reply is half of output, and method compares each call's programs and files as well as its
-tool (below). On the same 21 evaluations: 0.879 with the skill (SD 0.045, most of it a
-change in the agent's behaviour between the two evenings; SD 0.005 over the last five, as
-under version 2) and 0.852 for the baseline. The skill is ahead of its baseline in 17 of
-21 evaluations, as under version 2: on these tasks Opus is nearly as consistent without
-the skill, which is the agent's doing, not the formula's.
-`tests/test_robustness_sanity.py` checks the formula itself: on recorded runs, neither
-variant sits near the ceiling, and the scores move only with `ROBUSTNESS_VERSION`; on
-designed runs, a steady skill beats a baseline that reaches the same readout another way
-each time, and the same readout alone does not earn full marks.
+- **Version 1** (main before MET-74) compared a line diff of the replies and of the whole
+  transcripts. It measured mostly prose and noise: one changed word made a whole
+  paragraph differ, and every transcript holds the prompt, the Hermes header, the reply
+  again and `ls -la` timestamps. On `ab-test-readout` it held Robustness near 0.67 for a
+  skill whose readouts were identical every run, and moved it with the wording (Opus SD
+  0.016).
+- **Version 2** compared the work instead, and changed twice under the one label. First
+  it compared JSON files exactly and tool calls whole, with their arguments, which was
+  **noisier** than version 1: every model rounds the same p-value differently from run to
+  run (`0.0163`, `0.016341`, `0.03235`), and no two runs write a command alike. Then it
+  compared numbers within a tolerance and tools by name only, which **inflated** the
+  score. On `ab-test-readout` the only produced file is `readout.json`, whose three values
+  are exactly what the checks assert, so any two passing runs agreed on it (output 1.00 on
+  every task that passed), and every run used only `terminal` and `write_file`. Opus
+  scored 0.977 and its baseline 0.966: Robustness said little beyond "it passed".
+- **Version 3** keeps version 2's loose comparisons and gives each term back something to
+  measure: the reply is half of output, compared word by word, and method compares each
+  call's programs and files as well as its tool (below). Opus scores 0.916 with an SD of
+  0.005, the lowest of the three versions, ahead of its baseline in 13 of 14 evaluations;
+  Haiku 0.846 (SD 0.039, from its own variation: a with-skill run that sometimes fails,
+  tools used in a different order).
 
 - **Output** is the files each run produced (`RunnerResult.produced`): the runner reads
   the copy of the run's folder it makes for the judges, before any check runs, and keeps
@@ -233,19 +223,20 @@ output and method were compared on (produced files or replies; tool calls or cal
 2. **Method without transcripts. Closed (MET-74).** Comparing whole transcripts did add
    noise: every one of 175 `ab-test-readout` transcripts held the final reply (counting the
    output's wording twice), 35 held `ls -la` timestamps, and all held the prompt and the
-   Hermes header, which only diluted the score. Method now compares the names of the tools
-   called, in order (§1); call counts remain the fallback for an agent that records no
-   tool calls.
+   Hermes header, which only diluted the score. Method now compares the tool calls, in
+   order, by name, program and file (§1); call counts remain the fallback for an agent
+   that records no tool calls.
 3. **Long outputs. Closed (MET-74).** Output now compares the files the run produced (§1).
    Changing the measure alone (a word diff of the reply, a tool-name sequence) raised the
    level but left the SD where it was (0.017 against 0.015); comparing the work removed
    most of it. Parsing the files out of the transcript does not work: only 60 of 175 runs
    wrote theirs with `write_file`, the rest through the terminal, and as a proxy it
    doubled the SD, to 0.040, so the runner reads them from the run's folder.
-4. **Run count.** Three runs give three pairs. On `ab-test-readout`, 5 runs per task cut
-   the SD by about 35% whatever the terms, at about 67% more task runs (with and without
-   the skill). The default stays 3; the settings menu marks 5 as recommended, for
-   ranking skills whose scores are close.
+4. **Run count.** Three runs give three pairs, five give ten. On `ab-test-readout` with
+   Opus, under version 3, 5 runs per task cut the SD between evaluations by 33%, from
+   0.006 to 0.004, at 67% more task runs (with and without the skill); the baseline's SD
+   falls by the same share (§6). The default stays 3; the settings menu marks 5 as
+   recommended, for ranking skills whose scores are close.
 5. **How strict file comparison is. Closed (MET-74).** Exact matching scored correct
    readouts as different whenever the model rounded a number differently, and made the
    output term swing (SD 0.130 across 5 Opus evaluations). Numbers now agree within one
@@ -255,5 +246,65 @@ output and method were compared on (produced files or replies; tool calls or cal
    compared whole, gave 0.31–0.56 on Opus runs that passed every time (SD 0.088): no two
    runs write a command alike. Names alone gave 0.82–1.00 but told nothing apart on a
    skill that uses only the terminal, and scored the baseline as consistent as the skill.
-   Version 3 compares names, programs and files (§1): 0.90–0.98 on the latest Opus
-   evaluations, with "same tool, different approach" told apart in part.
+   Version 3 compares names, programs and files (§1): the method term is 0.92–0.99 on
+   Opus (SD 0.020) and 0.66–0.85 on Haiku, with "same tool, different approach" told
+   apart in part.
+7. **The reply's weight in output.** It is half the term whenever files were produced.
+   Counting only the files the checks do not grade would be exact, but a task file cannot
+   say which those are (an `exit_code` check is any command); a `deliverables` field per
+   task would let it.
+
+## 6. Validation (MET-74)
+
+**Method.** Every `ab-test-readout` evaluation whose run logs were kept (14 with
+`claude-opus-5-5`, 11 with `claude-haiku-5-5`, 3 runs per task, 5 tasks, with and without
+the skill: 750 runs) was rescored offline under each formula version, from the code at
+`4ab189a` (version 1), `6ec2d79` (version 2) and this branch (version 3). Each run's
+reply, tool calls and verdict come from its log; its `readout.json` is the last readout
+the transcript shows (written, printed back, or quoted in the reply). That is a proxy the
+runner does not use (open question 3), so it was checked: wherever a report was written by
+the formula being rescored, the rescored value matches the reported one to three decimals
+(version 1: 6 Haiku reports; version 2: 5 Opus reports; version 3: 4 Opus reports). The
+baseline runs are scored as if they were the skill's, which no report does, to see
+whether the formula tells a consistent skill from the agent on its own.
+
+**Results**, mean over evaluations (SD between evaluations):
+
+| | Version 1 | Version 2 | Version 3 |
+|---|---|---|---|
+| Opus, with the skill | 0.673 (0.016) | 0.977 (0.010) | **0.916 (0.005)** |
+| Opus, baseline | 0.657 | 0.966 | 0.904 |
+| Opus, skill ahead of baseline | 10 of 14 | 13 of 14 | 13 of 14 |
+| Haiku, with the skill | 0.642 (0.035) | 0.940 (0.042) | **0.846 (0.039)** |
+| Haiku, baseline | 0.620 | 0.884 | 0.805 |
+| Haiku, skill ahead of baseline | 9 of 11 | 8 of 11 | 8 of 11 |
+| Haiku, the 9 evaluations that passed every run | 0.655 (0.023) | 0.959 (0.009) | 0.865 (0.008) |
+
+- Version 3 is the steadiest on Opus, and as steady as version 2 on Haiku; Haiku's
+  spread between evaluations comes from the two in which a with-skill run failed (0.764
+  each), not from the formula.
+- Version 3 sits about 0.06 (Opus) and 0.09 (Haiku) below version 2, with room above it:
+  under version 3 the output term is 0.69–0.73 on Opus, where version 2 gave 1.00.
+- The skill's lead over its baseline is small on Opus (+0.012) and larger on Haiku
+  (+0.041), under versions 2 and 3 alike. On these tasks Opus is nearly as consistent
+  without the skill; the baseline even fails `too-small` the same way every run, which
+  is consistent by design.
+- **5 runs per task** (open question 4). Two Opus evaluations at 5 runs scored 0.920 and
+  0.916. Two values give no spread, so it was measured by resampling: every Opus
+  with-skill run of each task (14 evaluations at 3 runs and the 2 at 5, 52 runs a task)
+  was pooled, and 2,000 evaluations were drawn from the pool at each run count, `k` runs
+  a task without replacement. At 3 runs the SD is 0.0060, close to the 0.005 the 14 real
+  3-run evaluations show; at 5 runs it is 0.0040, 33% less. A 3-run evaluation lands
+  within ±0.01 of the mean 90% of the time, a 5-run one 99%. The baseline's SD falls by
+  the same share (0.0083 to 0.0055). The mean does not move (0.915): every pair is
+  weighted alike, whatever the run count.
+- Scoring takes about 4 ms per evaluation under version 3 (0.3 ms under version 2, 0.6 ms
+  under version 1).
+
+`tests/test_robustness_sanity.py` keeps the formula honest from here: on one recorded Opus
+evaluation (`tests/fixtures/robustness/ab-test-readout-opus.json`) neither variant scores
+0.95 or more and output is not saturated, and the scores are pinned per
+`ROBUSTNESS_VERSION`, so a formula change that moves them fails until the version is
+bumped; on designed runs, a steady skill beats a baseline that reaches the same readout
+another way each time by at least 0.1, and the same readout alone does not earn full
+marks.

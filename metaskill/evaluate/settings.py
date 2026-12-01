@@ -88,8 +88,9 @@ VALUE_NOTES: dict[tuple[str, Any], str] = {
     ("runs_per_task", 1): "skips Robustness, which compares at least two runs of a task",
 }
 # A value the menu marks "(recommended)" though it is not the default. 5 runs per task cut
-# Robustness's spread between identical evaluations by about a third (MET-74), at about 67%
-# more task runs, so 3 stays the default and 5 is the choice for skills that rank close.
+# Robustness's spread between identical evaluations by 33% (SD 0.006 to 0.004 with Opus,
+# robustness_version 3; MET-74), at 67% more task runs, so 3 stays the default and 5 is the
+# choice for skills that rank close.
 RECOMMENDED: dict[str, Any] = {"runs_per_task": 5}
 # The menu's groups (value, label, settings). Hermes numbers a picker's rows 1 to 9 only, and
 # adds an "Other" row of its own, so no list the menu shows may hold more than

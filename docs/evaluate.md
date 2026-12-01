@@ -251,7 +251,7 @@ Does the skill do its job? Run each test task with the skill and without it. Qua
 
 ### 3.2 Robustness
 
-Does the skill behave consistently? Run each task `n` times (default 3) and measure agreement between runs: the same pass/fail result, the spread of the quality scores, how alike the files the runs produced are (or, when they produced none, their replies, word by word), and how alike the runs' tool calls are. Wording and tool results are not compared: they vary between runs that do the same work. A skill that passes 3/3 or fails 3/3 with the same flaw is robust; one that passes 1/3 is not, even if its mean pass rate looks acceptable, and one that passes 3/3 by very different routes is less so. The method is in [evaluate-robustness.md](evaluate-robustness.md).
+Does the skill behave consistently? Run each task `n` times (default 3) and measure agreement between runs: the same pass/fail result, the spread of the quality scores, how alike the runs' output is (the files they produced and their replies, word by word), and how alike their tool calls are (each by tool, the programs it runs and the files it names). How a command is written, rounding within a small tolerance, and tool results are not compared: they vary between runs that do the same work. A skill that passes 3/3 or fails 3/3 with the same flaw is robust; one that passes 1/3 is not, even if its mean pass rate looks acceptable, and one that passes 3/3 by very different routes is less so. The method is in [evaluate-robustness.md](evaluate-robustness.md).
 
 ### 3.3 Clarity (LLM judge)
 
