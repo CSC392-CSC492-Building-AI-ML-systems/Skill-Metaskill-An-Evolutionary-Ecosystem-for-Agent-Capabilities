@@ -172,7 +172,7 @@ Example (abridged):
     "checks_version": "...",
     "clarity_rubric_version": "3",
     "overall_version": "2",
-    "robustness_version": "2"
+    "robustness_version": "3"
   },
   "skills": [{
     "name": "gcp-file-transfer",

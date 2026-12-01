@@ -5,8 +5,9 @@ The runner records two things per with-skill run, for robustness only and in mem
 
 - `produced_files`: the files the run added, changed or deleted in its folder, compared
   with the task's fixtures, each normalised so that formatting is not a difference.
-- `tool_sequence`: the names of the tools the session called, in order. Their arguments,
-  their results, the model's prose and the prompt are left out: they vary with wording,
+- `tool_sequence`: the tools the session called, in order, each by its name and the
+  programs and files its arguments name. How a command or script is written, the tools'
+  results, the model's prose and the prompt are left out: they vary with wording,
   rounding and timestamps, not with what the run did.
 
 Standard library only, and no sandbox: robustness imports this, and scoring needs neither.
@@ -17,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -42,6 +44,21 @@ IGNORED_FOLDERS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ru
 IGNORED_SUFFIXES = frozenset({".pyc", ".pyo"})
 
 MAX_TOOL_CALLS = 1000  # tool calls kept per run
+MAX_FEATURES_PER_CALL = 20  # run: and path: features kept per call, after its name
+
+# Where a call's arguments name a shell command, and where they name a file (_call_features).
+COMMAND_KEYS = frozenset({"command", "cmd"})
+PATH_KEYS = frozenset({"path", "paths", "file", "file_path", "filename", "target"})
+
+_HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+_SEGMENT = re.compile(r"[;&|\n()`]+")  # ;, &&, ||, |, newlines, subshells
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_WRAPPERS = frozenset({"sudo", "env", "time", "nohup", "exec", "command"})
+_VERSIONED = re.compile(r"^(python|pip|node)[\d.]*$")  # python3.12 and python are python
+_REDIRECT = re.compile(r"^\d*[<>]+&?")
+# A word naming a file: an extension, or a path with a slash in it.
+_FILE = re.compile(r"^[\w.~/-]*(?:\.[A-Za-z][A-Za-z0-9]{0,5}|/[\w.-]+)$")
 
 
 @dataclass(frozen=True)
@@ -86,12 +103,95 @@ def produced_files(workdir: Path, fixtures: Iterable[Path]) -> ProducedFiles:
     return found
 
 
-def tool_sequence(calls: Iterable[tuple[str, Any]]) -> list[str]:
-    """The names of the session's tools, in the order it called them. The arguments are
-    left out: two runs doing the same thing write their commands and code differently
-    (variable names, rounding, a `pwd` first), and comparing whole calls made almost no
-    two alike, so the method term swung between identical evaluations (MET-74)."""
-    return [str(name) for name, _ in list(calls)[:MAX_TOOL_CALLS]]
+def tool_sequence(calls: Iterable[tuple[str, Any]], root: str = "") -> list[str]:
+    """The session's tool calls in order, each as its tool's name followed by coarse
+    features of its arguments (_call_features): `run:<program>` for each program a command
+    runs, `path:<file>` for each file it names, relative to `root` (the run's folder, e.g.
+    /work). One flat sequence, so a pair that shares most of a call's features keeps most
+    of its credit.
+
+    Names alone (robustness_version 2) told nothing apart on a skill that only uses the
+    terminal: "python3 with scipy" and "cat, then a heredoc" were the same method, and a
+    baseline scored as consistent as the skill (MET-74). Whole arguments went the other
+    way: no two runs write a command or a script alike. Programs and paths are what a run
+    does with the terminal without how it spells it."""
+    sequence: list[str] = []
+    for name, arguments in list(calls)[:MAX_TOOL_CALLS]:
+        sequence.append(str(name))
+        sequence.extend(_call_features(arguments, root)[:MAX_FEATURES_PER_CALL])
+    return sequence
+
+
+def _call_features(arguments: Any, root: str) -> list[str]:
+    """`run:` and `path:` features of one call's arguments, in order, each once. Commands
+    are read from COMMAND_KEYS, paths from PATH_KEYS (a string or a list of them); anything
+    else (file contents, patterns, a script's body) is left out."""
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            return []
+    if not isinstance(arguments, dict):
+        return []
+    features: list[str] = []
+    for key in sorted(arguments, key=str):
+        value = arguments[key]
+        if key in COMMAND_KEYS and isinstance(value, str):
+            features += _command_features(value, root)
+        elif key in PATH_KEYS:
+            values = value if isinstance(value, list) else [value]
+            features += [f"path:{_relative(v.strip(), root)}" for v in values
+                         if isinstance(v, str) and v.strip()]
+    return list(dict.fromkeys(features))
+
+
+def _command_features(command: str, root: str) -> list[str]:
+    """The programs a shell command runs and the files it names. Heredoc bodies and
+    quoted strings (a script passed with -c, a message) are removed first: they are how
+    the run wrote its code, which varies. `cd` is left out: whether a run changes into the
+    folder it is already in is not a method."""
+    text = _QUOTED.sub(" ", _without_heredocs(command))
+    features: list[str] = []
+    for segment in _SEGMENT.split(text):
+        words = [w for w in segment.split() if w]
+        while words and (_ASSIGNMENT.match(words[0]) or words[0] in _WRAPPERS):
+            words.pop(0)
+        if not words:
+            continue
+        program = _VERSIONED.sub(r"\1", PurePosixPath(words[0]).name)
+        if not program or program == "cd":  # nor the folder it changes into
+            continue
+        features.append(f"run:{program}")
+        for word in words[1:]:
+            word = _REDIRECT.sub("", word)
+            if _FILE.match(word) and not word.startswith(("-", "/dev/")):
+                features.append(f"path:{_relative(word, root)}")
+    return features
+
+
+def _without_heredocs(command: str) -> str:
+    """The command without the bodies of its heredocs (`<<EOF ... EOF`)."""
+    kept: list[str] = []
+    ends: list[str] = []
+    for line in command.splitlines():
+        if ends:
+            if line.strip() == ends[0]:
+                ends.pop(0)
+            continue
+        kept.append(line)
+        ends = _HEREDOC.findall(line)
+    return "\n".join(kept)
+
+
+def _relative(path: str, root: str) -> str:
+    """`path` relative to root when it is inside it (`/work/a.json` and `./a.json` are
+    both `a.json`), else as given."""
+    root = root.rstrip("/")
+    if root and (path == root or path.startswith(root + "/")):
+        path = path[len(root):].lstrip("/") or "."
+    while path.startswith("./"):
+        path = path[2:]
+    return path or "."
 
 
 def _normalise(rel: str, data: bytes) -> ProducedFile:

@@ -9,20 +9,25 @@ For every pair of with-skill runs of a task, four agreements in [0, 1] are measu
 - outcome: both passed (1); both failed (0.5, up to 1 the more alike their failures, so
   repeating the same bug is consistent); one passed and one failed (0)
 - score: 1 - |score_i - score_j|
-- output: how alike the files the two runs produced are (trace.produced_files), path by
-  path: JSON key by key, numbers matching when within one unit of the less precise one's
-  last decimal place and no further apart than NUMBER_TOLERANCE; text by a line diff, so
-  code that changes counts. When neither run produced a file, a word diff of the two
-  replies instead.
-- method: how alike the two runs' sequences of tool names are (trace.tool_sequence: no
-  arguments, results or prose), or, for an agent that does not record them, how alike
-  their tool-call and model-call counts are
+- output: the mean of how alike the files the two runs produced are (trace.produced_files)
+  and how alike their replies are, word by word. Files path by path: JSON key by key,
+  numbers matching when within one unit of the less precise one's last decimal place and
+  no further apart than NUMBER_TOLERANCE; text by a line diff, so code that changes
+  counts. When neither run produced a file, the replies alone.
+- method: how alike the two runs' tool calls are, as a sequence of each call's tool name
+  and the programs and files it names (trace.tool_sequence: not how a command or script
+  is written, nor results or prose), or, for an agent that does not record them, how
+  alike their tool-call and model-call counts are
 
 The reply's wording, the tools' results (timestamps, clipped output), how a command or
 script is written and how a number is rounded all vary between runs that do the same thing,
-so none of them is compared where the work itself can be (MET-74). Exact comparisons made
-Robustness swing between identical evaluations: one run wrote a p-value as 0.0163, the next
-as 0.016341, and the same calculation was scripted differently each time.
+so none of them is compared exactly (MET-74). Exact comparisons made Robustness swing
+between identical evaluations: one run wrote a p-value as 0.0163, the next as 0.016341, and
+the same calculation was scripted differently each time. Comparing only the files and the
+tools' names (robustness_version 2) went too far the other way: a produced file is usually
+what the task's checks grade, so any two passing runs agreed on it, and with one or two
+tools every run looked alike; Robustness sat near 1 for the skill and its baseline alike.
+The reply stays in output and the programs and files in method for that reason (version 3).
 
 Output and method are compared only between runs with the same outcome. A pass and a
 failure are different results however alike their text or call counts, so such a pair
@@ -84,7 +89,7 @@ _METHOD_SIGNALS = (lambda m: m.tool_calls, lambda m: m.llm_calls)
 
 RunKey = tuple[str, int]  # (task_id, run)
 Files = Mapping[RunKey, ProducedFiles]  # what each run produced (RunnerResult.produced)
-Tools = Mapping[RunKey, list[str]]  # each run's tool names in order (RunnerResult.tool_sequences)
+Tools = Mapping[RunKey, list[str]]  # each run's tool calls in order (RunnerResult.tool_sequences)
 
 
 @dataclass(frozen=True)
@@ -211,10 +216,12 @@ def score_from_runs(results: Iterable[TestResult], *, runs_per_task: int | None 
     weakest = min(tasks, key=lambda t: (t.value, t.task_id))
     runs = tasks[0].runs
     compared = sum(t.compared for t in tasks)
-    output_source = _source(sum(t.file_pairs for t in tasks), compared, "produced files",
-                            "replies", "produced files, replies where neither run wrote one")
-    method_source = _source(sum(t.tool_pairs for t in tasks), compared, "tool names",
-                            "call counts", "tool names where recorded, otherwise call counts")
+    output_source = _source(sum(t.file_pairs for t in tasks), compared,
+                            "produced files and replies", "replies",
+                            "produced files and replies, replies alone where neither run "
+                            "wrote one")
+    method_source = _source(sum(t.tool_pairs for t in tasks), compared, "tool calls",
+                            "call counts", "tool calls where recorded, otherwise call counts")
     detail = (f"outcome {mean(t.outcome for t in tasks):.2f}, "
               f"score {mean(t.score for t in tasks):.2f}, "
               f"output {mean(t.output for t in tasks):.2f} (from {output_source}), "
@@ -247,12 +254,15 @@ def task_consistency(runs: list[TestResult], files: Files | None = None,
             continue
         compared += 1
         made_a, made_b = files.get(_key(a)) or {}, files.get(_key(b)) or {}
+        replies = _word_similarity(_output(a), _output(b))
         if made_a or made_b:
-            outputs.append(_files_agreement(made_a, made_b))
+            # The files are often exactly what the checks grade, so two passing runs agree
+            # on them almost by definition; the reply is what is left free to vary.
+            outputs.append((_files_agreement(made_a, made_b) + replies) / 2)
             file_pairs += 1
-        else:  # the reply is all either run left: compared word by word
-            outputs.append(_word_similarity(_output(a), _output(b)))
-        calls_a, calls_b = tools.get(_key(a)), tools.get(_key(b))  # tool names
+        else:  # the reply is all either run left
+            outputs.append(replies)
+        calls_a, calls_b = tools.get(_key(a)), tools.get(_key(b))
         if calls_a is not None and calls_b is not None:
             methods.append(_sequence_similarity(calls_a, calls_b))
             tool_pairs += 1

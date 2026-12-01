@@ -127,8 +127,11 @@ OVERALL_VERSION = "2"
 # Robustness from different versions does not compare, even with the same config hash.
 # 1: output a line diff of the replies, method a line diff of the transcripts.
 # 2: output the files the run produced (a word diff of the replies when neither run wrote
-#    one), method the sequence of tool calls (MET-74).
-ROBUSTNESS_VERSION = "2"
+#    one), method the sequence of tool calls (MET-74). Later in 2: numbers in JSON files
+#    within a tolerance, and method the tools' names only.
+# 3: output the produced files and the reply, averaged; method each call's tool name and
+#    the programs and files it names (MET-74: version 2 scored any two passing runs alike).
+ROBUSTNESS_VERSION = "3"
 
 
 class ConfigError(ValueError):

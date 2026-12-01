@@ -206,14 +206,23 @@ def test_runner_keeps_planned_tasks_and_with_skill_files_and_tool_calls(skill, r
     assert set(result.produced) == set(result.tool_sequences) == keys
     assert all(files == {"report.txt": ProducedFile(TEXT, "ok")}
                for files in result.produced.values())
-    # The tools' names in order: no arguments, so nothing a call carried is kept.
-    assert all(calls == ["read_file", "write_file"] for calls in result.tool_sequences.values())
+    # Each call's name and the files it names, relative to the run's folder (/work); not
+    # what it wrote, so nothing a call carried is kept.
+    assert all(calls == ["read_file", "path:/tmp/skill/SKILL.md", "write_file", "path:report.txt"]
+               for calls in result.tool_sequences.values())
 
 
-def test_robustness_follows_the_work_not_the_wording(skill, run_dir):
-    """MET-74: identical readouts worded differently are consistent; differing readouts
-    worded the same are not, so the change does not hide real inconsistency."""
+def test_robustness_weighs_the_work_more_than_the_wording(skill, run_dir):
+    """MET-74: identical readouts worded differently are nearly consistent; differing
+    readouts worded the same are less so, so wording does not hide real inconsistency. The
+    reply still counts (robustness_version 3): the readout is what the checks grade, so on
+    its own any two passing runs would agree on it."""
     counter = iter(range(1000))
+
+    def identical(prompt, skill, workdir):
+        (workdir / "readout.json").write_text('{"lift": 0.0163}', encoding="utf-8")
+        return AgentRun(output="The readout is written.", tool_calls=2,
+                        tool_sequence=[("write_file", '{"path": "readout.json"}')])
 
     def same_work(prompt, skill, workdir):
         n = next(counter)
@@ -229,12 +238,14 @@ def test_robustness_follows_the_work_not_the_wording(skill, run_dir):
                         tool_sequence=[("write_file", '{"path": "readout.json"}')])
 
     scores = {}
-    for name, act in (("same", same_work), ("varying", varying_work)):
+    for name, act in (("identical", identical), ("same", same_work),
+                      ("varying", varying_work)):
         result = run_tasks(skill, [task("a", checks=[file_check("readout.json")])],
                            FakeAgent(act), config=config(runs=3), run_dir=run_dir / name)
         scores[name] = robustness.score_from_runner(result, config(runs=3)).value
-    assert scores["same"] == 1.0
-    assert scores["varying"] <= 0.75  # output 0: every pair's readout differs
+    assert scores["identical"] == 1.0
+    assert scores["varying"] < scores["same"] < 1.0
+    assert scores["varying"] <= 0.875  # output 1/2: every pair's readout differs
 
 
 def test_produced_files_are_a_diff_against_the_fixtures_and_stay_out_of_the_report(
@@ -298,8 +309,8 @@ def test_runner_results_feed_the_robustness_scorer(skill, run_dir):
                        config=config(runs=3), run_dir=run_dir)
     dimension = robustness.score_from_runner(result, config(runs=3))
     assert dimension.status is Status.OK and dimension.value == 1.0
-    assert "(from produced files)" in dimension.detail
-    assert "(from tool names)" in dimension.detail
+    assert "(from produced files and replies)" in dimension.detail
+    assert "(from tool calls)" in dimension.detail
     assert "baseline outcome agreement 1.00" in dimension.detail  # context only
     # Evaluate's entry point (score_runs) scores the same runner result.
     assert robustness.score_runs(skill, config(runs=3), result) == dimension

@@ -19,11 +19,11 @@ in `[0, 1]`:
 |---|---|---|
 | Outcome | both passed: `1`; both failed: `0.5 + 0.5 × sim(reasons)`; one passed: `0` | Passing consistently; repeating the same bug |
 | Score | `1 − abs(score_i − score_j)` | Spread of partial credit (scoring.md) |
-| Output | the files the two runs produced, path by path; a word diff of the replies when neither produced one | Variance in what the skill produces, including code |
-| Method | `seq(tools_i, tools_j)` over the tools' names, or call-count agreement when the agent records no tool calls | Passing by very different routes |
+| Output | the mean of the files the two runs produced (path by path) and a word diff of their replies; the replies alone when neither produced a file | Variance in what the skill produces, including code |
+| Method | `seq(tools_i, tools_j)` over each call's tool name and the programs and files it names, or call-count agreement when the agent records no tool calls | Passing by very different routes |
 
-Output and method compare **what the run did**, not how the agent worded it (MET-74,
-`robustness_version` 2). Version 1 compared a line diff of the replies and of the whole
+Output and method compare **what the run did** more than how the agent worded it (MET-74,
+`robustness_version` 3). Version 1 compared a line diff of the replies and of the whole
 transcripts; on `ab-test-readout` that held Robustness near 0.67 for a skill whose
 readouts were identical every run, and moved it by ±0.03 with the wording of the prose
 (SD 0.018 across 11 evaluations), enough to reorder skills on `overall`. Version 2,
@@ -36,6 +36,27 @@ A first version 2 compared JSON files exactly and tool calls with their argument
 **noisier** than version 1 (Opus SD 0.040): every model rounds the same p-value
 differently from run to run (`0.0163`, `0.016341`, `0.03235`), and two runs almost never
 write a command or a script the same way. Both are now compared more loosely (below).
+
+Version 2 then went too far the other way, and **inflated** the score. Its output term
+compared only the produced files, and on `ab-test-readout` the only file is
+`readout.json`, whose three values are exactly what the checks assert: any two passing
+runs agreed on it, so output was 1.00 on every task that passed. Its method term compared
+tool names only, and every run used just `terminal` and `write_file`. On the 21 recorded
+Opus evaluations, the same runs scored 0.655 under version 1 and 0.957 under version 2;
+none of the rise came from the agent. The skill's baseline, scored the same way, came to
+0.923, and Robustness said little beyond "it passed".
+
+Version 3 keeps the loose comparisons and gives each term back something to measure: the
+reply is half of output, and method compares each call's programs and files as well as its
+tool (below). On the same 21 evaluations: 0.879 with the skill (SD 0.045, most of it a
+change in the agent's behaviour between the two evenings; SD 0.005 over the last five, as
+under version 2) and 0.852 for the baseline. The skill is ahead of its baseline in 17 of
+21 evaluations, as under version 2: on these tasks Opus is nearly as consistent without
+the skill, which is the agent's doing, not the formula's.
+`tests/test_robustness_sanity.py` checks the formula itself: on recorded runs, neither
+variant sits near the ceiling, and the scores move only with `ROBUSTNESS_VERSION`; on
+designed runs, a steady skill beats a baseline that reaches the same readout another way
+each time, and the same readout alone does not earn full marks.
 
 - **Output** is the files each run produced (`RunnerResult.produced`): the runner reads
   the copy of the run's folder it makes for the judges, before any check runs, and keeps
@@ -56,17 +77,33 @@ write a command or a script the same way. Both are now compared more loosely (be
     proportion.
   - a path only one run produced: `0`.
 
-  When **neither** run produced a file, the task's deliverable is the reply: the two
-  `TestResult.output`s are compared word by word (difflib's ratio over words, at most
-  5,000 each), without the ` (full log: …)` suffix the runner adds, as that path names
-  the run. A word diff, not a line diff: a reply is a few long paragraphs, and one changed
-  word made a whole paragraph count as different.
-- **Method** is the sequence of the tools each run called, by name
-  (`RunnerResult.tool_sequences`, `trace.tool_sequence`), in order. Arguments, tool results
-  (an `ls -la` with other timestamps, clipped output), the model's prose and the prompt are
-  left out: they vary between runs that do the same thing. `seq` is difflib's ratio over
-  the two sequences of names. The cost: "computed it in Python" and "used scipy" both use
-  the terminal tool and look the same (open question 6).
+  The two `TestResult.output`s (the replies) are compared word by word (difflib's ratio
+  over words, at most 5,000 each), without the ` (full log: …)` suffix the runner adds,
+  as that path names the run. A word diff, not a line diff: a reply is a few long
+  paragraphs, and one changed word made a whole paragraph count as different. When either
+  run produced a file, output is the mean of the files' agreement and the replies'; when
+  **neither** did, the reply is the deliverable, and output is the replies' agreement
+  alone. The reply stays in even when there are files because a produced file is often
+  exactly what the task's checks grade, so two passing runs agree on it almost by
+  definition, and output would only repeat the outcome term (version 2). Whether the
+  checks grade every file cannot be told from a task file (an `exit_code` check is any
+  command), so the reply is always counted.
+- **Method** is the sequence of the tools each run called, in order
+  (`RunnerResult.tool_sequences`, `trace.tool_sequence`), each call as its tool's name
+  followed by coarse features of its arguments: `run:<program>` for each program a shell
+  command runs, and `path:<file>` for each file the call names, relative to the run's
+  folder (`/work/readout.json` and `./readout.json` are both `readout.json`). Commands
+  are read from a `command` or `cmd` argument; files from `path`, `paths`, `file`,
+  `file_path`, `filename` or `target`, and from the words of a command that look like a
+  file. Heredoc bodies and quoted strings are removed from a command first, as are `cd`
+  and its folder, variable assignments, `sudo`/`env`/`time`-style wrappers and `/dev/`
+  redirections; `python3.12` and `python` are both `python`. What a call writes, the tools'
+  results (an `ls -la` with other timestamps, clipped output), the model's prose and the
+  prompt are left out: they vary between runs that do the same thing. At most 20 features
+  per call are kept. `seq` is difflib's ratio over the two flat sequences, so two calls
+  that share most of their features keep most of their credit: `cat experiment.csv`
+  then `python3 stats.py` and `head experiment.csv` then `awk … experiment.csv` agree in
+  part, where names alone called them the same.
   A run whose agent records no tool calls (`AgentRun.tool_sequence` is `None`) is
   compared on its counts instead: the mean over `tool_calls` and `llm_calls` of
   `(min + 1) / (max + 1)`, the same smoothing efficiency uses; a count not measured
@@ -153,7 +190,7 @@ output and method were compared on (produced files or replies; tool calls or cal
   (the diff against the fixtures, normalised, with its limits: 256 KB a file and 1 MB a
   run read as content, the rest as digests; 500 files) and `tool_sequence` (the calls,
   normalised). Standard library only.
-- The formula is versioned: `models.ROBUSTNESS_VERSION` (now `2`) is recorded in every
+- The formula is versioned: `models.ROBUSTNESS_VERSION` (now `3`) is recorded in every
   report as `robustness_version`, and shown in the Markdown report. Robustness, and so
   `overall`, from reports of different versions does not compare, even under the same
   config hash; a report without it was written by version 1.
@@ -177,6 +214,10 @@ output and method were compared on (produced files or replies; tool calls or cal
   from the judges' copy, before it is removed) and `RunnerResult.tool_sequences` (from
   `AgentRun.tool_sequence`, which `HermesAgent` fills from the session's messages).
 - Tests: [`tests/test_robustness.py`](../tests/test_robustness.py) on recorded results,
+  [`tests/test_robustness_sanity.py`](../tests/test_robustness_sanity.py) on the formula as
+  a whole (recorded runs of a real evaluation in
+  `tests/fixtures/robustness/ab-test-readout-opus.json`, with the scores each formula
+  version gives them, and designed runs a consistent skill must win),
   [`tests/test_trace.py`](../tests/test_trace.py) on the capture and normalisation,
   [`tests/test_runner.py`](../tests/test_runner.py) from a fake agent's runs through
   `score_from_runner`, and [`tests/test_evaluate_tasks.py`](../tests/test_evaluate_tasks.py)
@@ -186,7 +227,9 @@ output and method were compared on (produced files or replies; tool calls or cal
 ## 5. Open questions
 
 1. **Weights.** The four terms are equal. Outcome and score overlap for binary scores
-   (scoring.md); output and method overlap when the output is the work itself.
+   (scoring.md); output and method overlap when the output is the work itself; and the
+   produced files overlap with outcome when the checks grade them, which is why the reply
+   is half of output (§1).
 2. **Method without transcripts. Closed (MET-74).** Comparing whole transcripts did add
    noise: every one of 175 `ab-test-readout` transcripts held the final reply (counting the
    output's wording twice), 35 held `ls -la` timestamps, and all held the prompt and the
@@ -210,6 +253,7 @@ output and method were compared on (produced files or replies; tool calls or cal
    own check tolerance was the alternative; this needs nothing from the task file.
 6. **Tool names or tool calls for method. Closed (MET-74).** Calls with their arguments,
    compared whole, gave 0.31–0.56 on Opus runs that passed every time (SD 0.088): no two
-   runs write a command alike. Names give 0.82–1.00. "Same tool, different approach" is
-   not told apart; a graded comparison of the calls kept some of that, at SD 0.021
-   against 0.016.
+   runs write a command alike. Names alone gave 0.82–1.00 but told nothing apart on a
+   skill that uses only the terminal, and scored the baseline as consistent as the skill.
+   Version 3 compares names, programs and files (§1): 0.90–0.98 on the latest Opus
+   evaluations, with "same tool, different approach" told apart in part.

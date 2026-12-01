@@ -41,6 +41,12 @@ def as_json(content):
     return ProducedFile(JSON, content)
 
 
+def file_term(files, runs=None):
+    """The files' half of the output term. The runs' replies are identical (run()'s
+    default), so output is (files + 1) / 2."""
+    return 2 * task_consistency(runs or [run(1), run(2)], files).output - 1
+
+
 READOUT = {"readout.json": as_json('{"lift":0.0163,"significant":true}')}
 CALLS = ["terminal", "write_file"]  # tool names in order (trace.tool_sequence)
 
@@ -115,26 +121,38 @@ def test_tool_calls_decide_the_method_when_given():
     assert task_consistency(runs, tools=alike).method == 1.0
     different = task_consistency(runs, tools=apart)
     assert different.tool_pairs == 1 and different.method < 1.0
-    assert "method 1.00 (from tool names)" in score_from_runs(runs, tools=alike).detail
+    assert "method 1.00 (from tool calls)" in score_from_runs(runs, tools=alike).detail
 
 
-def test_the_same_tools_written_differently_are_the_same_method():
-    # MET-74: comparing whole calls made almost no two runs alike (one ran `pwd; ls` first,
-    # one rounded with round(p, 6), the other round(p, 4)), so only the tools' names are
-    # compared. The same tools in the same order, with other commands, results and replies,
-    # agree fully.
-    runs = [run(1, output="Lift is 1.63%, significant."),
-            run(2, output="The variant wins: +1.63 points, p < 0.05.")]
+def test_the_same_programs_and_files_written_differently_are_the_same_method():
+    # MET-74: comparing whole calls made almost no two runs alike (one rounded with
+    # round(p, 6), the other round(p, 4)), so a call is its tool, the programs it runs and
+    # the files it names, not how its command or script is written.
+    runs = [run(1), run(2)]
     one = tool_sequence([
-        ("terminal", json.dumps({"command": "pwd; ls; cat experiment.csv"})),
+        ("terminal", json.dumps({"command": "cd /work && cat experiment.csv"})),
         ("terminal", json.dumps({"command": "python3 - <<EOF\nprint(round(p, 6))\nEOF"})),
-        ("write_file", json.dumps({"path": "/work/readout.json", "content": "{}"}))])
+        ("write_file", json.dumps({"path": "/work/readout.json", "content": "{}"}))], "/work")
     two = tool_sequence([
-        ("terminal", json.dumps({"command": "cat experiment.csv"})),
-        ("terminal", json.dumps({"command": "python3 -c 'print(round(p, 4))'"})),
-        ("write_file", json.dumps({"path": "readout.json", "content": "{ }"}))])
-    assert one == two == ["terminal", "terminal", "write_file"]
+        ("terminal", json.dumps({"command": "cat ./experiment.csv"})),
+        ("terminal", json.dumps({"command": "python3.12 -c 'print(round(p, 4))'"})),
+        ("write_file", json.dumps({"path": "readout.json", "content": "{ }"}))], "/work")
+    assert one == two == ["terminal", "run:cat", "path:experiment.csv", "terminal",
+                          "run:python", "write_file", "path:readout.json"]
     assert task_consistency(runs, tools={("a", 1): one, ("a", 2): two}).method == 1.0
+
+
+def test_the_same_tool_used_another_way_is_a_different_method():
+    # Version 2 compared names only, so these were the same method: every step used the
+    # terminal. The programs and files tell them apart, in part.
+    python = tool_sequence([
+        ("terminal", json.dumps({"command": "cat experiment.csv"})),
+        ("terminal", json.dumps({"command": "python3 stats.py > readout.json"}))])
+    awk = tool_sequence([
+        ("terminal", json.dumps({"command": "head -5 experiment.csv"})),
+        ("terminal", json.dumps({"command": "awk -F, '{print $2}' experiment.csv | sort"}))])
+    method = task_consistency([run(1), run(2)], tools={("a", 1): python, ("a", 2): awk}).method
+    assert 0.3 < method < 0.75
 
 
 def test_different_tools_or_another_order_are_a_different_method():
@@ -152,29 +170,43 @@ def test_a_run_without_recorded_tool_calls_is_compared_on_call_counts():
     assert "from call counts" in score_from_runs(runs, tools=only_one).detail
     mixed = [run(1), run(2), run(3)]
     detail = score_from_runs(mixed, tools={("a", 1): CALLS, ("a", 2): CALLS}).detail
-    assert "tool names where recorded, otherwise call counts" in detail
+    assert "tool calls where recorded, otherwise call counts" in detail
 
 
 # --- Output: the files the run produced --------------------------------------------
 
 
-def test_identical_files_with_differently_worded_replies_agree_fully():
-    runs = [run(1, output="The variant lifted conversion by 1.63 points; significant."),
-            run(2, output="Readout written. Treatment beats control (p < 0.05).")]
+def test_identical_files_and_replies_agree_fully():
+    runs = [run(1), run(2)]
     files = {("a", 1): READOUT, ("a", 2): dict(READOUT)}
     task = task_consistency(runs, files)
     assert task.output == 1.0 and task.file_pairs == 1
     assert value(*runs, files=files, tools={("a", 1): CALLS, ("a", 2): CALLS}) == 1.0
-    assert "output 1.00 (from produced files)" in score_from_runs(runs, files=files).detail
+    assert ("output 1.00 (from produced files and replies)"
+            in score_from_runs(runs, files=files).detail)
+
+
+def test_identical_files_with_reworded_replies_still_count_the_reply():
+    # MET-74, version 3: the readout is what the checks grade, so two passing runs agree on
+    # it almost by definition. The reply is half the term; rewording costs only the words
+    # that changed, as a word diff.
+    reply = "The variant lifted conversion by 1.63 points and the result is significant"
+    close = "The variant lifted conversion by 1.63 points and the result is clearly significant"
+    other = "Readout written. Treatment beats control (p < 0.05)."
+    files = {("a", 1): READOUT, ("a", 2): dict(READOUT)}
+    near = task_consistency([run(1, output=reply), run(2, output=close)], files).output
+    far = task_consistency([run(1, output=reply), run(2, output=other)], files).output
+    assert 0.95 < near < 1.0
+    assert 0.5 <= far < 0.6  # the files agree; the replies share almost no words
 
 
 def test_different_file_contents_lower_the_output_key_by_key():
     runs = [run(1), run(2)]
     other = {"readout.json": as_json('{"lift":0.0263,"significant":true}')}
     # One of the two keys differs: half the readout agrees.
-    assert task_consistency(runs, {("a", 1): READOUT, ("a", 2): other}).output == 0.5
+    assert file_term({("a", 1): READOUT, ("a", 2): other}, runs) == 0.5
     both = {"readout.json": as_json('{"lift":0.0263,"significant":false}')}
-    assert task_consistency(runs, {("a", 1): READOUT, ("a", 2): both}).output == 0.0
+    assert file_term({("a", 1): READOUT, ("a", 2): both}, runs) == 0.0
 
 
 def files_with(mine, theirs):
@@ -197,7 +229,7 @@ def test_the_same_number_rounded_differently_agrees(mine, theirs):
     (0.0163, 0.0263), (8.0, 8.03), (0.5, 0.52), (0.0323, 0.0325), (100, 101), (True, 1),
     ("1", 1), (None, 0)])
 def test_numbers_further_apart_or_of_another_type_do_not_agree(mine, theirs):
-    assert task_consistency([run(1), run(2)], files_with(mine, theirs)).output == 0.0
+    assert file_term(files_with(mine, theirs)) == 0.0
     assert robustness.NUMBER_TOLERANCE == Decimal("0.01")
 
 
@@ -207,8 +239,7 @@ def test_nested_json_and_keys_only_one_run_wrote():
     files = {("a", 1): {"r.json": as_json(json.dumps(a))},
              ("a", 2): {"r.json": as_json(json.dumps(b))}}
     # winner 1, by_category 1/2, rows 2/3, extra 0: the mean over the 4 keys either wrote.
-    assert task_consistency([run(1), run(2)], files).output == pytest.approx(
-        (1 + 0.5 + 2 / 3 + 0) / 4)
+    assert file_term(files) == pytest.approx((1 + 0.5 + 2 / 3 + 0) / 4)
 
 
 def test_code_that_changes_still_counts_line_by_line():
@@ -223,14 +254,13 @@ def test_code_that_changes_still_counts_line_by_line():
 def test_a_file_only_one_run_made_counts_against_the_mean_over_paths():
     runs = [run(1), run(2)]
     extra = {**READOUT, "scratch.py": text("print(1)")}
-    assert task_consistency(runs, {("a", 1): READOUT, ("a", 2): extra}).output == 0.5
+    assert file_term({("a", 1): READOUT, ("a", 2): extra}, runs) == 0.5
     # Kinds that cannot be diffed agree only when equal.
     deleted = {"input.csv": ProducedFile(DELETED, "")}
     binary = {"chart.png": ProducedFile(DIGEST, "ab12")}
     assert task_consistency(runs, {("a", 1): deleted, ("a", 2): dict(deleted)}).output == 1.0
-    assert task_consistency(
-        runs, {("a", 1): binary, ("a", 2): {"chart.png": ProducedFile(DIGEST, "cd34")}}
-    ).output == 0.0
+    assert file_term(
+        {("a", 1): binary, ("a", 2): {"chart.png": ProducedFile(DIGEST, "cd34")}}, runs) == 0.0
 
 
 def test_no_files_in_either_run_falls_back_to_the_replies_word_by_word():
@@ -243,10 +273,10 @@ def test_no_files_in_either_run_falls_back_to_the_replies_word_by_word():
     assert "from replies" in score_from_runs(runs).detail
 
 
-def test_files_in_one_run_only_are_compared_as_files_not_replies():
+def test_files_in_one_run_only_are_compared_as_files_too():
     runs = [run(1), run(2)]  # identical replies
     task = task_consistency(runs, {("a", 1): READOUT})
-    assert task.file_pairs == 1 and task.output == 0.0
+    assert task.file_pairs == 1 and task.output == 0.5  # files 0, replies 1
 
 
 def test_unmeasured_tool_calls_are_left_out_of_the_method():
@@ -370,7 +400,8 @@ def test_entry_point_scores_a_runner_result_with_its_plan_files_and_tool_calls(t
                           tool_sequences=apart)
     scored = score_runs(skill, EvaluationConfig(runs_per_task=2), result)
     assert scored.status is Status.OK and scored.value < 1.0  # the tool calls differ
-    assert "(from produced files)" in scored.detail and "(from tool names)" in scored.detail
+    assert "(from produced files and replies)" in scored.detail
+    assert "(from tool calls)" in scored.detail
     assert score_from_runner(result, EvaluationConfig(runs_per_task=2)) == scored
     # The config's runs_per_task is enforced: three runs were planned, two were made.
     missing = score_from_runner(result, EvaluationConfig(runs_per_task=3))

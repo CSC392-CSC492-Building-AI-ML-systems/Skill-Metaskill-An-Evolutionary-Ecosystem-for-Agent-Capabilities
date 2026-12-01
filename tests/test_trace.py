@@ -1,5 +1,6 @@
 """What a run did, as robustness compares it (metaskill/evaluate/trace.py, MET-74)."""
 
+import json
 import os
 
 import pytest
@@ -104,16 +105,47 @@ def test_links_are_left_out_on_both_sides(tmp_path):
 # --- Tool calls ----------------------------------------------------------------------
 
 
-def test_tool_calls_keep_only_the_tools_names_in_order():
-    # MET-74: arguments are left out, so the same tools used with other commands, code or
-    # file contents give the same sequence; nothing a call carried is kept.
+def test_tool_calls_keep_names_programs_and_files_not_contents():
+    # MET-74, version 3: each call is its tool's name, the programs its command runs and
+    # the files it names, relative to the run's folder. What it wrote is left out, so
+    # nothing a call carried is kept.
     secret = "sk-not-a-real-key"
     one = tool_sequence([("terminal", '{"command": "cd /work &&  python  run.py"}'),
-                         ("write_file", f'{{"path": "/work/out.json", "content": "{secret}"}}')])
-    two = tool_sequence([("terminal", "not json"), ("write_file", "{}")])
-    assert one == two == ["terminal", "write_file"]
+                         ("write_file", f'{{"path": "/work/out.json", "content": "{secret}"}}')],
+                        root="/work")
+    assert one == ["terminal", "run:python", "path:run.py", "write_file", "path:out.json"]
     assert secret not in "".join(one)
+    # Arguments that are not a JSON object give the name alone.
+    assert tool_sequence([("terminal", "not json"), ("write_file", "{}")]) == [
+        "terminal", "write_file"]
     assert tool_sequence([("write_file", "{}"), ("terminal", "{}")]) == ["write_file", "terminal"]
+
+
+@pytest.mark.parametrize("command, expected", [
+    # Quoted code and heredoc bodies are how the run wrote its script: left out.
+    ("""python3 -c 'import json; print(open("x.json"))'""", ["run:python"]),
+    ("python3 - 1 2 <<'EOF'\nimport math\nprint(math.sqrt(2))\nEOF\ncat out.txt",
+     ["run:python", "run:cat", "path:out.txt"]),
+    # Pipes, chains, assignments, wrappers and redirections.
+    ("FOO=1 sudo head -n 5 data.csv | sort > /work/sorted.csv 2>/dev/null",
+     ["run:head", "path:data.csv", "run:sort", "path:sorted.csv"]),
+    ("ls -la; /usr/bin/python3.12 ./run.py && cat run.py",
+     ["run:ls", "run:python", "path:run.py", "run:cat"]),  # each feature once per call
+    ("cd /work", []),
+])
+def test_commands_give_their_programs_and_files(command, expected):
+    sequence = tool_sequence([("terminal", json.dumps({"command": command}))], root="/work")
+    assert sequence == ["terminal", *expected]
+
+
+def test_paths_outside_the_folder_are_kept_as_given_and_features_are_capped():
+    assert tool_sequence([("read_file", '{"path": "/tmp/skill/SKILL.md"}')], root="/work") == [
+        "read_file", "path:/tmp/skill/SKILL.md"]
+    assert tool_sequence([("read_file", '{"path": "/workspace/a.py"}')], root="/work") == [
+        "read_file", "path:/workspace/a.py"]  # another folder, not inside /work
+    many = " ".join(f"f{i}.txt" for i in range(50))
+    sequence = tool_sequence([("terminal", json.dumps({"command": f"cat {many}"}))])
+    assert len(sequence) == 1 + trace.MAX_FEATURES_PER_CALL
 
 
 def test_long_sessions_are_bounded():

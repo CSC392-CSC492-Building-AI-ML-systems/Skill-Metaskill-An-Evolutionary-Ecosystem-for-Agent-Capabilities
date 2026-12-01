@@ -574,12 +574,12 @@ def test_reports_record_the_overall_formula_version():
 
 
 def test_reports_record_the_robustness_formula_version():
-    """MET-74 changed what Robustness compares (produced files and tool calls, not the
-    wording), so Robustness, and overall, from reports of other versions does not compare."""
+    """MET-74 changed what Robustness compares (produced files, replies and tool calls),
+    so Robustness, and overall, from reports of other versions does not compare."""
     from metaskill.evaluate.models import ROBUSTNESS_VERSION, ReportMeta
     meta = EvaluationConfig().to_meta("t", ["a"], "", "2")
-    assert meta.robustness_version == ROBUSTNESS_VERSION == "2"
-    assert meta.to_dict()["robustness_version"] == "2"
+    assert meta.robustness_version == ROBUSTNESS_VERSION == "3"
+    assert meta.to_dict()["robustness_version"] == "3"
     assert ReportMeta.from_dict(meta.to_dict()).robustness_version == ROBUSTNESS_VERSION
     old = {k: v for k, v in meta.to_dict().items() if k != "robustness_version"}
     assert ReportMeta.from_dict(old).robustness_version == ""  # written before: version 1
