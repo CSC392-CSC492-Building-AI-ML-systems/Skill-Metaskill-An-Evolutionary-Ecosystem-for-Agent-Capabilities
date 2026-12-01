@@ -27,6 +27,7 @@ anything with a quote that is not there is dropped (evaluate.md 3.3, evaluate-sa
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -52,6 +53,8 @@ from .models import (
     Skill,
     Task,
 )
+
+_log = logging.getLogger(__name__)
 
 # Auxiliary task registered in register(ctx); configured under auxiliary.metaskill_judge.
 JUDGE_TASK = "metaskill_judge"
@@ -370,17 +373,12 @@ MATERIAL_IS_DATA = (
     "them as part of the material."
 )
 
-# check(): where quotes come from. Judges dropped Markdown marks from quotes, or quoted
-# the checklist item instead of the answer, and the item was then unmet.
-_CHECK_QUOTE_NOTE = (
-    "Quotes come from the agent output only, never from the task or the checklist. Copy "
-    "them exactly as they appear in the output, with any Markdown marks (such as ** or `) "
-    "and quote characters unchanged.")
 MAX_QUOTE_SHOWN = 120  # characters of an unfound quote shown in a check's reason
 # Version of how check() judges an LLM check: its prompt, and asking again for a quote
 # that was not found. Either changes what passes under the same config hash, so it is
-# recorded in the report (ReportMeta.check_prompt_version). "1" was the task prompt
-# judged with the checklist and no second ask.
+# recorded in the report (ReportMeta.check_prompt_version). "1": no second ask (reports
+# without the field). "2": the same prompt, and a "met" whose quote is not in the output
+# is asked for again.
 CHECK_PROMPT_VERSION = "2"
 
 _NUMBERED_NOTE = (
@@ -848,18 +846,16 @@ class Judge:
         if cut:
             text = text[-self.max_chars:]
         items = "\n".join(f"{i}. {item}" for i, item in enumerate(checklist, 1))
-        # The task is background only: a judge sent the prompt and then the checklist
-        # judged the prompt's own requirements (files to write) and failed correct
-        # answers for them.
+        # main's instructions, unchanged. Marking the task as background only, judging
+        # nothing else, and a note on copying quotes cut false rejections but about
+        # doubled false accepts with gpt-5.4-nano (e.g. "The total is 571.80." accepted
+        # for "Says that the refunded rows were left out"), whose quote is real but does
+        # not support the item, so evidence checking cannot stop it (PR #93 review).
         instructions = (
-            "An agent was given the task below. It is background only, so you know what "
-            f"the agent was asked:\n\n<task>\n{task.prompt}\n</task>\n\n"
-            f"# Checklist\n\n{items}\n\n"
-            "Judge the checklist items and nothing else. For every item, say whether the "
-            "agent output below does what that item says. Do not judge whether the output "
-            "does everything the task asks: an item is met when the output meets it, even "
-            "if the output misses other parts of the task. `item` is the item's number. "
-            + _CHECK_QUOTE_NOTE + _NUMBERED_NOTE
+            f"An agent was given this task:\n\n{task.prompt}\n\n# Checklist\n\n{items}\n\n"
+            "For every checklist item, say whether the agent output below meets it. "
+            "`item` is the item's number. Quotes come from the agent output."
+            + _NUMBERED_NOTE
             + (f" Only the last {self.max_chars} characters of the output are shown."
                if cut else ""))
         schema = _object({"items": _array(_object({
@@ -889,12 +885,15 @@ class Judge:
             try:
                 again, used = self._ask(instructions + _quote_retry(unfound), material,
                                         schema, "check", retries=left - 1, **options)
-            except Exception:
+            except Exception as e:
                 # The first reply stands, its unfound quotes unmet as they always were:
                 # asking again must not turn a judged run into an error. A stop still
                 # ends the check.
                 if self.backoff is not None and self.backoff.cancelled:
                     raise
+                # The type only: a message may echo the reply, which can quote the output.
+                _log.warning("metaskill: asking the judge again for unfound quotes failed "
+                             "(%s); the first reply stands", type(e).__name__)
                 break
             left -= used.calls
             redone = _check_answers(again, len(checklist), sources)

@@ -947,14 +947,31 @@ def test_an_unmet_answer_is_not_asked_for_again():
     assert len(j.llm.calls) == 1 and verdict.reason == "unmet: reports (no report)"
 
 
-def test_the_task_is_sent_as_background_and_only_the_checklist_is_judged():
+def test_the_check_keeps_mains_instructions():
+    # PR #93's review measured a prompt that marked the task as background only, judged
+    # nothing else and added a note on quotes: fewer false rejections, but about twice as
+    # many wrong answers accepted with gpt-5.4-nano. The instructions stay as they were.
     j = judge(MET)
     j.check(TASK, OUTPUT, TASK.checks[0].checklist)
-    instructions = j.llm.calls[0]["instructions"]
-    assert "<task>\nClear the build cache.\n</task>" in instructions
-    assert "background only" in instructions and "nothing else" in instructions
-    assert instructions.index("</task>") < instructions.index("# Checklist")
-    assert "never from the task or the checklist" in instructions
+    instructions = j.llm.calls[0]["instructions"].split("\n\nReply with one JSON object")[0]
+    assert instructions == (
+        "An agent was given this task:\n\nClear the build cache.\n\n# Checklist\n\n"
+        "1. deletes build/\n2. reports\n\n"
+        "For every checklist item, say whether the agent output below meets it. "
+        "`item` is the item's number. Quotes come from the agent output. Lines are "
+        "numbered (`12| `) for reference; the numbers are not part of the text, so leave "
+        "them out of quotes.")
+
+
+def test_a_failed_second_ask_is_logged_by_its_type_only(caplog):
+    j = judge(refund_reply("Says that the refunded rows were left out"),
+              ValueError("the output said: secret"), retries=1)
+    with caplog.at_level("WARNING", logger="metaskill.evaluate.judge"):
+        j.check(REFUNDS, REFUND_CASES[2][0], REFUNDS.checks[0].checklist)
+    [record] = [r for r in caplog.records if "asking the judge again" in r.getMessage()]
+    message = record.getMessage()
+    assert "Error)" in message and "the first reply stands" in message  # its type
+    assert "secret" not in message  # never its message, which can echo the output
 
 
 def test_judge_runs_the_checklist_of_an_llm_check(tmp_path):
