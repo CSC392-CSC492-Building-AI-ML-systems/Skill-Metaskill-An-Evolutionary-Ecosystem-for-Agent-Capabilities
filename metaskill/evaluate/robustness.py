@@ -10,14 +10,19 @@ For every pair of with-skill runs of a task, four agreements in [0, 1] are measu
   repeating the same bug is consistent); one passed and one failed (0)
 - score: 1 - |score_i - score_j|
 - output: how alike the files the two runs produced are (trace.produced_files), path by
-  path: JSON equal or not, text by a line diff, so code that changes counts. When neither
-  run produced a file, a word diff of the two replies instead.
-- method: how alike the two runs' tool-call sequences are (trace.tool_sequence: each
-  call's tool and arguments, no results and no prose), or, for an agent that does not
-  record them, how alike their tool-call and model-call counts are
+  path: JSON key by key, numbers matching when within one unit of the less precise one's
+  last decimal place and no further apart than NUMBER_TOLERANCE; text by a line diff, so
+  code that changes counts. When neither run produced a file, a word diff of the two
+  replies instead.
+- method: how alike the two runs' sequences of tool names are (trace.tool_sequence: no
+  arguments, results or prose), or, for an agent that does not record them, how alike
+  their tool-call and model-call counts are
 
-The reply's wording and the tools' results (timestamps, clipped output) vary between runs
-that do the same thing, so neither is compared where the work itself can be (MET-74).
+The reply's wording, the tools' results (timestamps, clipped output), how a command or
+script is written and how a number is rounded all vary between runs that do the same thing,
+so none of them is compared where the work itself can be (MET-74). Exact comparisons made
+Robustness swing between identical evaluations: one run wrote a p-value as 0.0163, the next
+as 0.016341, and the same calculation was scripted differently each time.
 
 Output and method are compared only between runs with the same outcome. A pass and a
 failure are different results however alike their text or call counts, so such a pair
@@ -38,9 +43,12 @@ any other dimension's (rank.py).
 from __future__ import annotations
 
 import dataclasses
+import json
+import math
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from difflib import SequenceMatcher
 from itertools import combinations
 from statistics import mean
@@ -50,7 +58,7 @@ from .judge import MAX_REASON_CHARS, clean
 from .models import (
     NO_TASKS, Dimension, DimensionScore, EvaluationConfig, Metrics, Skill, Status, TestResult,
     Variant)
-from .trace import TEXT, ProducedFile, ProducedFiles
+from .trace import JSON, TEXT, ProducedFile, ProducedFiles
 
 if TYPE_CHECKING:  # runner imports the sandbox; scoring does not need it
     from .runner import RunnerResult
@@ -63,6 +71,11 @@ _LOG_SUFFIX = re.compile(r" \(full log: [^()\n]*\)\Z")
 # case; the start of a text is compared when it is longer.
 MAX_LINES = 2000
 MAX_WORDS = 5000
+# Two numbers in a produced JSON file match when they are within one unit of the last
+# decimal place of the less precise one (0.0163 and 0.016341; 0.0323 and 0.03235, both
+# rounded from 0.032349) and at most this far apart, so a coarse value never matches a
+# different one (1 and 1.4, 0.0163 and 0.0263).
+NUMBER_TOLERANCE = Decimal("0.01")
 
 # Call counts that describe how a run went about the task, when its tool calls were not
 # recorded.
@@ -71,7 +84,7 @@ _METHOD_SIGNALS = (lambda m: m.tool_calls, lambda m: m.llm_calls)
 
 RunKey = tuple[str, int]  # (task_id, run)
 Files = Mapping[RunKey, ProducedFiles]  # what each run produced (RunnerResult.produced)
-Tools = Mapping[RunKey, list[str]]  # each run's tool calls (RunnerResult.tool_sequences)
+Tools = Mapping[RunKey, list[str]]  # each run's tool names in order (RunnerResult.tool_sequences)
 
 
 @dataclass(frozen=True)
@@ -200,8 +213,8 @@ def score_from_runs(results: Iterable[TestResult], *, runs_per_task: int | None 
     compared = sum(t.compared for t in tasks)
     output_source = _source(sum(t.file_pairs for t in tasks), compared, "produced files",
                             "replies", "produced files, replies where neither run wrote one")
-    method_source = _source(sum(t.tool_pairs for t in tasks), compared, "tool calls",
-                            "call counts", "tool calls where recorded, otherwise call counts")
+    method_source = _source(sum(t.tool_pairs for t in tasks), compared, "tool names",
+                            "call counts", "tool names where recorded, otherwise call counts")
     detail = (f"outcome {mean(t.outcome for t in tasks):.2f}, "
               f"score {mean(t.score for t in tasks):.2f}, "
               f"output {mean(t.output for t in tasks):.2f} (from {output_source}), "
@@ -239,7 +252,7 @@ def task_consistency(runs: list[TestResult], files: Files | None = None,
             file_pairs += 1
         else:  # the reply is all either run left: compared word by word
             outputs.append(_word_similarity(_output(a), _output(b)))
-        calls_a, calls_b = tools.get(_key(a)), tools.get(_key(b))
+        calls_a, calls_b = tools.get(_key(a)), tools.get(_key(b))  # tool names
         if calls_a is not None and calls_b is not None:
             methods.append(_sequence_similarity(calls_a, calls_b))
             tool_pairs += 1
@@ -290,13 +303,72 @@ def _files_agreement(a: ProducedFiles, b: ProducedFiles) -> float:
 
 
 def _file_agreement(a: ProducedFile | None, b: ProducedFile | None) -> float:
-    """1 for the same normalised content; a line diff for two texts, so code that changes
-    still counts; otherwise (JSON, binary, deleted, or a file only one run made) 0."""
+    """1 for the same normalised content; JSON key by key (_value_agreement); a line diff
+    for two texts, so code that changes still counts; otherwise (binary, deleted, or a file
+    only one run made) 0."""
     if a is None or b is None or a.kind != b.kind:
         return 0.0
     if a == b:
         return 1.0
+    if a.kind == JSON:
+        try:
+            return _value_agreement(json.loads(a.content), json.loads(b.content))
+        except (ValueError, RecursionError):
+            return 0.0
     return _similarity(a.content, b.content) if a.kind == TEXT else 0.0
+
+
+def _value_agreement(a: Any, b: Any) -> float:
+    """How alike two JSON values are, in [0, 1]: objects key by key over every key either
+    has (a key only one has does not agree), arrays position by position over the longer,
+    anything else matching or not (_same_value)."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        keys = sorted({*a, *b})
+        if not keys:
+            return 1.0
+        return mean(_value_agreement(a[k], b[k]) if k in a and k in b else 0.0 for k in keys)
+    if isinstance(a, list) and isinstance(b, list):
+        longer = max(len(a), len(b))
+        if not longer:
+            return 1.0
+        return sum(_value_agreement(x, y) for x, y in zip(a, b)) / longer
+    return 1.0 if _same_value(a, b) else 0.0
+
+
+def _same_value(a: Any, b: Any) -> bool:
+    """Two JSON scalars match: numbers as _same_number, anything else equal and of the
+    same type (true is not 1)."""
+    if _is_number(a) and _is_number(b):
+        return _same_number(a, b)
+    return type(a) is type(b) and a == b
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _same_number(a: float, b: float) -> bool:
+    """Within one unit of the last decimal place of the less precise number, and at most
+    NUMBER_TOLERANCE apart. One unit, not half: a value rounded twice (0.032349 to 0.03235,
+    then to 0.0324) lands a full unit from one rounded once (0.0323). Computed in decimal,
+    as written, so 0.5 and 0.51 are exactly 0.01 apart."""
+    if a == b:
+        return True
+    if not (math.isfinite(a) and math.isfinite(b)):
+        return False
+    try:
+        apart = abs(Decimal(repr(a)) - Decimal(repr(b)))
+    except InvalidOperation:
+        return False
+    unit = Decimal(1).scaleb(-min(_places(a), _places(b)))
+    return apart <= NUMBER_TOLERANCE and apart <= unit
+
+
+def _places(number: float) -> int:
+    """Decimal places the number is written with, as JSON gives it (0.0163 has 4, 8.0 has
+    1, an integer 0)."""
+    exponent = Decimal(repr(number)).as_tuple().exponent
+    return max(0, -exponent) if isinstance(exponent, int) else 0
 
 
 def _sequence_similarity(a: list[str], b: list[str]) -> float:

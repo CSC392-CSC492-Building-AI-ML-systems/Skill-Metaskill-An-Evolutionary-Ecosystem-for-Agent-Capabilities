@@ -91,8 +91,8 @@ class AgentRun:
     transcript: str = ""
     # The session's tool calls in order, each (tool name, its arguments as the model gave
     # them), or None when the agent does not record them. For with_skill runs, robustness's
-    # method term compares them (RunnerResult.tool_sequences); without them it compares
-    # call counts.
+    # method term compares the tools' names, in order (RunnerResult.tool_sequences);
+    # without them it compares call counts.
     tool_sequence: list[tuple[str, str]] | None = None
     # The session's own time, when the agent measured it. The runner's clock also counts the
     # agent's start-up (Hermes takes a second or two); this leaves that out. None: the runner's.
@@ -158,7 +158,8 @@ class RunnerResult:
     # The files the run added, changed or deleted in its folder (trace.produced_files);
     # absent for a run whose folder could not be read, e.g. the agent failed first.
     produced: dict[tuple[str, int], ProducedFiles] = field(default_factory=dict)
-    # Its tool calls, normalised (trace.tool_sequence); absent if its agent gave none.
+    # The names of the tools it called, in order (trace.tool_sequence); absent if its agent
+    # gave none.
     tool_sequences: dict[tuple[str, int], list[str]] = field(default_factory=dict)
     # Tries that infrastructure failed and that were made again (runner.md 2.8), in plan
     # order. Not in `tests`: their cost is the evaluation's, not the skill's.
@@ -570,7 +571,7 @@ def _run_once(skill: Skill, task: Task, variant: Variant, n: int, agent: Agent,
                 failure = f"agent failed: {type(e).__name__}: {e}"
         seconds = time.monotonic() - start
         if capture and not failure and run.tool_sequence is not None:
-            did = _Did(tools=tool_sequence(run.tool_sequence, workspace.root))
+            did = _Did(tools=tool_sequence(run.tool_sequence))
 
         if failure:
             verdict = _failed(failure)

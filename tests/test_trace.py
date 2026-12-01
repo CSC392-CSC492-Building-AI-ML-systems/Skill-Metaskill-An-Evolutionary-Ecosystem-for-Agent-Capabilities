@@ -104,27 +104,17 @@ def test_links_are_left_out_on_both_sides(tmp_path):
 # --- Tool calls ----------------------------------------------------------------------
 
 
-def test_tool_calls_are_normalised_to_compare_what_was_done():
-    one = tool_sequence([("terminal", '{"command": "cd /work &&  python  run.py", "timeout": 60}'),
-                         ("write_file", '{"path": "/work/out.json", "content": "a\\n  b"}')],
-                        "/work")
-    two = tool_sequence([("terminal", '{"timeout":60,"command":"cd /work && python run.py"}'),
-                         ("write_file", '{"content": "a\\nb", "path": "out.json"}')], "/work")
-    assert one == two == ['terminal {"command":"cd . && python run.py","timeout":60}',
-                          'write_file {"content":"a b","path":"out.json"}']
+def test_tool_calls_keep_only_the_tools_names_in_order():
+    # MET-74: arguments are left out, so the same tools used with other commands, code or
+    # file contents give the same sequence; nothing a call carried is kept.
+    secret = "sk-not-a-real-key"
+    one = tool_sequence([("terminal", '{"command": "cd /work &&  python  run.py"}'),
+                         ("write_file", f'{{"path": "/work/out.json", "content": "{secret}"}}')])
+    two = tool_sequence([("terminal", "not json"), ("write_file", "{}")])
+    assert one == two == ["terminal", "write_file"]
+    assert secret not in "".join(one)
+    assert tool_sequence([("write_file", "{}"), ("terminal", "{}")]) == ["write_file", "terminal"]
 
 
-def test_other_folders_and_arguments_still_differ():
-    calls = tool_sequence([("terminal", '{"command": "ls /workspace /home/me/work/a"}'),
-                           ("terminal", "not json"), ("terminal", '{"command": "pip install scipy"}')],
-                          "/work")
-    assert calls == ['terminal {"command":"ls /workspace /home/me/work/a"}',
-                     'terminal "not json"', 'terminal {"command":"pip install scipy"}']
-
-
-def test_long_calls_and_long_sessions_are_bounded():
-    long = tool_sequence([("write_file", '{"content": "' + "x" * 10_000 + '"}')])
-    assert len(long[0]) < 100 and long[0].startswith("write_file sha256:")
-    assert long == tool_sequence([("write_file", '{"content": "' + "x" * 10_000 + '"}')])
-    assert long != tool_sequence([("write_file", '{"content": "' + "y" * 10_000 + '"}')])
+def test_long_sessions_are_bounded():
     assert len(tool_sequence([("t", "{}")] * (trace.MAX_TOOL_CALLS + 5))) == trace.MAX_TOOL_CALLS

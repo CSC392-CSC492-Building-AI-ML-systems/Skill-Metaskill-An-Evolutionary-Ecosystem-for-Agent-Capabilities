@@ -1,16 +1,19 @@
 """Robustness scoring (docs/evaluate-robustness.md): agreement of outcomes, scores,
 outputs and methods across repeated with-skill runs. Recorded results only; no agent."""
 
+import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
+from metaskill.evaluate import robustness
 from metaskill.evaluate.models import (
     Dimension, EvaluationConfig, JudgeType, Metrics, Skill, Status, TestResult, Variant)
 from metaskill.evaluate.robustness import (
     score, score_from_runner, score_from_runs, score_runs, task_consistency)
 from metaskill.evaluate.runner import RunnerResult
-from metaskill.evaluate.trace import DELETED, DIGEST, JSON, TEXT, ProducedFile
+from metaskill.evaluate.trace import DELETED, DIGEST, JSON, TEXT, ProducedFile, tool_sequence
 
 CODE = "def total(xs):\n    return sum(xs)\n"
 OTHER_CODE = "import functools\n\ntotal = lambda xs: functools.reduce(int.__add__, xs, 0)\n"
@@ -39,7 +42,7 @@ def as_json(content):
 
 
 READOUT = {"readout.json": as_json('{"lift":0.0163,"significant":true}')}
-CALLS = ['terminal {"command":"python analyse.py"}', 'write_file {"path":"readout.json"}']
+CALLS = ["terminal", "write_file"]  # tool names in order (trace.tool_sequence)
 
 
 # --- The scoring.md examples ------------------------------------------------------
@@ -108,32 +111,36 @@ def test_passing_by_different_methods_is_less_robust():
 def test_tool_calls_decide_the_method_when_given():
     runs = [run(1), run(2)]  # identical call counts
     alike = {("a", 1): CALLS, ("a", 2): list(CALLS)}
-    apart = {("a", 1): CALLS,
-             ("a", 2): ['terminal {"command":"pip install scipy"}', *CALLS]}
+    apart = {("a", 1): CALLS, ("a", 2): ["terminal", *CALLS]}
     assert task_consistency(runs, tools=alike).method == 1.0
     different = task_consistency(runs, tools=apart)
     assert different.tool_pairs == 1 and different.method < 1.0
-    assert "method 1.00 (from tool calls)" in score_from_runs(runs, tools=alike).detail
+    assert "method 1.00 (from tool names)" in score_from_runs(runs, tools=alike).detail
 
 
-def test_the_same_tool_calls_with_different_results_and_prose_are_the_same_method():
-    # The runner records tool calls without their results or the model's prose, so an
-    # `ls -la` whose timestamps differ, or a reply worded differently, is the same method.
-    # Here: the same calls, different replies and different counted tokens.
+def test_the_same_tools_written_differently_are_the_same_method():
+    # MET-74: comparing whole calls made almost no two runs alike (one ran `pwd; ls` first,
+    # one rounded with round(p, 6), the other round(p, 4)), so only the tools' names are
+    # compared. The same tools in the same order, with other commands, results and replies,
+    # agree fully.
     runs = [run(1, output="Lift is 1.63%, significant."),
             run(2, output="The variant wins: +1.63 points, p < 0.05.")]
-    calls = {("a", 1): ['terminal {"command":"ls -la"}', *CALLS],
-             ("a", 2): ['terminal {"command":"ls -la"}', *CALLS]}
-    assert task_consistency(runs, tools=calls).method == 1.0
+    one = tool_sequence([
+        ("terminal", json.dumps({"command": "pwd; ls; cat experiment.csv"})),
+        ("terminal", json.dumps({"command": "python3 - <<EOF\nprint(round(p, 6))\nEOF"})),
+        ("write_file", json.dumps({"path": "/work/readout.json", "content": "{}"}))])
+    two = tool_sequence([
+        ("terminal", json.dumps({"command": "cat experiment.csv"})),
+        ("terminal", json.dumps({"command": "python3 -c 'print(round(p, 4))'"})),
+        ("write_file", json.dumps({"path": "readout.json", "content": "{ }"}))])
+    assert one == two == ["terminal", "terminal", "write_file"]
+    assert task_consistency(runs, tools={("a", 1): one, ("a", 2): two}).method == 1.0
 
 
-def test_different_tools_or_commands_are_a_different_method():
+def test_different_tools_or_another_order_are_a_different_method():
     runs = [run(1), run(2)]
-    by_hand = ['terminal {"command":"python -c \'print(0.0163)\'"}']
-    with_scipy = ['terminal {"command":"python -c \'import scipy.stats\'"}']
-    other_tool = ['execute_code {"code":"print(0.0163)"}']
-    for other in (with_scipy, other_tool, []):
-        tools = {("a", 1): by_hand, ("a", 2): other}
+    for other in (["execute_code", "write_file"], ["write_file", "terminal"], ["terminal"], []):
+        tools = {("a", 1): CALLS, ("a", 2): other}
         assert task_consistency(runs, tools=tools).method < 1.0
 
 
@@ -145,7 +152,7 @@ def test_a_run_without_recorded_tool_calls_is_compared_on_call_counts():
     assert "from call counts" in score_from_runs(runs, tools=only_one).detail
     mixed = [run(1), run(2), run(3)]
     detail = score_from_runs(mixed, tools={("a", 1): CALLS, ("a", 2): CALLS}).detail
-    assert "tool calls where recorded, otherwise call counts" in detail
+    assert "tool names where recorded, otherwise call counts" in detail
 
 
 # --- Output: the files the run produced --------------------------------------------
@@ -161,11 +168,47 @@ def test_identical_files_with_differently_worded_replies_agree_fully():
     assert "output 1.00 (from produced files)" in score_from_runs(runs, files=files).detail
 
 
-def test_different_file_contents_lower_the_output():
+def test_different_file_contents_lower_the_output_key_by_key():
     runs = [run(1), run(2)]
-    other = {"readout.json": as_json('{"lift":0.016341,"significant":true}')}
-    # JSON is exact after normalisation: a different number is a different readout.
-    assert task_consistency(runs, {("a", 1): READOUT, ("a", 2): other}).output == 0.0
+    other = {"readout.json": as_json('{"lift":0.0263,"significant":true}')}
+    # One of the two keys differs: half the readout agrees.
+    assert task_consistency(runs, {("a", 1): READOUT, ("a", 2): other}).output == 0.5
+    both = {"readout.json": as_json('{"lift":0.0263,"significant":false}')}
+    assert task_consistency(runs, {("a", 1): READOUT, ("a", 2): both}).output == 0.0
+
+
+def files_with(mine, theirs):
+    return {("a", 1): {"readout.json": as_json(json.dumps({"p": mine}))},
+            ("a", 2): {"readout.json": as_json(json.dumps({"p": theirs}))}}
+
+
+@pytest.mark.parametrize("mine, theirs", [
+    (0.0163, 0.016341), (0.032, 0.0323), (0.032, 0.032349), (0.293, 0.29296), (-1.0, -1),
+    (100, 100.004),
+    (0.0323, 0.03235),  # both from 0.032349; 0.03235 rounded again would be 0.0324
+    (0.5, 0.51)])  # exactly the tolerance apart, computed in decimal, not float
+def test_the_same_number_rounded_differently_agrees(mine, theirs):
+    # MET-74: one run wrote 0.0163, the next 0.016341, for the same p-value.
+    assert task_consistency([run(1), run(2)], files_with(mine, theirs)).output == 1.0
+
+
+@pytest.mark.parametrize("mine, theirs", [
+    (1, 1.4),  # equal at the lower precision, but 0.4 apart: the tolerance caps it
+    (0.0163, 0.0263), (8.0, 8.03), (0.5, 0.52), (0.0323, 0.0325), (100, 101), (True, 1),
+    ("1", 1), (None, 0)])
+def test_numbers_further_apart_or_of_another_type_do_not_agree(mine, theirs):
+    assert task_consistency([run(1), run(2)], files_with(mine, theirs)).output == 0.0
+    assert robustness.NUMBER_TOLERANCE == Decimal("0.01")
+
+
+def test_nested_json_and_keys_only_one_run_wrote():
+    a = {"winner": "B", "by_category": {"x": 1.0, "y": 2.0}, "rows": [1, 2]}
+    b = {"winner": "B", "by_category": {"x": 1.0, "y": 2.5}, "rows": [1, 2, 3], "extra": 1}
+    files = {("a", 1): {"r.json": as_json(json.dumps(a))},
+             ("a", 2): {"r.json": as_json(json.dumps(b))}}
+    # winner 1, by_category 1/2, rows 2/3, extra 0: the mean over the 4 keys either wrote.
+    assert task_consistency([run(1), run(2)], files).output == pytest.approx(
+        (1 + 0.5 + 2 / 3 + 0) / 4)
 
 
 def test_code_that_changes_still_counts_line_by_line():
@@ -321,13 +364,13 @@ def test_entry_point_without_runner_results_is_skipped(tmp_path):
 
 def test_entry_point_scores_a_runner_result_with_its_plan_files_and_tool_calls(tmp_path):
     skill = Skill(path=Path(tmp_path), name="s", body="# s\n")
-    apart = {("a", 1): CALLS, ("a", 2): ['terminal {"command":"curl http://x.test"}']}
+    apart = {("a", 1): CALLS, ("a", 2): ["terminal"]}
     result = RunnerResult(tests=[run(1), run(2)], task_ids=["a"],
                           produced={("a", 1): READOUT, ("a", 2): READOUT},
                           tool_sequences=apart)
     scored = score_runs(skill, EvaluationConfig(runs_per_task=2), result)
     assert scored.status is Status.OK and scored.value < 1.0  # the tool calls differ
-    assert "(from produced files)" in scored.detail and "(from tool calls)" in scored.detail
+    assert "(from produced files)" in scored.detail and "(from tool names)" in scored.detail
     assert score_from_runner(result, EvaluationConfig(runs_per_task=2)) == scored
     # The config's runs_per_task is enforced: three runs were planned, two were made.
     missing = score_from_runner(result, EvaluationConfig(runs_per_task=3))

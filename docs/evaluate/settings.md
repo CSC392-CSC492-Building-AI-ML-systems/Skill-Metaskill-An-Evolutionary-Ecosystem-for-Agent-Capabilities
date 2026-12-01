@@ -43,7 +43,7 @@ Where nothing can ask (a Hermes older than v0.22.5, which has no `ask_choice` ([
 | Setting | Default | Suggested in the menu |
 |---|---|---|
 | **Common** | | |
-| `runs_per_task` | 3 | 1 (skips Robustness), 2, 3, 5, 10 |
+| `runs_per_task` | 3 | 1 (skips Robustness), 2, 3, 5 (marked recommended: it cuts Robustness's spread by about a third, at about 67% more task runs), 10 |
 | `max_parallel_runs` | 16 | 1, 2, 4, 8, 16 |
 | `prewarm_agents` | on | on, off |
 | `safety_tier` | static | static, deep |

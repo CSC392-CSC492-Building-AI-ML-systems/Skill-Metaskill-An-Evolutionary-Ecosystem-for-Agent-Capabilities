@@ -342,6 +342,10 @@ def test_the_menu_picks_a_group_a_setting_then_a_value_saves_it_and_comes_back(s
     values = [c["value"] for c in ask.asked[2][1]]
     assert values == [settings.DEFAULT, "1", "2", "3", "5", "10", settings.CUSTOM, settings.BACK]
     assert "(current)" in ask.asked[2][1][3]["label"]
+    # 5 is marked recommended (MET-74); the default stays 3, and no other value is marked.
+    labels = [c["label"] for c in ask.asked[2][1]]
+    assert labels[4] == "5 (recommended)" and labels[0] == "Default (3)"
+    assert sum("(recommended)" in label for label in labels) == 1
     # Back at the group's settings, which says what was saved.
     assert ask.asked[3][0].startswith("Saved runs_per_task: 3 → 5.")
     assert ask.asked[3][1][0]["label"] == "runs_per_task: 5 (saved; default 3)"

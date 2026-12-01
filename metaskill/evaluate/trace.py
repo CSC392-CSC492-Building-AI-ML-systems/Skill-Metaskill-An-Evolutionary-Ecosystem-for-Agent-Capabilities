@@ -5,9 +5,9 @@ The runner records two things per with-skill run, for robustness only and in mem
 
 - `produced_files`: the files the run added, changed or deleted in its folder, compared
   with the task's fixtures, each normalised so that formatting is not a difference.
-- `tool_sequence`: the tool calls the session made, in order, each as its tool's name and
-  its arguments, normalised. Tool results, the model's prose and the prompt are left out:
-  they vary with timestamps and wording, not with what the run did.
+- `tool_sequence`: the names of the tools the session called, in order. Their arguments,
+  their results, the model's prose and the prompt are left out: they vary with wording,
+  rounding and timestamps, not with what the run did.
 
 Standard library only, and no sandbox: robustness imports this, and scoring needs neither.
 """
@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import stat
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -42,9 +41,7 @@ IGNORED_FOLDERS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ru
                              ".ipynb_checkpoints"})
 IGNORED_SUFFIXES = frozenset({".pyc", ".pyo"})
 
-# Tool calls kept per run, and characters per call: a longer call is kept as its digest.
-MAX_TOOL_CALLS = 1000
-MAX_CALL_CHARS = 4000
+MAX_TOOL_CALLS = 1000  # tool calls kept per run
 
 
 @dataclass(frozen=True)
@@ -89,45 +86,12 @@ def produced_files(workdir: Path, fixtures: Iterable[Path]) -> ProducedFiles:
     return found
 
 
-def tool_sequence(calls: Iterable[tuple[str, str]], root: str = "") -> list[str]:
-    """The session's tool calls, each as `name arguments`, normalised so that two runs
-    doing the same thing give the same strings: JSON arguments dumped with sorted keys,
-    whitespace in each value collapsed, and `root` (the run's folder, e.g. /work) written
-    as a relative path, so `cat /work/a.txt` and `cat a.txt` agree."""
-    sequence = []
-    for name, arguments in list(calls)[:MAX_TOOL_CALLS]:
-        try:
-            value = json.loads(arguments)
-        except (TypeError, ValueError):
-            value = arguments if isinstance(arguments, str) else str(arguments)
-        text = json.dumps(_tidy(value, root), sort_keys=True, ensure_ascii=False,
-                          separators=(",", ":"))
-        call = f"{name} {text}"
-        if len(call) > MAX_CALL_CHARS:
-            call = f"{name} sha256:{hashlib.sha256(call.encode('utf-8', 'replace')).hexdigest()}"
-        sequence.append(call)
-    return sequence
-
-
-def _tidy(value: Any, root: str) -> Any:
-    if isinstance(value, str):
-        return " ".join(_relative(value, root).split())
-    if isinstance(value, list):
-        return [_tidy(v, root) for v in value]
-    if isinstance(value, dict):
-        return {str(k): _tidy(v, root) for k, v in value.items()}
-    return value
-
-
-def _relative(text: str, root: str) -> str:
-    root = root.rstrip("/")
-    if not root:
-        return text
-    # `/work/a` -> `a`; `/work` alone -> `.`. Only where a path starts: `/workspace` and
-    # `/home/me/work/a` are other folders.
-    start = r"(?<![\w.~/-])" + re.escape(root)
-    text = re.sub(start + r"/+(?=[^/\s])", "", text)
-    return re.sub(start + r"/*(?![\w.-])", ".", text)
+def tool_sequence(calls: Iterable[tuple[str, Any]]) -> list[str]:
+    """The names of the session's tools, in the order it called them. The arguments are
+    left out: two runs doing the same thing write their commands and code differently
+    (variable names, rounding, a `pwd` first), and comparing whole calls made almost no
+    two alike, so the method term swung between identical evaluations (MET-74)."""
+    return [str(name) for name, _ in list(calls)[:MAX_TOOL_CALLS]]
 
 
 def _normalise(rel: str, data: bytes) -> ProducedFile:

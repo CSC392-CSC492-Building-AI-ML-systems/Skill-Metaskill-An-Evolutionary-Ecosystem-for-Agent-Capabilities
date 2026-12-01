@@ -206,10 +206,8 @@ def test_runner_keeps_planned_tasks_and_with_skill_files_and_tool_calls(skill, r
     assert set(result.produced) == set(result.tool_sequences) == keys
     assert all(files == {"report.txt": ProducedFile(TEXT, "ok")}
                for files in result.produced.values())
-    # Normalised: sorted JSON, and the run's folder (/work) written as a relative path.
-    assert all(calls == ['read_file {"path":"/tmp/skill/SKILL.md"}',
-                         'write_file {"content":"ok","path":"report.txt"}']
-               for calls in result.tool_sequences.values())
+    # The tools' names in order: no arguments, so nothing a call carried is kept.
+    assert all(calls == ["read_file", "write_file"] for calls in result.tool_sequences.values())
 
 
 def test_robustness_follows_the_work_not_the_wording(skill, run_dir):
@@ -225,7 +223,8 @@ def test_robustness_follows_the_work_not_the_wording(skill, run_dir):
 
     def varying_work(prompt, skill, workdir):
         n = next(counter)
-        (workdir / "readout.json").write_text(f'{{"lift": 0.01{n}}}', encoding="utf-8")
+        # Values further apart than robustness.NUMBER_TOLERANCE: 0.0, 0.1, 0.2 ...
+        (workdir / "readout.json").write_text(f'{{"lift": {n / 10}}}', encoding="utf-8")
         return AgentRun(output="The readout is written.", tool_calls=2,
                         tool_sequence=[("write_file", '{"path": "readout.json"}')])
 
@@ -300,7 +299,7 @@ def test_runner_results_feed_the_robustness_scorer(skill, run_dir):
     dimension = robustness.score_from_runner(result, config(runs=3))
     assert dimension.status is Status.OK and dimension.value == 1.0
     assert "(from produced files)" in dimension.detail
-    assert "(from tool calls)" in dimension.detail
+    assert "(from tool names)" in dimension.detail
     assert "baseline outcome agreement 1.00" in dimension.detail  # context only
     # Evaluate's entry point (score_runs) scores the same runner result.
     assert robustness.score_runs(skill, config(runs=3), result) == dimension

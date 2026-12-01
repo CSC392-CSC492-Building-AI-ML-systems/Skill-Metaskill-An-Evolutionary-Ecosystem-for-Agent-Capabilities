@@ -123,7 +123,7 @@ Each run writes its full log to `run_dir/[folder]/logs/[task_id]-[variant]-r[run
 | `judge_model` | `"provider/model"` of every LLM judge reply, for `ReportMeta.judge_model`; empty if no LLM check ran |
 | `judge_usage` | Tokens the LLM judge used (`TokenUsage`) |
 | `produced` | `(task_id, run)` to the files that `with_skill` run in `tests` produced: added, changed or deleted against the fixtures, normalised (`trace.produced_files`); Robustness's output term ([evaluate-robustness.md](../evaluate-robustness.md) 1). Absent for a run whose folder was not read (the agent failed first, or the copy could not be read, which is logged and leaves the verdict alone). In memory only: never written to the report or the logs |
-| `tool_sequences` | `(task_id, run)` to that `with_skill` run's tool calls, each its tool name and normalised arguments, no results (`trace.tool_sequence`, from `AgentRun.tool_sequence`); Robustness's method term. Absent when the agent recorded none. In memory only |
+| `tool_sequences` | `(task_id, run)` to the names of the tools that `with_skill` run called, in order, without arguments or results (`trace.tool_sequence`, from `AgentRun.tool_sequence`); Robustness's method term. Absent when the agent recorded none. In memory only |
 | `retries` | A `RetriedAttempt` for every try Docker, Hermes or the provider failed (2.8), in plan order: those made again (`retried`), and a run's last try. The report's per-skill `retries` |
 
 The runner writes only the logs. Writing `ranked-evaluation.json` and `.md` and computing scores belong to the scoring modules, `rank.py` and `__init__.py`.

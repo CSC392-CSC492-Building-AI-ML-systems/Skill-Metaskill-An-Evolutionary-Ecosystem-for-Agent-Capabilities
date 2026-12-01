@@ -208,7 +208,7 @@ The settings a run used, so a reader can tell what produced the scores. It is a 
 | `settings` | Each setting that was not its default, `{name: {value, source}}`, the source being `saved`, `--config` or `plan` ([settings.md](settings.md) 6); left out when empty |
 | `settings_override` | `true` for a plan run with the user's settings (`--override`); left out otherwise |
 | `overall_version` | `models.OVERALL_VERSION`, the version of the `overall` formula: `1` the plain weighted mean, `2` with Robustness scaled by the with-skill pass rate (MET-60). `config` hashes the weights, not the formula, so the same config hash with different versions gives different `overall` for the same runs. Empty in reports written before it was recorded |
-| `robustness_version` | `models.ROBUSTNESS_VERSION`, the version of the Robustness formula ([evaluate-robustness.md](../evaluate-robustness.md) 1): `1` compared a line diff of the replies and of the transcripts, `2` the files each run produced and its tool calls (MET-74). Robustness, and so `overall`, from different versions does not compare, even under the same config hash. Empty in reports written before it was recorded, which are version 1 |
+| `robustness_version` | `models.ROBUSTNESS_VERSION`, the version of the Robustness formula ([evaluate-robustness.md](../evaluate-robustness.md) 1): `1` compared a line diff of the replies and of the transcripts, `2` the files each run produced (JSON key by key, numbers with a small tolerance) and the names of the tools it called (MET-74). Robustness, and so `overall`, from different versions does not compare, even under the same config hash. Empty in reports written before it was recorded, which are version 1 |
 
 ### `Report`
 

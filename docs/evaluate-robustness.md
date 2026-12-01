@@ -20,15 +20,22 @@ in `[0, 1]`:
 | Outcome | both passed: `1`; both failed: `0.5 + 0.5 × sim(reasons)`; one passed: `0` | Passing consistently; repeating the same bug |
 | Score | `1 − abs(score_i − score_j)` | Spread of partial credit (scoring.md) |
 | Output | the files the two runs produced, path by path; a word diff of the replies when neither produced one | Variance in what the skill produces, including code |
-| Method | `seq(tool_calls_i, tool_calls_j)`, or call-count agreement when the agent records no tool calls | Passing by very different routes |
+| Method | `seq(tools_i, tools_j)` over the tools' names, or call-count agreement when the agent records no tool calls | Passing by very different routes |
 
 Output and method compare **what the run did**, not how the agent worded it (MET-74,
 `robustness_version` 2). Version 1 compared a line diff of the replies and of the whole
 transcripts; on `ab-test-readout` that held Robustness near 0.67 for a skill whose
 readouts were identical every run, and moved it by ±0.03 with the wording of the prose
-(SD 0.018 across 11 evaluations), enough to reorder skills on `overall`. Bootstrapped
-from 35 runs per task, the version 2 terms give a mean of about 0.97 and an SD of 0.010
-at 3 runs per task (0.006 at 5).
+(SD 0.018 across 11 evaluations), enough to reorder skills on `overall`. Version 2,
+rescored from the logs of all 16 `claude-opus-5-5` evaluations at 3 runs per task, gives
+0.981 with an SD of 0.014; with `claude-haiku-5-5`, 0.93 with an SD of about 0.045, most
+of it from Haiku's own variation (a with-skill run that sometimes fails, tools used in a
+different order).
+
+A first version 2 compared JSON files exactly and tool calls with their arguments, and was
+**noisier** than version 1 (Opus SD 0.040): every model rounds the same p-value
+differently from run to run (`0.0163`, `0.016341`, `0.03235`), and two runs almost never
+write a command or a script the same way. Both are now compared more loosely (below).
 
 - **Output** is the files each run produced (`RunnerResult.produced`): the runner reads
   the copy of the run's folder it makes for the judges, before any check runs, and keeps
@@ -37,8 +44,14 @@ at 3 runs per task (0.006 at 5).
   keys, text with each line stripped and blank lines dropped. Caches tools write
   (`__pycache__`, `*.pyc`, `.pytest_cache` and the like) and links are left out. A pair
   agrees by the mean, over every path either run produced, of:
-  - JSON, binary, or a deleted fixture: `1` if equal after normalisation, else `0`. Exact
-    on purpose: `0.0163` and `0.016341` are different readouts (open question 5).
+  - JSON: key by key, the mean over every key either run wrote (nested objects and arrays
+    the same way, an array position by position over the longer one); a key only one run
+    wrote does not agree. Two numbers agree when they are within one unit of the last
+    decimal place of the less precise one **and** at most `NUMBER_TOLERANCE` (0.01) apart,
+    computed in decimal as written: `0.0163` and `0.016341` agree, as do `0.0323` and
+    `0.03235` (both from 0.032349); `1` and `1.4`, or `0.0163` and `0.0263`, do not. Other
+    values agree when equal and of the same type (`true` is not `1`).
+  - binary, or a deleted fixture: `1` if equal, else `0`.
   - text, code included: a line diff (`sim` below), so code that changes still counts in
     proportion.
   - a path only one run produced: `0`.
@@ -48,16 +61,12 @@ at 3 runs per task (0.006 at 5).
   5,000 each), without the ` (full log: …)` suffix the runner adds, as that path names
   the run. A word diff, not a line diff: a reply is a few long paragraphs, and one changed
   word made a whole paragraph count as different.
-- **Method** is the sequence of tool calls each run made (`RunnerResult.tool_sequences`):
-  each call's tool name and arguments, and nothing else. Tool results (an `ls -la` with
-  other timestamps, clipped output), the model's prose and the prompt are left out: they
-  vary between runs that do the same thing. Arguments are normalised: JSON dumped with
-  sorted keys, whitespace in each value collapsed, and the run's folder written as a
-  relative path (`cat /work/a.txt` and `cat a.txt` agree). A call longer than 4,000
-  characters is kept as its digest, so equal calls still agree. Arguments are kept, not
-  only tool names: "computed it in Python", "used scipy" and "guessed" can all use the
-  terminal tool, and telling them apart is what the term is for (open question 6).
-  `seq` is difflib's ratio over the two sequences, calls compared whole.
+- **Method** is the sequence of the tools each run called, by name
+  (`RunnerResult.tool_sequences`, `trace.tool_sequence`), in order. Arguments, tool results
+  (an `ls -la` with other timestamps, clipped output), the model's prose and the prompt are
+  left out: they vary between runs that do the same thing. `seq` is difflib's ratio over
+  the two sequences of names. The cost: "computed it in Python" and "used scipy" both use
+  the terminal tool and look the same (open question 6).
   A run whose agent records no tool calls (`AgentRun.tool_sequence` is `None`) is
   compared on its counts instead: the mean over `tool_calls` and `llm_calls` of
   `(min + 1) / (max + 1)`, the same smoothing efficiency uses; a count not measured
@@ -181,9 +190,9 @@ output and method were compared on (produced files or replies; tool calls or cal
 2. **Method without transcripts. Closed (MET-74).** Comparing whole transcripts did add
    noise: every one of 175 `ab-test-readout` transcripts held the final reply (counting the
    output's wording twice), 35 held `ls -la` timestamps, and all held the prompt and the
-   Hermes header, which only diluted the score. Method now compares the tool calls with
-   their arguments and nothing else (§1); call counts remain the fallback for an agent
-   that records no tool calls.
+   Hermes header, which only diluted the score. Method now compares the names of the tools
+   called, in order (§1); call counts remain the fallback for an agent that records no
+   tool calls.
 3. **Long outputs. Closed (MET-74).** Output now compares the files the run produced (§1).
    Changing the measure alone (a word diff of the reply, a tool-name sequence) raised the
    level but left the SD where it was (0.017 against 0.015); comparing the work removed
@@ -192,11 +201,15 @@ output and method were compared on (produced files or replies; tool calls or cal
    doubled the SD, to 0.040, so the runner reads them from the run's folder.
 4. **Run count.** Three runs give three pairs. On `ab-test-readout`, 5 runs per task cut
    the SD by about 35% whatever the terms, at about 67% more task runs (with and without
-   the skill). The default stays 3; use 5 (`runs_per_task`) when ranking skills whose
-   scores are close.
-5. **How strict file comparison is.** Exact after normalisation: `0.0163` and `0.016341`
-   differ. Comparing numbers with the tolerance the task's checks use is the alternative;
-   exact is simpler, and a defensible meaning of "consistent".
-6. **Tool names or tool calls for method.** Names alone are slightly more stable (bootstrap
-   SD 0.011 against 0.010 with produced files; mean 0.981 against 0.974) but miss "same
-   tool, different approach". Calls with their arguments are used.
+   the skill). The default stays 3; the settings menu marks 5 as recommended, for
+   ranking skills whose scores are close.
+5. **How strict file comparison is. Closed (MET-74).** Exact matching scored correct
+   readouts as different whenever the model rounded a number differently, and made the
+   output term swing (SD 0.130 across 5 Opus evaluations). Numbers now agree within one
+   unit of the coarser one's last decimal place and at most 0.01 apart (§1). The task's
+   own check tolerance was the alternative; this needs nothing from the task file.
+6. **Tool names or tool calls for method. Closed (MET-74).** Calls with their arguments,
+   compared whole, gave 0.31–0.56 on Opus runs that passed every time (SD 0.088): no two
+   runs write a command alike. Names give 0.82–1.00. "Same tool, different approach" is
+   not told apart; a graded comparison of the calls kept some of that, at SD 0.021
+   against 0.016.
