@@ -1006,6 +1006,59 @@ def test_marks_pair_only_where_both_sides_allow_it(output, quote):
     assert find_unmarked(output, quote) is None
 
 
+@pytest.mark.parametrize("output, quote", [
+    # PR #102 review: `~` for "approximately" or a range strikes nothing on GitHub, whose
+    # flanking rules a single `~` follows: it does not close after punctuation before a word.
+    ("Counts of ~5-~10 rows were excluded as refunds from the total.",
+     "5-~10 rows were excluded as refunds"),
+    ("Between 5~10 rows (~3%) were excluded as refunds from the total.",
+     "rows (~3%) were excluded as refunds"),
+    ("Values ~5/~10 rows were excluded as refunds from the total.",
+     "~5/~10 rows were excluded as refunds"),
+    ("About ~5 rows and ~10 refunds were excluded from the total.",
+     "~10 refunds were excluded from the total"),
+    # A tag mentioned in prose, not closed, strikes nothing.
+    ("Use the <del> tag to mark removals; 2 refund rows were excluded.",
+     "tag to mark removals; 2 refund rows were excluded"),
+])
+def test_a_tilde_or_tag_in_prose_does_not_refuse_an_exact_quote(output, quote):
+    assert match_quote(output, quote) == quote
+
+
+@pytest.mark.parametrize("output, quote", [
+    # Single `~` that GitHub does strike, around numbers too.
+    ("The total is ~600.00~ 571.80 after refunds were excluded.",
+     "600.00~ 571.80 after refunds were excluded."),
+    ("The winner is ~travel~ meals after refunds were excluded.",
+     "travel~ meals after refunds were excluded."),
+    # A closed tag strikes its word wherever HTML is rendered: quoting the word without
+    # its opening tag shows struck text as said (PR #102 review, kept on purpose).
+    ("show as <del>old</del> and 2 refund rows were excluded",
+     "old</del> and 2 refund rows were excluded"),
+    # Another tag's closing tag (`</sup>`, `</span>`) does not end `<s>`.
+    ("Total: <s>x<sup>2</sup> was 600.00 in all</s> now 571.80 after refunds.",
+     "was 600.00 in all</s> now 571.80"),
+    ("Total: <s>see <span>a</span> was 600.00 in all</s> now 571.80 after refunds.",
+     "was 600.00 in all</s> now 571.80"),
+    # Nested tags of one name: the outer one runs to its own closing tag.
+    ("Total: <del>a <del>b</del> was 600.00 in all</del> now 571.80 after refunds.",
+     "was 600.00 in all</del> now 571.80"),
+    # A tag never closed runs to the last closing tag of its name after it.
+    ("Total: <del> see <del>was 600.00 in all</del> now 571.80 after refunds.",
+     "600.00 in all</del> now 571.80"),
+])
+def test_struck_numbers_words_and_nested_tags_are_still_refused(output, quote):
+    assert match_quote(output, quote) is None
+
+
+def test_a_quote_refused_for_struck_text_says_so():
+    verdict = refunds_verdict("Refund: ~~the refunded rows are left out~~ they are counted.",
+                              "the refunded rows are left out")
+    assert not verdict.passed
+    assert "takes in only part of struck-through text" in verdict.reason
+    assert "not in the output" not in verdict.reason
+
+
 def test_a_tilde_that_strikes_nothing_does_not_refuse_a_quote():
     # `~/docs` opens nothing that lasts past its paragraph, and `out~` closes nothing.
     output = "Paths: ~/docs\n\nThe refunded rows are left out~ here."

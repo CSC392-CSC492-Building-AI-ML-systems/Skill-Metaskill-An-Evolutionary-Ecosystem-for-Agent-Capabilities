@@ -441,8 +441,9 @@ _INDENTED = re.compile(r"(?: {4}|\t)")  # indented code, or content nested in a 
 _PRE = "<pre>"  # the layout state inside an HTML <pre> block
 _PRE_OPENS = re.compile(r"<pre[\s>]", re.IGNORECASE)
 _PRE_CLOSES = re.compile(r"</pre\s*>", re.IGNORECASE)
-# HTML that strikes text through.
-_STRIKE_TAG = re.compile(r"<(del|s|strike)(?:\s[^<>]*)?>", re.IGNORECASE)
+# HTML that strikes text through: an opening or a closing tag (group 1 is "/" for a
+# closing one). `</sup>` and `</span>` are not `</s>`.
+_STRIKE_TAG = re.compile(r"<(/?)(del|s|strike)(?:\s[^<>]*)?>", re.IGNORECASE)
 # Around an opening mark: what may come before it, besides a space or the line's start,
 # and what it may open onto, besides a letter or digit.
 _OPENS_AFTER = frozenset("([\"'")
@@ -556,9 +557,15 @@ def _struck(text: str) -> list[tuple[int, int]]:
     escaped marks too; `~` as well as `~~` (GitHub strikes both); and <del>, <s> and
     <strike>. It is only used to refuse a quote.
 
-    A `~` run of one or two opens before a non-space and closes after one, and pairs with
-    the open run of its length, within a paragraph. An opening HTML tag runs to its closing
-    tag; once a tag has none, no later one of that name can close either (one pass)."""
+    A `~~` opens before a non-space and closes after one, and pairs with the open `~~`,
+    within a paragraph. A single `~` follows GitHub's flanking rules, the only renderer
+    that strikes with one: it does not close after punctuation unless a space or
+    punctuation follows, nor open before punctuation unless a space or punctuation comes
+    before it. So the `~` of "about ~5-~10 rows" or "5~10 rows (~3%)" ("approximately",
+    a range) strikes nothing, as on GitHub, while `~travel~` and `~600.00~` still do.
+    An opening HTML tag runs to the closing tag of its name that matches it, nested tags
+    counted (`<del>a <del>b</del> c</del>` strikes through `c`). An opening tag left
+    without one runs to the last closing tag of its name after it, if any."""
     spans: list[tuple[int, int]] = []
     position = 0
     open_runs: dict[int, int] = {}
@@ -571,27 +578,35 @@ def _struck(text: str) -> list[tuple[int, int]]:
             before = line[i - 1] if i else " "
             after = line[i + length] if i + length < len(line) else " "
             if length <= 2:
-                if not before.isspace() and length in open_runs:
+                opens, closes = not after.isspace(), not before.isspace()
+                if length == 1:  # GitHub's flanking rules (see above)
+                    opens = opens and (not _punctuation(after) or before.isspace()
+                                       or _punctuation(before))
+                    closes = closes and (not _punctuation(before) or after.isspace()
+                                         or _punctuation(after))
+                if closes and length in open_runs:
                     spans.append((open_runs.pop(length), position + i + length))
-                elif not after.isspace() and length not in open_runs:
+                elif opens and length not in open_runs:
                     open_runs[length] = position + i
             i = line.find("~", i + length)
         position += len(line) + 1
-    lower = text.lower()
-    unclosed: set[str] = set()
-    resume: dict[str, int] = {}
+    depth: dict[str, int] = {}  # tags of each name open at this point
+    begin: dict[str, int] = {}  # where the outermost open tag of each name starts
+    last_close: dict[str, int] = {}  # where the last closing tag of each name ends
     for tag in _STRIKE_TAG.finditer(text):
-        name = tag.group(1).lower()
-        if name in unclosed or tag.start() < resume.get(name, 0):
-            continue
-        close = lower.find(f"</{name}", tag.end())
-        if close == -1:
-            unclosed.add(name)
-            continue
-        end = lower.find(">", close)
-        end = close + len(name) + 2 if end == -1 else end + 1
-        spans.append((tag.start(), end))
-        resume[name] = end
+        closing, name = tag.group(1) == "/", tag.group(2).lower()
+        if not closing:
+            if not depth.get(name):
+                begin[name] = tag.start()
+            depth[name] = depth.get(name, 0) + 1
+        elif depth.get(name):
+            depth[name] -= 1
+            last_close[name] = tag.end()
+            if not depth[name]:
+                spans.append((begin[name], tag.end()))
+    for name, left in depth.items():  # tags never closed: to the last close after them
+        if left and last_close.get(name, -1) > begin[name]:
+            spans.append((begin[name], last_close[name]))
     merged: list[tuple[int, int]] = []
     for a, b in sorted(spans):
         if merged and a < merged[-1][1]:
@@ -599,6 +614,11 @@ def _struck(text: str) -> list[tuple[int, int]]:
         else:
             merged.append((a, b))
     return merged
+
+
+def _punctuation(char: str) -> bool:
+    """Punctuation as CommonMark's flanking rules read it: Unicode punctuation or symbol."""
+    return unicodedata.category(char)[0] in "PS"
 
 
 def _layout(text: str) -> list[tuple[int, int]]:
@@ -1346,6 +1366,7 @@ class _CheckAnswer:
     reason: str  # the judge's explanation, made safe to store
     quote: str | None = None  # the quote, when the item is met and the quote was found
     unfound: str | None = None  # the quote, when "met" but it was not found ("" if none)
+    struck: bool = False  # unfound because it takes in only part of struck-through text
 
 
 @dataclass(frozen=True)
@@ -1375,6 +1396,10 @@ def _check_answers(data: dict[str, Any], count: int,
                 answer.quote = evidence
             else:
                 answer.unfound = clean_quote(entry.get("quote"))
+                # In the output as written, so refused only for the struck text it cuts.
+                words = answer.unfound.split()
+                answer.struck = _could_count(words) and next(
+                    _find_words(found.text, words, found.start), None) is not None
         answers[number] = answer
     return answers
 
@@ -1394,6 +1419,9 @@ def _unmet_why(answer: _CheckAnswer | None, cut: bool = False) -> str:
         if not _could_count(words):
             return (f" (the judge said it is met, but its quote is too short to count as "
                     f"evidence: \"{quote}\")")
+        if answer.struck:
+            return (f" (the judge said it is met, but its quote takes in only part of "
+                    f"struck-through text: \"{quote}\")")
         where = "the part of the output the judge saw" if cut else "the output"
         return f" (the judge said it is met, but its quote is not in {where}: \"{quote}\")"
     return f" ({answer.reason})" if answer.reason else ""
