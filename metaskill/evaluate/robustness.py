@@ -12,8 +12,9 @@ For every pair of with-skill runs of a task, four agreements in [0, 1] are measu
 - output: the mean of how alike the files the two runs produced are (trace.produced_files)
   and how alike their replies are, word by word. Files path by path: JSON key by key,
   numbers matching when within one unit of the less precise one's last decimal place and
-  no further apart than NUMBER_TOLERANCE; text by a line diff, so code that changes
-  counts. When neither run produced a file, the replies alone.
+  no further apart than NUMBER_TOLERANCE of their size; text by a line diff, so code that
+  changes counts. When neither run produced a file, or either run's files could not be
+  read, the replies alone.
 - method: how alike the two runs' tool calls are, as a sequence of each call's tool name
   and the programs and files it names (trace.tool_sequence: not how a command or script
   is written, nor results or prose), or, for an agent that does not record them, how
@@ -78,9 +79,12 @@ MAX_LINES = 2000
 MAX_WORDS = 5000
 # Two numbers in a produced JSON file match when they are within one unit of the last
 # decimal place of the less precise one (0.0163 and 0.016341; 0.0323 and 0.03235, both
-# rounded from 0.032349) and at most this far apart, so a coarse value never matches a
-# different one (1 and 1.4, 0.0163 and 0.0263).
-NUMBER_TOLERANCE = Decimal("0.01")
+# rounded from 0.032349) and at most this fraction of the larger one apart, so a coarse
+# value never matches a different one (1 and 1.4, 0.001 and 0.002) whatever its scale
+# (12500.5 and 12500.6 match). Tuned on p-values (MET-74): 0.032 and 0.032349 are 1.1%
+# apart, so 1% would count a value rounded twice as a different one; more than 2.5% would
+# let values that differ in their correctness pass as rounding.
+NUMBER_TOLERANCE = Decimal("0.025")
 
 # Call counts that describe how a run went about the task, when its tool calls were not
 # recorded.
@@ -253,9 +257,11 @@ def task_consistency(runs: list[TestResult], files: Files | None = None,
             methods.append(0.0)
             continue
         compared += 1
-        made_a, made_b = files.get(_key(a)) or {}, files.get(_key(b)) or {}
+        # None: the run's folder could not be read, so what it produced is unknown, not
+        # nothing. Such a pair is compared on its replies, as if neither wrote a file.
+        made_a, made_b = files.get(_key(a)), files.get(_key(b))
         replies = _word_similarity(_output(a), _output(b))
-        if made_a or made_b:
+        if made_a is not None and made_b is not None and (made_a or made_b):
             # The files are often exactly what the checks grade, so two passing runs agree
             # on them almost by definition; the reply is what is left free to vary.
             outputs.append((_files_agreement(made_a, made_b) + replies) / 2)
@@ -359,19 +365,23 @@ def _is_number(value: Any) -> bool:
 
 def _same_number(a: float, b: float) -> bool:
     """Within one unit of the last decimal place of the less precise number, and at most
-    NUMBER_TOLERANCE apart. One unit, not half: a value rounded twice (0.032349 to 0.03235,
-    then to 0.0324) lands a full unit from one rounded once (0.0323). Computed in decimal,
-    as written, so 0.5 and 0.51 are exactly 0.01 apart."""
+    NUMBER_TOLERANCE of the larger one's size apart. One unit, not half: a value rounded
+    twice (0.032349 to 0.03235, then to 0.0324) lands a full unit from one rounded once
+    (0.0323). Two integers are counts, not rounded values: they match only when equal.
+    Computed in decimal, as written, so 0.5 and 0.51 are exactly 0.01 apart."""
     if a == b:
         return True
+    if isinstance(a, int) and isinstance(b, int):
+        return False
     if not (math.isfinite(a) and math.isfinite(b)):
         return False
     try:
-        apart = abs(Decimal(repr(a)) - Decimal(repr(b)))
+        x, y = Decimal(repr(a)), Decimal(repr(b))
     except InvalidOperation:
         return False
+    apart = abs(x - y)
     unit = Decimal(1).scaleb(-min(_places(a), _places(b)))
-    return apart <= NUMBER_TOLERANCE and apart <= unit
+    return apart <= unit and apart <= NUMBER_TOLERANCE * max(abs(x), abs(y))
 
 
 def _places(number: float) -> int:

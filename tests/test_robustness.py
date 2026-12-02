@@ -218,19 +218,25 @@ def files_with(mine, theirs):
     (0.0163, 0.016341), (0.032, 0.0323), (0.032, 0.032349), (0.293, 0.29296), (-1.0, -1),
     (100, 100.004),
     (0.0323, 0.03235),  # both from 0.032349; 0.03235 rounded again would be 0.0324
-    (0.5, 0.51)])  # exactly the tolerance apart, computed in decimal, not float
+    (0.5, 0.51), (8.0, 8.03),
+    # The tolerance scales with the number: large values rounded differently agree.
+    (12500.5, 12500.6), (99.1, 99.2), (1000000, 1000000.4)])
 def test_the_same_number_rounded_differently_agrees(mine, theirs):
     # MET-74: one run wrote 0.0163, the next 0.016341, for the same p-value.
     assert task_consistency([run(1), run(2)], files_with(mine, theirs)).output == 1.0
 
 
 @pytest.mark.parametrize("mine, theirs", [
-    (1, 1.4),  # equal at the lower precision, but 0.4 apart: the tolerance caps it
-    (0.0163, 0.0263), (8.0, 8.03), (0.5, 0.52), (0.0323, 0.0325), (100, 101), (True, 1),
-    ("1", 1), (None, 0)])
+    (1, 1.4),  # equal at the lower precision, but 28% apart: the tolerance caps it
+    (0.0163, 0.0263), (0.0323, 0.0325),
+    (0.5, 0.52),  # one unit at the lower precision, but 3.8% apart
+    # One unit of a one-digit value is a doubling, however small the value.
+    (0.001, 0.002), (1e-05, 2e-05), (0.0, 0.004),
+    (100, 101),  # two integers are counts: equal or not
+    (True, 1), ("1", 1), (None, 0)])
 def test_numbers_further_apart_or_of_another_type_do_not_agree(mine, theirs):
     assert file_term(files_with(mine, theirs)) == 0.0
-    assert robustness.NUMBER_TOLERANCE == Decimal("0.01")
+    assert robustness.NUMBER_TOLERANCE == Decimal("0.025")
 
 
 def test_nested_json_and_keys_only_one_run_wrote():
@@ -275,8 +281,17 @@ def test_no_files_in_either_run_falls_back_to_the_replies_word_by_word():
 
 def test_files_in_one_run_only_are_compared_as_files_too():
     runs = [run(1), run(2)]  # identical replies
-    task = task_consistency(runs, {("a", 1): READOUT})
+    task = task_consistency(runs, {("a", 1): READOUT, ("a", 2): {}})
     assert task.file_pairs == 1 and task.output == 0.5  # files 0, replies 1
+
+
+def test_a_run_whose_files_could_not_be_read_is_compared_on_its_replies():
+    # The runner stores nothing for a folder it could not read: that is unknown, not "no
+    # files", so the other run's files must not all count as disagreeing.
+    runs = [run(1), run(2)]  # identical replies
+    task = task_consistency(runs, {("a", 2): READOUT})
+    assert task.file_pairs == 0 and task.output == 1.0
+    assert "from replies" in score_from_runs(runs, files={("a", 2): READOUT}).detail
 
 
 def test_unmeasured_tool_calls_are_left_out_of_the_method():

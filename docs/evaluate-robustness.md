@@ -58,10 +58,16 @@ measured and the results.
   - JSON: key by key, the mean over every key either run wrote (nested objects and arrays
     the same way, an array position by position over the longer one); a key only one run
     wrote does not agree. Two numbers agree when they are within one unit of the last
-    decimal place of the less precise one **and** at most `NUMBER_TOLERANCE` (0.01) apart,
-    computed in decimal as written: `0.0163` and `0.016341` agree, as do `0.0323` and
-    `0.03235` (both from 0.032349); `1` and `1.4`, or `0.0163` and `0.0263`, do not. Other
-    values agree when equal and of the same type (`true` is not `1`).
+    decimal place of the less precise one **and** at most `NUMBER_TOLERANCE` (2.5%) of the
+    larger one's size apart, computed in decimal as written: `0.0163` and `0.016341` agree,
+    as do `0.0323` and `0.03235` (both from 0.032349), and `12500.5` and `12500.6`; `1` and
+    `1.4`, `0.0163` and `0.0263`, or `0.001` and `0.002` (a doubling) do not. Two integers
+    are counts and agree only when equal (`100` and `101` do not). The tolerance was tuned
+    on the p-values of `ab-test-readout`: `0.032` and `0.032349` (one value rounded twice)
+    are 1.1% apart, so a 1% bound would count rounding as a difference; a bound above 2.5%
+    would let values that differ in correctness pass as rounding (`0.5` and `0.52` do not
+    agree). Other values agree
+    when equal and of the same type (`true` is not `1`).
   - binary, or a deleted fixture: `1` if equal, else `0`.
   - text, code included: a line diff (`sim` below), so code that changes still counts in
     proportion.
@@ -73,7 +79,8 @@ measured and the results.
   paragraphs, and one changed word made a whole paragraph count as different. When either
   run produced a file, output is the mean of the files' agreement and the replies'; when
   **neither** did, the reply is the deliverable, and output is the replies' agreement
-  alone. The reply stays in even when there are files because a produced file is often
+  alone. A run whose folder could not be read has no entry in `produced`: what it produced
+  is unknown, not nothing, so its pairs are compared on the replies alone too. The reply stays in even when there are files because a produced file is often
   exactly what the task's checks grade, so two passing runs agree on it almost by
   definition, and output would only repeat the outcome term (version 2). Whether the
   checks grade every file cannot be told from a task file (an `exit_code` check is any
@@ -85,9 +92,20 @@ measured and the results.
   folder (`/work/readout.json` and `./readout.json` are both `readout.json`). Commands
   are read from a `command` or `cmd` argument; files from `path`, `paths`, `file`,
   `file_path`, `filename` or `target`, and from the words of a command that look like a
-  file. Heredoc bodies and quoted strings are removed from a command first, as are `cd`
-  and its folder, variable assignments, `sudo`/`env`/`time`-style wrappers and `/dev/`
-  redirections; `python3.12` and `python` are both `python`. What a call writes, the tools'
+  file: a path with a slash, or a name with a known extension (`scipy.stats` is not a
+  file), including an option's value (`--out=result.json`); a folder's trailing slash is
+  dropped (`data/` and `/work/data` are `data`). Continued lines (ending in `\`) are
+  joined. Heredoc bodies and quoted strings are removed from a command first, except a
+  quoted file name, which is kept without its quotes (`cat 'a.csv'` and `cat a.csv`
+  agree); a here-string (`<<<`) and a `<<` inside quotes start no heredoc. Also removed
+  are `cd` and its folder, variable assignments, `sudo`/`env`/`timeout`/`xargs`-style
+  wrappers with their own options (`sudo -u root cat a.json` and `timeout 60 python3`
+  run `cat` and `python`), shell keywords and loop headers (`for f in *.csv; do
+  python3 …` runs `python`), `$((…))`, fd redirections (`2>&1`, `>&2`; `&> out.txt`
+  names `out.txt`), and `/dev/` redirections. A program spelt two ways is one program:
+  `python3.12` and `python` are `python`, `[`/`[[` are `test`, `bash`/`zsh` are `sh`,
+  `python3 -m pytest` is `pytest`, and a script run directly is its interpreter running
+  it (`./run.py` is `python` with `run.py`, `./run.sh` is `sh` with `run.sh`). What a call writes, the tools'
   results (an `ls -la` with other timestamps, clipped output), the model's prose and the
   prompt are left out: they vary between runs that do the same thing. At most 20 features
   per call are kept. `seq` is difflib's ratio over the two flat sequences, so two calls
@@ -240,7 +258,9 @@ output and method were compared on (produced files or replies; tool calls or cal
 5. **How strict file comparison is. Closed (MET-74).** Exact matching scored correct
    readouts as different whenever the model rounded a number differently, and made the
    output term swing (SD 0.130 across 5 Opus evaluations). Numbers now agree within one
-   unit of the coarser one's last decimal place and at most 0.01 apart (§1). The task's
+   unit of the coarser one's last decimal place and at most 2.5% of their size apart (§1);
+   an absolute 0.01 cap, the first version, made large values never agree and let small
+   ones double. The task's
    own check tolerance was the alternative; this needs nothing from the task file.
 6. **Tool names or tool calls for method. Closed (MET-74).** Calls with their arguments,
    compared whole, gave 0.31–0.56 on Opus runs that passed every time (SD 0.088): no two

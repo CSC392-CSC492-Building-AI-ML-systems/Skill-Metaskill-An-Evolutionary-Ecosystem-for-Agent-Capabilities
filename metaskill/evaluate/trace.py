@@ -50,15 +50,57 @@ MAX_FEATURES_PER_CALL = 20  # run: and path: features kept per call, after its n
 COMMAND_KEYS = frozenset({"command", "cmd"})
 PATH_KEYS = frozenset({"path", "paths", "file", "file_path", "filename", "target"})
 
-_HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
-_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+# A quoted string; a quote escaped with a backslash (`it\'s`) opens none.
+_QUOTE = r"(?<!\\)'[^']*'|(?<!\\)\"(?:\\.|[^\"\\])*\""
+_QUOTED = re.compile(_QUOTE)
+# `<<EOF` and `<<-'EOF'` (group 2 the delimiter), but not a here-string (`<<< "text"`),
+# which has no body, nor a `<<` inside quotes (`echo "a << b"`): quoted strings are
+# matched too, so the scan steps over them.
+_HEREDOC = re.compile(
+    r"(?<!<)<<-?(?!<)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1|" + _QUOTE)
 _SEGMENT = re.compile(r"[;&|\n()`]+")  # ;, &&, ||, |, newlines, subshells
+# Redirections with an `&`, which _SEGMENT would split on: `2>&1`, `>&2` and `<&-` name
+# no file and are dropped; `&>out` and `&>>out` send both streams to a file.
+_FD_DUPLICATE = re.compile(r"\d*[<>]&(?:\d+-?|-)")
+_BOTH_STREAMS = re.compile(r"&>>?")
+_ARITHMETIC = re.compile(r"\$\(\([^()]*\)\)")  # $((1 + 2)) runs nothing
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_WRAPPERS = frozenset({"sudo", "env", "time", "nohup", "exec", "command"})
+# Shell keywords: a command after one of these is still a command (`do python3 run.py`);
+# a segment that starts with a loop or case header names no program.
+_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until",
+                       "esac", "!", "{", "}"})
+_HEADERS = frozenset({"for", "case", "select", "function"})
+# Words that run the next one: the wrapper's options that take a value, and how many
+# plain words it takes before the program (`sudo -u root cat a.json` and
+# `timeout 60 python3 run.py` run cat and python).
+_WRAPPERS: dict[str, tuple[frozenset[str], int]] = {
+    "sudo": (frozenset({"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U"}), 0),
+    "env": (frozenset({"-u", "-C", "-S"}), 0),
+    "time": (frozenset({"-f", "-o"}), 0),
+    "timeout": (frozenset({"-s", "-k", "--signal", "--kill-after"}), 1),
+    "nice": (frozenset({"-n", "--adjustment"}), 0),
+    "stdbuf": (frozenset({"-i", "-o", "-e"}), 0),
+    "xargs": (frozenset({"-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a"}), 0),
+    "nohup": (frozenset(), 0), "exec": (frozenset({"-a"}), 0), "command": (frozenset(), 0)}
 _VERSIONED = re.compile(r"^(python|pip|node)[\d.]*$")  # python3.12 and python are python
+# Programs spelt differently that run the same thing: `[ -f a ]` is `test -f a`, and the
+# shells run a script alike.
+_ALIASES = {"[": "test", "[[": "test", "bash": "sh", "zsh": "sh", "dash": "sh"}
+# A script run as a program (`./run.py`) is its interpreter running it (`python3 run.py`).
+_INTERPRETERS = {".py": "python", ".sh": "sh", ".bash": "sh", ".js": "node", ".mjs": "node"}
+# `[[ -f a && -f b ]]`: the `&&` inside a test is not a command separator.
+_TEST_BLOCK = re.compile(r"\[\[(.*?)\]\]", re.DOTALL)
 _REDIRECT = re.compile(r"^\d*[<>]+&?")
-# A word naming a file: an extension, or a path with a slash in it.
-_FILE = re.compile(r"^[\w.~/-]*(?:\.[A-Za-z][A-Za-z0-9]{0,5}|/[\w.-]+)$")
+# A word naming a file: a path with a slash in it, or a name with a known extension, so a
+# dotted name that is not a file (`scipy.stats`) is not one.
+_FILE = re.compile(r"^[\w.~/+-]*(?:/[\w.+-]+|\.(?P<ext>[A-Za-z][A-Za-z0-9]{0,6}))$")
+_EXTENSIONS = frozenset("""
+    csv tsv json jsonl ndjson yaml yml toml ini cfg conf env xml html htm txt md rst log tex
+    py ipynb r rmd js mjs ts jsx tsx sh bash zsh ps1 sql c h cc cpp hpp java go rs rb pl php
+    lua jl m swift kt scala dat out tmp bak lock pkl pickle npy npz parquet feather arrow
+    h5 hdf5 db sqlite sqlite3 xlsx xls ods docx pdf png jpg jpeg gif svg bmp webp zip gz
+    tgz bz2 xz tar whl patch diff
+""".split())
 
 
 @dataclass(frozen=True)
@@ -148,44 +190,137 @@ def _call_features(arguments: Any, root: str) -> list[str]:
 def _command_features(command: str, root: str) -> list[str]:
     """The programs a shell command runs and the files it names. Heredoc bodies and
     quoted strings (a script passed with -c, a message) are removed first: they are how
-    the run wrote its code, which varies. `cd` is left out: whether a run changes into the
-    folder it is already in is not a method."""
-    text = _QUOTED.sub(" ", _without_heredocs(command))
+    the run wrote its code, which varies. A quoted file name is kept, without its quotes:
+    `cat 'a.csv'` and `cat a.csv` read the same file. `cd` is left out: whether a run
+    changes into the folder it is already in is not a method."""
+    text = _QUOTED.sub(_quoted_file, _without_heredocs(command))
+    text = _BOTH_STREAMS.sub(" > ", _FD_DUPLICATE.sub(" ", _ARITHMETIC.sub(" ", text)))
+    text = _TEST_BLOCK.sub(lambda m: f"[[ {re.sub(r'[&|()]+', ' ', m[1])} ]]", text)
     features: list[str] = []
     for segment in _SEGMENT.split(text):
-        words = [w for w in segment.split() if w]
-        while words and (_ASSIGNMENT.match(words[0]) or words[0] in _WRAPPERS):
-            words.pop(0)
-        if not words:
-            continue
-        program = _VERSIONED.sub(r"\1", PurePosixPath(words[0]).name)
-        if not program or program == "cd":  # nor the folder it changes into
-            continue
-        features.append(f"run:{program}")
-        for word in words[1:]:
-            word = _REDIRECT.sub("", word)
-            if _FILE.match(word) and not word.startswith(("-", "/dev/")):
-                features.append(f"path:{_relative(word, root)}")
+        words, redirected = _program_and_arguments(segment.split())
+        arguments: list[str] = []
+        if words:
+            program, arguments = _program(words)
+            if not program or program == "cd":  # nor the folder it changes into
+                continue
+            features.append(f"run:{program}")
+        for word in arguments + redirected:
+            if (path := _file(_REDIRECT.sub("", word))) is not None:
+                features.append(f"path:{_relative(path, root)}")
     return features
 
 
+def _program(words: list[str]) -> tuple[str, list[str]]:
+    """The program a command's words run, by one name however it is spelt, and the words
+    left as its arguments: `python3.12` is `python`, `[` is `test`, `./run.py` is `python`
+    running run.py, and `python3 -m pytest` is `pytest`."""
+    name = PurePosixPath(words[0]).name
+    arguments = words[1:]
+    suffix = PurePosixPath(name).suffix.lower()
+    if suffix in _INTERPRETERS:
+        return _INTERPRETERS[suffix], [words[0], *arguments]
+    program = _VERSIONED.sub(r"\1", name)
+    program = _ALIASES.get(program, program)
+    if program == "python":
+        for i, word in enumerate(arguments):
+            if not word.startswith("-"):
+                break
+            if word == "-m" and i + 1 < len(arguments):
+                return _VERSIONED.sub(r"\1", arguments[i + 1]), arguments[i + 2:]
+    return program, arguments
+
+
+def _quoted_file(match: re.Match[str]) -> str:
+    """A quoted string as the file it names (`cat 'data.csv'` reads data.csv), else a space:
+    other quoted text (a script passed with -c, a message) is how the run wrote it."""
+    inner = match.group()[1:-1]
+    shell = any(c.isspace() or c in ";&|()`<>'\"$\\" for c in inner)
+    if inner and not shell and _file(inner) is not None:
+        return f" {inner} "
+    return " "
+
+
+def _file(word: str) -> str | None:
+    """The file a command word names, or None. An option's value counts
+    (`--out=result.json`); an option itself, /dev/ and anything not file-like (_FILE) do not."""
+    if word.startswith("-"):
+        if "=" not in word:
+            return None
+        word = word.split("=", 1)[1]
+    if not word or word.startswith(("-", "/dev/")):
+        return None
+    if word.endswith("/") and re.fullmatch(r"[\w.~/+-]+", word):
+        return word  # a folder (`ls data/`); _relative drops the slash
+    match = _FILE.match(word)
+    if match is None or (match["ext"] is not None and match["ext"].lower() not in _EXTENSIONS):
+        return None
+    return word
+
+
+def _program_and_arguments(words: list[str]) -> tuple[list[str], list[str]]:
+    """The words of one command from its program on, and the redirections written before
+    it (`done < in.txt`, `> out.txt cmd`), which name files but are not the program.
+    Leading variable assignments and wrappers (sudo, env, timeout...) are dropped, with the
+    wrapper's own options, their values and its plain arguments (`sudo -u root`, `env -i`,
+    `timeout 60`), and shell keywords (`do`, `then`). A loop or case header
+    (`for f in *.csv`) runs nothing."""
+    if words and words[0] in _HEADERS:
+        return [], []
+    redirected: list[str] = []
+    while words:
+        if _ASSIGNMENT.match(words[0]) or words[0] in _KEYWORDS:
+            words = words[1:]
+        elif _REDIRECT.match(words[0]):
+            redirected.append(words[0])
+            words = words[1:]
+            if _REDIRECT.fullmatch(redirected[-1]) and words:  # `<` then its file
+                redirected.append(words[0])
+                words = words[1:]
+        elif words[0] in _WRAPPERS:
+            takes_value, arguments = _WRAPPERS[words[0]]
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                option, words = words[0], words[1:]
+                if option == "--":
+                    break
+                if option in takes_value and words:
+                    words = words[1:]
+            words = words[arguments:]
+        else:
+            break
+    return words, redirected
+
+
 def _without_heredocs(command: str) -> str:
-    """The command without the bodies of its heredocs (`<<EOF ... EOF`)."""
+    """The command without the bodies of its heredocs (`<<EOF ... EOF`), and with its
+    continued lines (a line ending in `\\`) joined, so `--out x.json` on the next line is
+    still an argument. A heredoc body is left as written: its last line can end in `\\`."""
     kept: list[str] = []
     ends: list[str] = []
+    pending = ""
     for line in command.splitlines():
         if ends:
             if line.strip() == ends[0]:
                 ends.pop(0)
             continue
+        line = pending + line
+        if line.endswith("\\"):
+            pending = line[:-1] + " "
+            continue
+        pending = ""
         kept.append(line)
-        ends = _HEREDOC.findall(line)
+        ends = [m[2] for m in _HEREDOC.finditer(line) if m[2]]
+    if pending:
+        kept.append(pending)
     return "\n".join(kept)
 
 
 def _relative(path: str, root: str) -> str:
     """`path` relative to root when it is inside it (`/work/a.json` and `./a.json` are
-    both `a.json`), else as given."""
+    both `a.json`), else as given. A trailing slash is dropped: `sub/` and `sub` are one
+    folder."""
+    path = path.rstrip("/") or "/"
     root = root.rstrip("/")
     if root and (path == root or path.startswith(root + "/")):
         path = path[len(root):].lstrip("/") or "."

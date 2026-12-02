@@ -132,10 +132,71 @@ def test_tool_calls_keep_names_programs_and_files_not_contents():
     ("ls -la; /usr/bin/python3.12 ./run.py && cat run.py",
      ["run:ls", "run:python", "path:run.py", "run:cat"]),  # each feature once per call
     ("cd /work", []),
+    # A quoted file name is the same file as an unquoted one; other quoted text is not.
+    ("""python3 'analyze.py' "experiment.csv" 'my file.csv' "a;b.csv\"""",
+     ["run:python", "path:analyze.py", "path:experiment.csv"]),
+    ("""cat '/work/out.json' && echo 'done'""", ["run:cat", "path:out.json", "run:echo"]),
+    # A here-string has no body: the lines after it are still read.
+    ('python3 calc.py <<< "hello"\ncat out.json\nrm tmp.csv',
+     ["run:python", "path:calc.py", "run:cat", "path:out.json", "run:rm", "path:tmp.csv"]),
+    ("cat <<-'END' > notes.txt\nhidden.csv\nEND\nls",
+     ["run:cat", "path:notes.txt", "run:ls"]),
+    # Dotted names without a known extension are not files; option values are.
+    ("echo scipy.stats done", ["run:echo"]),
+    ("python3 run.py --out=result.json -o plot.png --level=3",
+     ["run:python", "path:run.py", "path:result.json", "path:plot.png"]),
+    ("cp data/raw data/backup", ["run:cp", "path:data/raw", "path:data/backup"]),
+    # A wrapper's own options, and their values, are not the program.
+    ("sudo -u root cat a.json", ["run:cat", "path:a.json"]),
+    ("env -i FOO=1 python3 run.py", ["run:python", "path:run.py"]),
+    ("sudo -- nohup time -p python3 run.py", ["run:python", "path:run.py"]),
+    ("timeout -s KILL 60 nice -n 5 python3 run.py", ["run:python", "path:run.py"]),
+    # Redirections with an `&` are not command separators.
+    ("python3 run.py 2>&1 | tee log.txt",
+     ["run:python", "path:run.py", "run:tee", "path:log.txt"]),
+    ("python3 run.py &> out.txt >&2", ["run:python", "path:run.py", "path:out.txt"]),
+    # A `<<` inside quotes is not a heredoc, and an escaped quote opens no string.
+    ('echo "a << b"\ncat x.csv\nb', ["run:echo", "run:cat", "path:x.csv", "run:b"]),
+    (r"echo it\'s; cat a.csv", ["run:echo", "run:cat", "path:a.csv"]),
+    # Shell keywords, loop headers, arithmetic and leading redirections are not programs.
+    ("for f in *.csv; do python3 run.py $f; done", ["run:python", "path:run.py"]),
+    ("while read l; do echo $((1 + 2)); done < in.txt",
+     ["run:read", "run:echo", "path:in.txt"]),
+    ("{ cat a.csv; } > c.txt", ["run:cat", "path:a.csv", "path:c.txt"]),
+    # `[` and `[[` are `test`; `&&` inside `[[ ]]` does not split the command.
+    ("[ -f a.csv ] && cat a.csv", ["run:test", "path:a.csv", "run:cat"]),
+    ("[[ -f a.csv && -f b.csv ]]", ["run:test", "path:a.csv", "path:b.csv"]),
+    # A continued line is one command; a heredoc body ending in `\` still ends.
+    ("python3 run.py \\\n  --out result.json \\\n  --in data.csv",
+     ["run:python", "path:run.py", "path:result.json", "path:data.csv"]),
+    ("cat <<EOF > a.txt\nline \\\nEOF\nls", ["run:cat", "path:a.txt", "run:ls"]),
+    # A folder with or without its trailing slash is one folder.
+    ("ls /work/ data/", ["run:ls", "path:.", "path:data"]),
+    # xargs runs the next program.
+    ("ls *.csv | xargs -I {} cp {} backup/", ["run:ls", "run:cp", "path:backup"]),
 ])
 def test_commands_give_their_programs_and_files(command, expected):
     sequence = tool_sequence([("terminal", json.dumps({"command": command}))], root="/work")
     assert sequence == ["terminal", *expected]
+
+
+@pytest.mark.parametrize("one, other", [
+    ("./run.sh", "bash run.sh"),
+    ("./run.py --out=a.json", "python3 run.py --out=a.json"),
+    ("python3 -m pytest tests/test_a.py", "pytest tests/test_a.py"),
+    ("[ -f a.csv ]", "test -f a.csv"),
+])
+def test_the_same_program_spelt_two_ways_gives_the_same_features(one, other):
+    def features(command):
+        return tool_sequence([("terminal", json.dumps({"command": command}))], root="/work")
+    assert features(one) == features(other)
+
+
+def test_a_path_argument_with_a_trailing_slash_is_the_same_folder():
+    def features(path):
+        return tool_sequence([("read_file", json.dumps({"path": path}))], root="/work")
+    assert features("/work/sub/") == features("/work/sub") == ["read_file", "path:sub"]
+    assert features("/work/") == ["read_file", "path:."]
 
 
 def test_paths_outside_the_folder_are_kept_as_given_and_features_are_capped():
