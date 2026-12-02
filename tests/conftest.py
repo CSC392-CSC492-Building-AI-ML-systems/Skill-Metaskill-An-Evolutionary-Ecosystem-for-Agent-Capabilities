@@ -68,3 +68,13 @@ def _own_saved_settings(monkeypatch, tmp_path_factory):
     path = tmp_path_factory.mktemp("settings") / "evaluate.json"
     monkeypatch.setattr(settings, "settings_file", lambda: path)
     return path
+
+
+@pytest.fixture
+def no_separation_calls(monkeypatch):
+    """Config Cleanliness's Separation finds nothing and asks the shared judge nothing. For tests that
+    queue fake judge replies for Clarity (or count its calls): Config Cleanliness shares that judge
+    (evaluate.JUDGED) and would take replies from the queue."""
+    from metaskill.evaluate import config_separation
+    monkeypatch.setattr(config_separation, "score", lambda skill, judge: {
+        "separation": 1.0, "count": 0, "counted": [], "others": [], "review": []})

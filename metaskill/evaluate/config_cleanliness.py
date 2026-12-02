@@ -1,12 +1,28 @@
-"""Report deterministic Configuration Cleanliness evidence with partial coverage."""
+"""Configuration Cleanliness (docs/evaluate/config_cleanliness.md).
+
+Hand-written, hash-pinned evidence decides where there is any (the bundled pilot skills): a confirmed
+Separation failure scores 0, a fully reviewed reference 1. Every other skill is scored on Separation by
+config_separation.py when a judge model is available: what in the skill belongs to the one user or
+organization it was written for. That score is `partial`, as Documentation, Integrity and Necessary
+setup are not scored without reviewed evidence. Without a judge the dimension is skipped, with the
+deterministic findings it always reports (config-checks, config-evidence).
+"""
 
 import json
 from collections.abc import Iterable
+from typing import Any
 
+from . import config_separation
 from .config_checks import FixedSettingEvidence, check_configuration
 from .config_evidence import collect_configuration_evidence
 from .golden.config_evidence import configuration_evidence, reference_usage
+from .judge import Judge
 from .models import Dimension, DimensionScore, EvaluationConfig, Finding, Severity, Skill, Status
+
+# Version of how this dimension is scored, recorded as ReportMeta.config_cleanliness_version: scores from
+# different versions do not compare. 1: hand-written evidence only (other skills unscored). 2: Separation
+# found by config_separation.py for every skill, when a judge is available.
+METHOD_VERSION = "2"
 
 SCHEMA_NAME = "config.schema.json"
 MAX_SCHEMA_BYTES = 256 * 1024
@@ -37,12 +53,15 @@ def score(
     skill: Skill,
     config: EvaluationConfig,
     llm: object = None,
+    judge: Judge | None = None,
     *,
     fixed_settings: Iterable[FixedSettingEvidence] = (),
     consumed_settings: frozenset[str] | None = None,
     usage_complete: bool = False,
 ) -> DimensionScore:
-    """Report available findings and apply the confirmed Separation gate."""
+    """Configuration Cleanliness for one skill. Hand-written evidence decides where there is any;
+    otherwise Separation is scored with `judge` (the run's shared Judge) or a judge built on `llm`. Judge
+    errors propagate, as for Clarity: evaluate reports them on the dimension."""
     schema, schema_detail = _schema(skill)
     discovered = collect_configuration_evidence(skill)
     schema_detail += " " + discovered.detail
@@ -95,11 +114,59 @@ def score(
             detail="The required organization is documented, consumed, and supplied through configuration.",
             findings=findings,
         )
+    if judge is None and llm is not None:
+        judge = Judge(llm, provider=config.judge_provider, model=config.judge_model,
+                      retries=config.judge_retries, max_chars=config.judge_max_chars)
+    if judge is None:
+        return DimensionScore(
+            dimension=Dimension.CONFIG_CLEANLINESS,
+            value=None,
+            status=Status.SKIPPED,
+            reason="Configuration Cleanliness score unavailable: incomplete coverage.",
+            detail=schema_detail + " Separation needs a judge model, and none is available.",
+            findings=findings,
+        )
+    return _separation(skill, judge, findings)
+
+
+def _separation(skill: Skill, judge: Judge, findings: list[Finding]) -> DimensionScore:
+    """The Separation score from config_separation.py, with a finding per counted value and per value to
+    review. Findings name the kind of value and where it is, never the value: the report must not repeat
+    what generalize would replace (emails, paths, credentials)."""
+    found = config_separation.score(skill, judge)
+    if found.get("error"):
+        return DimensionScore(
+            dimension=Dimension.CONFIG_CLEANLINESS, value=None, status=Status.ERROR,
+            reason="Not scored", detail=f"Separation could not run ({found['error']})", findings=findings)
+    for entry in found["counted"]:
+        findings.append(Finding(
+            dimension=Dimension.CONFIG_CLEANLINESS, category="separation", severity=Severity.MEDIUM,
+            source="config-separation", rule=_rule(entry["class"]), quote="", location=entry["where"],
+            message=f"A {_kind(entry['class'])} written into the skill belongs to the one user or organization "
+                    "it was written for; another user would have to edit the skill to change it."))
+    for entry in found["review"]:
+        findings.append(Finding(
+            dimension=Dimension.CONFIG_CLEANLINESS, category="separation", severity=Severity.INFO,
+            source="config-separation", rule="value-to-review", quote="", location=entry["where"],
+            message="A name or address the judge thought another user might change; not scored."))
+    count = found["count"]
+    reason = ("Separation: nothing in the skill is one organization's own value." if count == 0 else
+              f"Separation: {count} value{'s' if count != 1 else ''} only one organization would use.")
     return DimensionScore(
         dimension=Dimension.CONFIG_CLEANLINESS,
-        value=None,
-        status=Status.SKIPPED,
-        reason="Configuration Cleanliness score unavailable: incomplete coverage.",
-        detail=schema_detail,
+        value=found["separation"],
+        status=Status.PARTIAL,
+        reason=reason,
+        detail="Separation only: Documentation, Integrity and Necessary setup need reviewed evidence. "
+               "Organization and person names are listed for review, not scored.",
         findings=findings,
     )
+
+
+def _kind(cls: Any) -> str:
+    """The class of a counted value in plain words: "replaced by generalize: credential" is a credential."""
+    return str(cls).rsplit(": ", 1)[-1].replace("_", " ")
+
+
+def _rule(cls: Any) -> str:
+    return "fixed-" + "-".join(_kind(cls).split())

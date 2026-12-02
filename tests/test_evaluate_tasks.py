@@ -450,7 +450,8 @@ def test_a_working_agent_is_checked_once_per_call_then_runs(tmp_path, harness, m
 # --- The judge of the task runs' LLM checks is recorded ---------------------------------------
 
 
-def test_the_judge_of_llm_checks_is_recorded_in_the_report(tmp_path, harness, monkeypatch):
+def test_the_judge_of_llm_checks_is_recorded_in_the_report(tmp_path, harness, monkeypatch,
+                                                            no_separation_calls):
     harness.tasks.write_text(json.dumps({"tasks": [{
         "task_id": "report", "description": "d", "prompt": "write the report",
         "checks": [{"judge": "llm", "checklist": ["says it wrote the report"]}]}]}))
@@ -905,7 +906,7 @@ class RateLimitError(Exception):
 
 
 def test_a_rate_limit_on_a_background_judge_call_is_waited_out_not_an_error(
-        tmp_path, harness, monkeypatch):
+        tmp_path, harness, monkeypatch, no_separation_calls):
     # Review of #53: Clarity's one judge call, made while the sessions ran, got a 429 and
     # was not retried, so the skill had no Clarity score, no overall and no rank.
     import functools

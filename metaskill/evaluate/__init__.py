@@ -14,7 +14,8 @@ agent (runner.py, hermes_agent.py), and every task-based dimension scores those 
 the task-based dimensions are skipped. `lift` comes from Quality's assessment of the same
 runs (quality.assess_runs); None without tasks, or when Quality cannot compare.
 
-One LLM judge is built per call and shared by the dimensions in JUDGED (Clarity). The
+One LLM judge is built per call and shared by the dimensions in JUDGED (Clarity, Config
+Cleanliness). The
 report's `judge_model` and `judge_usage` cover it, the judge of the task runs' LLM checks,
 and any dimension that builds a judge of its own and reports it on its DimensionScore (the
 safety review's deep tier).
@@ -80,7 +81,7 @@ SCORERS = {
 TASK_DIMENSIONS = frozenset({Dimension.QUALITY, Dimension.ROBUSTNESS, Dimension.EFFICIENCY})
 
 # Dimensions whose score() also takes judge=, the run's shared Judge.
-JUDGED = {Dimension.CLARITY}
+JUDGED = {Dimension.CLARITY, Dimension.CONFIG_CLEANLINESS}
 
 # Dimensions whose score() takes task=, the auxiliary task their own model calls go through
 # (safety's deep tier: the review's judge and Cisco's LLM analyzer). Given only where Hermes
@@ -422,6 +423,7 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
     ranking = rank_results(results, config)
     versions = safety.versions()
     versions["clarity_rubric_version"] = _clarity_rubric_version()
+    versions["config_cleanliness_version"] = _config_cleanliness_version()
     meta = config.to_meta(started, [str(r.name) for r in results], **versions)
     meta.plan_id = plan_id
     meta.settings = settings.differences(config, sources)
@@ -642,6 +644,16 @@ def _clarity_rubric_version() -> str:
         _log.warning("metaskill: clarity could not be imported", exc_info=True)
         return ""
     return clarity.RUBRIC_VERSION
+
+
+def _config_cleanliness_version() -> str:
+    """config_cleanliness.METHOD_VERSION, or "" if it does not import (the dimension is then `error`)."""
+    try:
+        from . import config_cleanliness
+    except Exception:
+        _log.warning("metaskill: config_cleanliness could not be imported", exc_info=True)
+        return ""
+    return config_cleanliness.METHOD_VERSION
 
 
 def _judge(ctx: Any, config: EvaluationConfig) -> Judge | None:

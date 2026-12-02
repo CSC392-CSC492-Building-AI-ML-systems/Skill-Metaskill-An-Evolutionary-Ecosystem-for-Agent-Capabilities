@@ -80,7 +80,7 @@ What the judge sees is decided by `Judge.rate`: `SKILL.md`, scripts and other te
 
 The plugin's `evaluate` and `rank` commands (`metaskill/evaluate/__init__.py`) score each dimension by importing its module from `SCORERS`. With `clarity.py` present, Clarity is no longer `skipped: not built yet`. Changes there:
 
-- One `Judge` is built per call with `Judge.from_context(ctx, config)` and passed as `judge=` to the dimensions in `JUDGED` (Clarity for now; Configuration Cleanliness and the safety review later). Reusing one judge is what makes `judge_model` complete (judge.md 1.1). It is not complete yet: the safety review's deep tier builds its own `Judge`, so its model is not listed.
+- One `Judge` is built per call with `Judge.from_context(ctx, config)` and passed as `judge=` to the dimensions in `JUDGED` (Clarity and Configuration Cleanliness; the safety review later). Reusing one judge is what makes `judge_model` complete (judge.md 1.1). It is not complete yet: the safety review's deep tier builds its own `Judge`, so its model is not listed.
 - `ReportMeta.judge_model` is the judge's record of which models answered. It stays `""` when no judge answered.
 - `ReportMeta.clarity_rubric_version` is `clarity.RUBRIC_VERSION`, and the Markdown report prints it in its header.
 - `JudgeUnavailable` from Clarity becomes `skipped: no judge model is available`; any other failure, including `JudgeError`, becomes `error`, as for every dimension. A provider that stops answering mid-run (`JudgeCallFailed`) is `error` with `detail` saying so, and the result's `warnings` say how many skills it left unranked, so they are not read as broken skills.

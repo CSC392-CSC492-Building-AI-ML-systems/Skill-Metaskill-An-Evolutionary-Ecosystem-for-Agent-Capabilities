@@ -13,6 +13,9 @@ from metaskill.evaluate.judge import Judge, JudgeError, JudgeUnavailable
 from metaskill.evaluate.models import (
     Dimension, EvaluationConfig, Report, RubricRating, Skill, Status)
 
+# Config Cleanliness shares the judge these tests feed and count (conftest.no_separation_calls).
+pytestmark = pytest.mark.usefixtures("no_separation_calls")
+
 BODY = "# Tidy\n\nUse when the user asks to tidy a folder.\n\n1. List the files first.\n"
 QUOTE = "Use when the user asks to tidy a folder."
 NAMES = [c.name for c in CRITERIA]
