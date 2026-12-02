@@ -62,7 +62,8 @@ class PilotCompletionAgent:
                             input_tokens=input_tokens if type(input_tokens) is int and input_tokens >= 0 else 0,
                             output_tokens=output_tokens if type(output_tokens) is int and output_tokens >= 0 else 0,
                             llm_calls=1,
-                            transcript=f"Completion route: {route[0]}/{route[1]}")
+                            transcript=f"Completion route: {route[0]}/{route[1]}",
+                            tool_sequence=[])  # a completion: no tools
         except Exception as exc:
             # Infrastructure failures and route changes are not judged task failures.
             raise JudgeError(f"Quality pilot completion unavailable ({type(exc).__name__})") from None

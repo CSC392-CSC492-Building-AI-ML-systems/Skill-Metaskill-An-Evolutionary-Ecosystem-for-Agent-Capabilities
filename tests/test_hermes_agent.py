@@ -575,7 +575,7 @@ def test_child_imports_nothing_but_the_standard_library_at_the_top():
     top = {(n.module or "").split(".")[0] if isinstance(n, ast.ImportFrom) else a.name.split(".")[0]
            for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))
            for a in (n.names if isinstance(n, ast.Import) else [n])}
-    assert top <= {"__future__", "json", "os", "sys", "time", "pathlib", "typing"}
+    assert top <= {"__future__", "hashlib", "json", "os", "sys", "time", "pathlib", "typing"}
 
 
 def test_docker_argv_runs_bash_in_the_runs_container_under_its_own_timeout():
@@ -627,6 +627,43 @@ def test_tool_calls_are_counted_from_the_models_messages():
                 {"role": "tool", "content": "ok"},
                 {"role": "assistant", "content": "done", "tool_calls": None}]
     assert hermes_child.count_tool_calls(messages) == 2
+
+
+def test_the_tool_sequence_keeps_calls_and_leaves_out_results_and_prose():
+    # Robustness's method term (MET-74): two sessions that make the same calls are the same
+    # method, whatever the tools answered (an `ls -la` with other timestamps) or the model
+    # wrote around them.
+    def session(listing, prose):
+        return [{"role": "user", "content": "total it"},
+                {"role": "assistant", "content": prose, "tool_calls": [
+                    {"function": {"name": "terminal", "arguments": '{"command": "ls -la"}'}}]},
+                {"role": "tool", "name": "terminal", "content": listing},
+                {"role": "assistant", "tool_calls": [
+                    {"function": {"name": "write_file", "arguments": {"path": "a.json"}}}]},
+                {"role": "assistant", "content": prose}]
+
+    first = hermes_child.tool_call_list(session("-rw-r--r-- 1 u u 3 Nov 30 10:01 a", "Let me look."))
+    second = hermes_child.tool_call_list(session("-rw-r--r-- 1 u u 3 Nov 30 10:07 a", "Checking."))
+    assert first == second == [["terminal", '{"command": "ls -la"}'],
+                               ["write_file", '{"path": "a.json"}']]
+    huge = [{"role": "assistant", "tool_calls": [
+        {"function": {"name": "write_file", "arguments": "x" * 300_000}}]}]
+    [[_, clipped]] = hermes_child.tool_call_list(huge)
+    assert len(clipped) < 101_000 and "[sha256:" in clipped
+
+
+@pytest.mark.parametrize("value, expected", [
+    ([["terminal", "{}"]], [("terminal", "{}")]),
+    ([], []),
+    (None, None),                      # an older child: robustness compares call counts
+    ([["terminal"]], None),            # malformed: never a guess
+    ([["terminal", {"a": 1}]], None),
+    ("terminal", None),
+])
+def test_the_childs_tool_sequence_is_read_strictly(tmp_path, value, expected):
+    result = {**OK_RESULT, "tool_sequence": value} if value is not None else dict(OK_RESULT)
+    run = fake_agent(tmp_path, writes(result)).run("total it", None, docker_workspace())
+    assert run.tool_sequence == expected
 
 
 def test_the_transcript_shows_calls_and_clips_long_results():
