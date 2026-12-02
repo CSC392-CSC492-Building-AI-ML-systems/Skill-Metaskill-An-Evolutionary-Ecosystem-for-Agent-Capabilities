@@ -594,6 +594,7 @@ def _run_once(skill: Skill, task: Task, variant: Variant, n: int, agent: Agent,
                 left_out = _put_skill(skill, workspace)
             except RunFailed as e:  # cannot be copied: it fails, rather than go unscored
                 failure = str(e)
+        _trace_call(workspace, "trace_start")  # the skill copied in is not the run's
         start = time.monotonic()
         if not failure:
             try:
@@ -609,7 +610,7 @@ def _run_once(skill: Skill, task: Task, variant: Variant, n: int, agent: Agent,
             # Paths in the run's folder are compared relative to it (trace._relative).
             did = _Did(tools=tool_sequence(run.tool_sequence,
                                            root=getattr(workspace, "root", "") or ""))
-        _trace_mark(workspace)  # what the checks run next is not the run's
+        _trace_call(workspace, "trace_mark")  # what the checks run next is not the run's
 
         if failure:
             verdict = _failed(failure)
@@ -667,9 +668,10 @@ class _Did:
     tools: list[str] | None = None
 
 
-def _trace_mark(workspace: Workspace) -> None:
-    """Tell a traced gVisor workspace (sandbox.DockerWorkspace) the agent is done."""
-    mark = getattr(workspace, "trace_mark", None)
+def _trace_call(workspace: Workspace, name: str) -> None:
+    """Tell a traced gVisor workspace (sandbox.DockerWorkspace) the agent starts
+    (trace_start) or is done (trace_mark), so only its part of the log is read."""
+    mark = getattr(workspace, name, None)
     if callable(mark):
         try:
             mark()

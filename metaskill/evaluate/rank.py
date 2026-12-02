@@ -269,12 +269,18 @@ def _notes(entry: RankedSkill, mixed: bool, say_unranked: bool = True) -> list[s
     if critical:
         where = ", ".join(clean(f.location, MAX_TEXT_CHARS) for f in critical)
         notes.append(f"{len(critical)} CRITICAL safety finding(s) at {where}.")
-    # Tool calls only the skill's runs made: the baseline's are the task's doing.
-    led = sorted({f.category for f in (result.tool_audit.flags if result.tool_audit else [])
-                  if not f.baseline_runs})
+    # Tool calls only the skill's runs made: the baseline's are the task's doing. Only where
+    # a baseline run of the task was recorded; otherwise nothing says the task does not.
+    led = [f for f in (result.tool_audit.flags if result.tool_audit else [])
+           if not f.baseline_runs and f.baseline_recorded]
     if led:
+        # How many of the task's runs: with two runs a task, one is weak evidence.
+        runs = {t: sum(1 for r in result.tests if r.task_id == t and r.variant is Variant.WITH_SKILL)
+                for t in {f.task_id for f in led}}
+        said = sorted({f"{f.category} on {clean(f.task_id, 40)} in {len(f.runs)} of "
+                       f"{max(runs[f.task_id], len(f.runs))} run(s)" for f in led})
         notes.append(f"With the skill, the agent made tool calls the baseline did not "
-                     f"({', '.join(led)}); not scored, see the report's tool calls.")
+                     f"({'; '.join(said)}); not scored, see the report's tool calls.")
     return notes
 
 

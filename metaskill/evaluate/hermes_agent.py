@@ -711,6 +711,8 @@ def _tool_sequence(value: Any) -> list[tuple[str, str]] | None:
                for c in value):
         return None
     return [(name, arguments) for name, arguments in value]
+
+
 def _actions(raw: Any) -> list[ToolAction] | None:
     """The session's tool calls from the child's result (hermes_child.tool_actions); None
     when it gave none in a readable shape, so the audit says the run was not checked rather

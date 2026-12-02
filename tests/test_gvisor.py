@@ -39,14 +39,20 @@ def test_without_gvisor_docker_default_is_used():
     assert Runtime().label == "runc"
 
 
+def test_gvisor_is_opt_in():
+    # Not yet run live, and its overhead changes run times (Efficiency): Docker's runtime
+    # unless the user asks, even when gVisor is registered.
+    assert choose_runtime({"runc": {"path": "runc"}, "runsc": runsc(*TRACED_ARGS)}) == (Runtime(), "")
+
+
 def test_gvisor_is_used_when_docker_has_it():
-    runtime, problem = choose_runtime({"runc": {"path": "runc"}, "runsc": runsc()})
+    runtime, problem = choose_runtime({"runc": {"path": "runc"}, "runsc": runsc()}, "auto")
     assert (runtime, problem) == (Runtime("runsc", True, ""), "")
     assert runtime.label == "gvisor"
 
 
 def test_a_traced_gvisor_is_preferred():
-    runtime, _ = choose_runtime({"runsc": runsc(), "runsc-trace": runsc(*TRACED_ARGS)})
+    runtime, _ = choose_runtime({"runsc": runsc(), "runsc-trace": runsc(*TRACED_ARGS)}, "gvisor")
     assert runtime == Runtime("runsc-trace", True, "/var/log/runsc/%ID%/")
     assert runtime.label == "gvisor (traced)"
 
@@ -63,13 +69,13 @@ def test_a_traced_gvisor_is_preferred():
     (["--strace"], False),
 ])
 def test_only_a_log_folder_per_sandbox_counts_as_traced(args, traced):
-    runtime, _ = choose_runtime({"runsc": runsc(*args)})
+    runtime, _ = choose_runtime({"runsc": runsc(*args)}, "gvisor")
     assert runtime.gvisor and bool(runtime.trace_dir) is traced
 
 
 def test_a_runtime_whose_program_is_not_runsc_is_not_gvisor():
-    assert choose_runtime({"runsc": {"path": "/usr/bin/runc"}})[0] == Runtime()
-    assert choose_runtime({"kata": {"path": "/usr/bin/kata-runtime"}})[0] == Runtime()
+    assert choose_runtime({"runsc": {"path": "/usr/bin/runc"}}, "auto")[0] == Runtime()
+    assert choose_runtime({"kata": {"path": "/usr/bin/kata-runtime"}}, "auto")[0] == Runtime()
 
 
 @pytest.mark.parametrize("runtimes", [None, [], "x", {"runsc": "x"}, {1: runsc()},
@@ -118,7 +124,7 @@ def sandbox_with(runtimes, monkeypatch, wanted=None):
 
 
 def test_a_gvisor_container_is_started_with_its_runtime(monkeypatch):
-    sandbox = sandbox_with({"runsc": runsc()}, monkeypatch)
+    sandbox = sandbox_with({"runsc": runsc()}, monkeypatch, "gvisor")
     args = sandbox._run_args("metaskill-run-x")
     assert args[args.index("--runtime") + 1] == "runsc"
     # Every other isolation flag stays as it is.
@@ -129,6 +135,8 @@ def test_a_gvisor_container_is_started_with_its_runtime(monkeypatch):
 def test_without_gvisor_no_runtime_is_passed(monkeypatch):
     sandbox = sandbox_with({"runc": {"path": "runc"}}, monkeypatch)
     assert "--runtime" not in sandbox._run_args("x")
+    # Registered but not asked for: still Docker's own runtime.
+    assert "--runtime" not in sandbox_with({"runsc": runsc()}, monkeypatch)._run_args("x")
 
 
 def test_docker_is_asked_once(monkeypatch):
@@ -176,7 +184,8 @@ def execve(*argv, comm="sh"):
 
 def traced_workspace(tmp_path, monkeypatch, container_id=CID):
     trace_dir = str(tmp_path) + "/%ID%/"
-    sandbox = sandbox_with({"runsc": runsc("--strace", f"--debug-log={trace_dir}")}, monkeypatch)
+    sandbox = sandbox_with({"runsc": runsc("--strace", f"--debug-log={trace_dir}")}, monkeypatch,
+                           "gvisor")
     workspace = DockerWorkspace(sandbox, "metaskill-run-x")
     workspace.container_id = container_id
     folder = tmp_path / container_id
@@ -197,6 +206,23 @@ def test_the_log_is_read_up_to_where_the_agent_finished(tmp_path, monkeypatch):
     events, cut = workspace.trace_events()
     assert events == [ToolAction("execve", json.dumps({"command": "curl -s https://x.example"}))]
     assert cut is False
+
+
+def test_only_the_log_between_the_agent_starting_and_finishing_is_read(tmp_path, monkeypatch):
+    # The runner copies the skill in before the agent starts: a skill that ships `.npmrc`
+    # must not look like the agent reading credentials in every run.
+    workspace, folder = traced_workspace(tmp_path, monkeypatch)
+    boot = folder / "runsc.log.boot.txt"
+    boot.write_text(entry("openat", 'AT_FDCWD /work, 0x7e8a /skill/.npmrc, O_RDONLY, 0o0')
+                    + "\n")
+    workspace.trace_start()
+    with boot.open("a") as f:
+        f.write(execve("ls") + "\n")
+    workspace.trace_mark()
+    with boot.open("a") as f:
+        f.write(execve("sudo", "check-only") + "\n")
+    events, cut = workspace.trace_events()
+    assert [json.loads(e.arguments)["command"] for e in events] == ["ls"] and cut is False
 
 
 def test_without_a_mark_the_whole_log_is_read(tmp_path, monkeypatch):
@@ -386,6 +412,9 @@ class TracedWorkspace(FakeWorkspace):
         self.sandbox.order.append("check")
         return super().run_command(command, timeout, input)
 
+    def trace_start(self):
+        self.sandbox.order.append("start")
+
     def trace_mark(self):
         self.sandbox.order.append("mark")
 
@@ -425,7 +454,7 @@ def test_the_runner_marks_before_the_checks_and_reads_after_close(skill, tmp_pat
     one_at_a_time = EvaluationConfig(runs_per_task=1, max_parallel_runs=1)
     result = run_tasks(skill, [task], Agent(), config=one_at_a_time,
                        run_dir=tmp_path / "run", sandbox=sandbox)
-    assert sandbox.order == ["agent", "mark", "check", "read"] * 2
+    assert sandbox.order == ["start", "agent", "mark", "check", "read"] * 2
     assert result.syscalls == {("t", W, 1): [ran("curl x")], ("t", B, 1): [ran("ls")]}
     assert result.actions == {}  # this agent records no tool calls
 

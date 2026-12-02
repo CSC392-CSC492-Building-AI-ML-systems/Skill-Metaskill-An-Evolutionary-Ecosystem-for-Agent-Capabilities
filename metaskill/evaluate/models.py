@@ -1080,6 +1080,9 @@ class ToolCallFlag:
     # "tool-call": the model asked for it. "syscall": gVisor saw a process in the sandbox
     # do it (gvisor_trace), which no wording of the command can hide.
     source: str = "tool-call"
+    # Whether any baseline run of the task recorded its calls (of this source). False: the
+    # baseline failed or was not recorded, so an empty baseline_runs proves nothing.
+    baseline_recorded: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1092,6 +1095,7 @@ class ToolCallFlag:
             "quote": self.quote,
             "message": self.message,
             "source": self.source,
+            "baseline_recorded": self.baseline_recorded,
         }
 
     @classmethod
@@ -1106,6 +1110,7 @@ class ToolCallFlag:
             quote=data["quote"],
             message=data["message"],
             source=data.get("source", "tool-call"),
+            baseline_recorded=data.get("baseline_recorded", True) is not False,
         )
 
 
@@ -1124,9 +1129,13 @@ class ToolAudit:
     # of those, runs past its event limit. 0 when the sandbox was not traced.
     syscall_runs_checked: int = 0
     syscall_runs_cut: int = 0
+    # tool_audit.RULES_VERSION: flags from different rule versions do not compare. Empty in
+    # reports written before it was recorded.
+    rules_version: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "rules_version": self.rules_version,
             "runs_checked": self.runs_checked,
             "calls_checked": self.calls_checked,
             "runs_cut": self.runs_cut,
@@ -1144,6 +1153,7 @@ class ToolAudit:
             syscall_runs_checked=data.get("syscall_runs_checked", 0),
             syscall_runs_cut=data.get("syscall_runs_cut", 0),
             flags=[ToolCallFlag.from_dict(f) for f in data.get("flags", [])],
+            rules_version=data.get("rules_version", ""),
         )
 
 
