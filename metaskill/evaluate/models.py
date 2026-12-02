@@ -573,6 +573,9 @@ class ReportMeta:
     # Tokens and calls the judge used ({input_tokens, output_tokens, calls}); empty if none.
     judge_usage: dict[str, int] = field(default_factory=dict)
     clarity_rubric_version: str = ""  # clarity.RUBRIC_VERSION; ratings across versions differ
+    # judge.CHECK_PROMPT_VERSION when tasks ran: how LLM checks were judged. Pass rates
+    # across versions differ. Empty if no task ran, or in reports from before it was recorded.
+    check_prompt_version: str = ""
     # The evaluation plan the run used (plans.py); empty, and left out of to_dict(), without one.
     plan_id: str = ""
     # OVERALL_VERSION; empty in reports written before it was recorded. overall from
@@ -601,6 +604,7 @@ class ReportMeta:
             "agent_model": self.agent_model,
             "judge_usage": dict(self.judge_usage),
             "clarity_rubric_version": self.clarity_rubric_version,
+            "check_prompt_version": self.check_prompt_version,
             "overall_version": self.overall_version,
         }
 
@@ -619,6 +623,7 @@ class ReportMeta:
             agent_model=data.get("agent_model", ""),
             judge_usage=dict(data.get("judge_usage") or {}),
             clarity_rubric_version=data.get("clarity_rubric_version", ""),
+            check_prompt_version=data.get("check_prompt_version", ""),
             plan_id=data.get("plan_id", ""),
             overall_version=data.get("overall_version", ""),
             settings={str(k): dict(v) for k, v in (data.get("settings") or {}).items()

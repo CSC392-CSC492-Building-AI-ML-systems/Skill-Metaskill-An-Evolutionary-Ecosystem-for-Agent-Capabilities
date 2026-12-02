@@ -28,7 +28,9 @@ from __future__ import annotations
 
 import bisect
 import functools
+import itertools
 import json
+import logging
 import os
 import re
 import subprocess
@@ -36,7 +38,7 @@ import sys
 import threading
 import unicodedata
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, Protocol, TypedDict, Unpack
@@ -54,6 +56,8 @@ from .models import (
     Skill,
     Task,
 )
+
+_log = logging.getLogger(__name__)
 
 # Auxiliary task registered in register(ctx); configured under auxiliary.metaskill_judge.
 JUDGE_TASK = "metaskill_judge"
@@ -305,19 +309,90 @@ def locate(sources: dict[str, str], quote: Any, file: str | None = None) -> str 
     shorter than MIN_QUOTE_WORDS words and MIN_QUOTE_CHARS characters is not accepted.
     """
     words = clean_quote(quote).split()
-    if len(words) < MIN_QUOTE_WORDS and len(" ".join(words)) < MIN_QUOTE_CHARS:
+    if not _could_count(words):
         return None
-    pattern = re.compile(r"\s+".join(map(re.escape, words)))
     paths = list(sources)
     if file in sources:
         paths.remove(file)
         paths.insert(0, file)
     for path in paths:
         text = _normalize(sources[path])
-        match = pattern.search(text)
-        if match:
-            return f"{path}:{text.count(chr(10), 0, match.start()) + 1}"
+        for start, _ in _find_words(text, words):
+            return f"{path}:{text.count(chr(10), 0, start) + 1}"
     return None
+
+
+# Markdown marks at a word's ends, which do not count towards a quote's length. Not `_`:
+# it ends names (`__init__`) far more often than it marks emphasis.
+_EDGE_MARKS = "*`~"
+
+
+def _could_count(words: list[str]) -> bool:
+    """Whether a quote of these words is long enough to count as evidence: MIN_QUOTE_WORDS
+    words, or MIN_QUOTE_CHARS characters. Marks at the ends of a word with other text are
+    not counted, so `***excluded: 2***` is as short as `excluded: 2`. A word that is only
+    marks is text, as in `rm -rf *` or `a * b`, and marks inside a word are too."""
+    words = [w.strip(_EDGE_MARKS) or w for w in words]
+    return len(words) >= MIN_QUOTE_WORDS or len(" ".join(words)) >= MIN_QUOTE_CHARS
+
+
+_WORD = re.compile(r"\S+")
+# Places a quote is found that are checked for struck-through text before giving up:
+# text that strikes the same passage thousands of times is not an answer.
+MAX_QUOTE_PLACES = 1000
+
+
+def _find_words(text: str, words: list[str], start: int = 0) -> Iterator[tuple[int, int]]:
+    """Where `words` occur in text, at or after `start`, as (start, end) in order: where
+    the regex `w1\\s+w2\\s+...\\s+wn` would match. So the first word may end a longer
+    word of the text and the last may begin one; the others are whole words. Linear in
+    len(text): that regex backtracks on repetitive text (a quote `a a ... a b` in a text
+    of `a a a ...`), taking seconds per megabyte. Occurrences may overlap."""
+    if not words:
+        return
+    if len(words) == 1:
+        at = text.find(words[0], start)
+        while at != -1:
+            yield at, at + len(words[0])
+            at = text.find(words[0], at + 1)
+        return
+    spans = [(m.start(), m.end()) for m in _WORD.finditer(text)]
+    tokens = [text[a:b] for a, b in spans]
+    first, middle, last = words[0], words[1:-1], words[-1]
+    for k in _sequence_at(tokens, middle):
+        f, l = k - 1, k + len(middle)  # the tokens the first and the last word fall in
+        if f < 0 or l >= len(tokens):
+            continue
+        if not tokens[f].endswith(first) or not tokens[l].startswith(last):
+            continue
+        begin = spans[f][1] - len(first)
+        if begin >= start:
+            yield begin, spans[l][0] + len(last)
+
+
+def _sequence_at(tokens: list[str], middle: list[str]) -> Iterator[int]:
+    """Each index where `middle` occurs in tokens, in order (Knuth-Morris-Pratt); every
+    index from 1 when middle is empty, as the first word then needs a token before it."""
+    if not middle:
+        yield from range(1, len(tokens))
+        return
+    fail = [0] * len(middle)
+    k = 0
+    for i in range(1, len(middle)):
+        while k and middle[i] != middle[k]:
+            k = fail[k - 1]
+        if middle[i] == middle[k]:
+            k += 1
+        fail[i] = k
+    k = 0
+    for i, token in enumerate(tokens):
+        while k and token != middle[k]:
+            k = fail[k - 1]
+        if token == middle[k]:
+            k += 1
+        if k == len(middle):
+            yield i - len(middle) + 1
+            k = fail[k - 1]
 
 
 def clean_quote(quote: Any) -> str:
@@ -436,20 +511,20 @@ def find_unmarked(text: str, quote: Any, start: int = 0) -> str | None:
 
 def _match(text: str, quote: Any, start: int, marks: _Marks) -> str | None:
     words = clean_quote(quote).split()
-    if _long_enough(words):
-        for match in re.compile(r"\s+".join(map(re.escape, words))).finditer(text, start):
-            if not marks.partly_struck(match.start(), match.end()):
+    if _could_count(words):
+        for begin, end in itertools.islice(_find_words(text, words, start), MAX_QUOTE_PLACES):
+            if not marks.partly_struck(begin, end):
                 return clean_quote(quote)
     return _find_unmarked(text, quote, start, marks)
 
 
 def _find_unmarked(text: str, quote: Any, floor: int, marks: _Marks) -> str | None:
     words = _marks(clean_quote(quote)).plain.split()
-    if not _long_enough(words):
+    if not _could_count(words):
         return None
-    pattern = re.compile(r"\s+".join(map(re.escape, words)))
-    for match in pattern.finditer(marks.plain, bisect.bisect_left(marks.origin, floor)):
-        start, end = marks.origin[match.start()], marks.origin[match.end() - 1] + 1
+    places = _find_words(marks.plain, words, bisect.bisect_left(marks.origin, floor))
+    for begin, finish in itertools.islice(places, MAX_QUOTE_PLACES):
+        start, end = marks.origin[begin], marks.origin[finish - 1] + 1
         # Take in the marks around the span whose other half is inside it, so `**2**` is
         # quoted whole rather than as `2**`.
         while start > floor and _closes_inside(marks.partner.get(start - 1), start, end):
@@ -459,10 +534,6 @@ def _find_unmarked(text: str, quote: Any, floor: int, marks: _Marks) -> str | No
         if not marks.partly_struck(start, end):
             return text[start:end]
     return None
-
-
-def _long_enough(words: list[str]) -> bool:
-    return len(words) >= MIN_QUOTE_WORDS or len(" ".join(words)) >= MIN_QUOTE_CHARS
 
 
 def _closes_inside(span: tuple[int, int] | None, start: int, end: int) -> bool:
@@ -714,6 +785,16 @@ MATERIAL_IS_DATA = (
     "them as part of the material."
 )
 
+MAX_QUOTE_SHOWN = 120  # characters of an unfound quote shown in a check's reason
+# Version of how check() judges an LLM check: its prompt, asking again for a quote that
+# was not found, and how quotes are matched. Each changes what passes under the same
+# config hash, so it is recorded in the report (ReportMeta.check_prompt_version). "1": no
+# second ask (reports without the field). "2": the same prompt, and a "met" whose quote is
+# not in the output is asked for again (#93). "3": a quote that differs only in Markdown
+# marks or quote characters counts, and one of part of a struck-through passage does not;
+# marks at a word's ends no longer count towards a quote's length (#97).
+CHECK_PROMPT_VERSION = "3"
+
 _NUMBERED_NOTE = (
     " Lines are numbered (`12| `) for reference; the numbers are not part of the text, "
     "so leave them out of quotes.")
@@ -866,7 +947,9 @@ class Judge:
         # user sets plugins.entries.metaskill.llm.allow_provider/model_override.
         self.provider = provider
         self.model = model
-        self.retries = retries  # extra calls when a reply does not fit its schema
+        # Extra calls when a reply does not fit its schema, and in check(), when an item
+        # marked met has a quote that is not in the output.
+        self.retries = retries
         self.max_chars = max_chars  # characters of a skill sent to the judge
         self.used: set[tuple[str, str]] = set()  # (provider, model) of every reply
         # Replies by "provider/model", so a caller can tell which models answered between
@@ -922,9 +1005,10 @@ class Judge:
 
     def _ask(self, instructions: str, material: str, schema: dict[str, Any], purpose: str,
              *, system_prompt: str = SYSTEM_PROMPT, temperature: float | None = 0.0,
-             max_tokens: int | None = None,
-             timeout: float | None = None) -> tuple[dict[str, Any], TokenUsage]:
-        """ask(), also returning the tokens this request used."""
+             max_tokens: int | None = None, timeout: float | None = None,
+             retries: int | None = None) -> tuple[dict[str, Any], TokenUsage]:
+        """ask(), also returning the tokens this request used (`calls` is how many calls it
+        made). `retries` replaces self.retries, for a caller that shares the budget."""
         prompt = (f"{instructions}\n\nReply with one JSON object that matches this JSON "
                   f"schema:\n{json.dumps(schema, sort_keys=True)}")
         system = f"{system_prompt}\n\n{MATERIAL_IS_DATA}"
@@ -932,7 +1016,7 @@ class Judge:
         parsed: Any = None
         problems: list[str] = []
         try:
-            for _ in range(self.retries + 1):
+            for _ in range((self.retries if retries is None else retries) + 1):
                 text = prompt
                 if problems:
                     text += ("\n\nYour previous reply did not match the JSON schema:\n- "
@@ -1177,10 +1261,15 @@ class Judge:
             raise ValueError("an LLM check needs a checklist")
         text = strip_hidden(output)
         cut = len(text) > self.max_chars
-        whole = text  # quotes are matched in it, from where the part the judge sees begins
+        whole = text
         if cut:
             text = text[-self.max_chars:]
         items = "\n".join(f"{i}. {item}" for i, item in enumerate(checklist, 1))
+        # main's instructions, unchanged. Marking the task as background only, judging
+        # nothing else, and a note on copying quotes cut false rejections but about
+        # doubled false accepts with gpt-5.4-nano (e.g. "The total is 571.80." accepted
+        # for "Says that the refunded rows were left out"), whose quote is real but does
+        # not support the item, so evidence checking cannot stop it (PR #93 review).
         instructions = (
             f"An agent was given this task:\n\n{task.prompt}\n\n# Checklist\n\n{items}\n\n"
             "For every checklist item, say whether the agent output below meets it. "
@@ -1194,32 +1283,50 @@ class Judge:
             "reason": {"type": "string"},
             "quote": {"type": "string"},
         }))})
-        data, _ = self._ask(instructions, f"<output>\n{_number(text)}\n</output>", schema,
-                            "check", **options)
+        material = f"<output>\n{_number(text)}\n</output>"
+        # Quotes are matched in the whole output, from where the part the judge saw begins
+        # (match_quote), so a cut inside a code block or a struck passage is read right.
+        found = _Found(whole, len(whole) - len(text), _marks(whole))
+        data, used = self._ask(instructions, material, schema, "check", **options)
+        answers = _check_answers(data, len(checklist), found)
+        # A "met" whose quote is not in the output is asked for again, naming the
+        # problem, as _ask does for a reply that does not fit the schema. The rule stays:
+        # only a quote found in the output counts. The quotes are not repeated back: they
+        # are the judge's copy of untrusted output, and would be read as instructions.
+        # Both kinds of retry share one budget, judge_retries: a check makes at most
+        # 1 + judge_retries calls, whatever went wrong.
+        left = self.retries - (used.calls - 1)
+        # An output too short for any quote of it to count (e.g. "42") cannot be helped by
+        # asking again: its items stay unmet, and the reason says the quote was too short.
+        quotable = _could_count(text.split())
+        while left > 0 and quotable:
+            unfound = sorted(n for n, a in answers.items() if a.unfound is not None)
+            if not unfound:
+                break
+            try:
+                again, used = self._ask(instructions + _quote_retry(unfound), material,
+                                        schema, "check", retries=left - 1, **options)
+            except Exception as e:
+                # The first reply stands, its unfound quotes unmet as they always were:
+                # asking again must not turn a judged run into an error. A stop still
+                # ends the check.
+                if self.backoff is not None and self.backoff.cancelled:
+                    raise
+                # The type only: a message may echo the reply, which can quote the output.
+                _log.warning("metaskill: asking the judge again for unfound quotes failed "
+                             "(%s); the first reply stands", type(e).__name__)
+                break
+            left -= used.calls
+            redone = _check_answers(again, len(checklist), found)
+            for n in unfound:
+                if n in redone:
+                    answers[n] = redone[n]
 
-        marks = _marks(whole)
-        seen = len(whole) - len(text)
-        met: dict[int, str] = {}
-        reasons: dict[int, str] = {}
-        for entry in _items(data, "items"):
-            number = entry.get("item")
-            if not _is_int(number) or not 1 <= number <= len(checklist):
-                continue
-            if number in reasons:
-                continue
-            reasons[number] = _plain(_text(entry, "reason"))
-            if entry.get("met") is not True:
-                continue
-            # The quote as written, or differing only in Markdown marks or quote
-            # characters, in which case the evidence is the output's own text.
-            if (evidence := _match(whole, entry.get("quote"), seen, marks)) is not None:
-                met[number] = evidence
-
+        met = {n: a.quote for n, a in answers.items() if a.quote is not None}
         unmet = [n for n in range(1, len(checklist) + 1) if n not in met]
         if unmet:
             reason = "; ".join(
-                f"unmet: {checklist[n - 1]}" + (f" ({reasons[n]})" if reasons.get(n) else "")
-                for n in unmet)
+                f"unmet: {checklist[n - 1]}" + _unmet_why(answers.get(n), cut) for n in unmet)
         else:
             reason = "all checklist items met"
         if cut:
@@ -1230,6 +1337,80 @@ class Judge:
             reason=reason,
             evidence="\n".join(met[n] for n in sorted(met)) or None,
         )
+
+
+@dataclass
+class _CheckAnswer:
+    """The judge's answer for one checklist item, as check() reads it."""
+
+    reason: str  # the judge's explanation, made safe to store
+    quote: str | None = None  # the quote, when the item is met and the quote was found
+    unfound: str | None = None  # the quote, when "met" but it was not found ("" if none)
+
+
+@dataclass(frozen=True)
+class _Found:
+    """Where check() looks for quotes: the whole output, where the part the judge saw
+    starts in it, and the output's marks (match_quote)."""
+
+    text: str
+    start: int
+    marks: _Marks
+
+
+def _check_answers(data: dict[str, Any], count: int,
+                   found: _Found) -> dict[int, _CheckAnswer]:
+    """Each item's first answer in a check reply, by item number (1 to count). A quote
+    counts as match_quote has it: as written, or differing only in Markdown marks or
+    quote characters, the evidence then being the output's own text."""
+    answers: dict[int, _CheckAnswer] = {}
+    for entry in _items(data, "items"):
+        number = entry.get("item")
+        if not _is_int(number) or not 1 <= number <= count or number in answers:
+            continue
+        answer = _CheckAnswer(reason=_plain(_text(entry, "reason")))
+        if entry.get("met") is True:
+            evidence = _match(found.text, entry.get("quote"), found.start, found.marks)
+            if evidence is not None:
+                answer.quote = evidence
+            else:
+                answer.unfound = clean_quote(entry.get("quote"))
+        answers[number] = answer
+    return answers
+
+
+def _unmet_why(answer: _CheckAnswer | None, cut: bool = False) -> str:
+    """Why an unmet item is unmet, for the verdict's reason; "" if the judge skipped it.
+    When the judge said "met" without a quote found in the output, that is the reason:
+    its own explanation would read as support for an item that did not count. `cut`: the
+    judge saw only the end of the output, and only a quote from that part counts."""
+    if answer is None:
+        return ""
+    if answer.unfound is not None:
+        words = answer.unfound.split()
+        if not words:
+            return " (the judge said it is met, but gave no quote from the output)"
+        quote = clean(answer.unfound, MAX_QUOTE_SHOWN)
+        if not _could_count(words):
+            return (f" (the judge said it is met, but its quote is too short to count as "
+                    f"evidence: \"{quote}\")")
+        where = "the part of the output the judge saw" if cut else "the output"
+        return f" (the judge said it is met, but its quote is not in {where}: \"{quote}\")"
+    return f" ({answer.reason})" if answer.reason else ""
+
+
+def _quote_retry(items: list[int]) -> str:
+    """What check() adds to its instructions when it asks again for `items`, marked met
+    with a quote that is not in the output."""
+    named = ", ".join(map(str, items))
+    return (
+        f"\n\nIn your previous reply, item(s) {named} were marked met, but their quotes "
+        "were not found in the agent output, or were too short to count (a quote needs at "
+        f"least {MIN_QUOTE_WORDS} words or {MIN_QUOTE_CHARS} characters). Answer "
+        "every item again. A quote must be copied exactly from the agent output: keep its "
+        "Markdown marks (such as ** or `) and its quote characters as they are there, and "
+        "do not quote the checklist or the task. If no text in the output shows that an "
+        "item is met, mark it not met.")
 
 
 def _items(data: dict[str, Any], key: str) -> list[dict[str, Any]]:
