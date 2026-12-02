@@ -19,6 +19,7 @@ library at the top, and nothing from metaskill, so it runs wherever Hermes does.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -46,6 +47,7 @@ TASK_FAILURES = frozenset({
 WINDOWS_MIN_HERMES = (0, 23)  # the first Hermes whose backends can name their default_cwd
 MAX_TRANSCRIPT_CHARS = 200_000
 MAX_TOOL_TEXT_CHARS = 2_000
+MAX_CALL_ARGUMENT_CHARS = 100_000  # per tool call, in tool_sequence
 
 
 class SetupError(Exception):
@@ -101,6 +103,27 @@ def failure_status(result: dict[str, Any]) -> str:
 def count_tool_calls(messages: list[dict[str, Any]]) -> int:
     """Tool calls the model made in the session (what efficiency scores as tool_calls)."""
     return sum(len(m.get("tool_calls") or []) for m in messages if m.get("role") == "assistant")
+
+
+def tool_call_list(messages: list[dict[str, Any]]) -> list[list[str]]:
+    """The model's tool calls in order, each [tool name, its arguments as given], for
+    robustness's method term (trace.tool_sequence normalises them). No tool results and no
+    prose: those vary with timestamps and wording, not with what the run did. Arguments
+    past MAX_CALL_ARGUMENT_CHARS keep their start and a digest of the whole."""
+    calls = []
+    for m in messages:
+        if m.get("role") != "assistant":
+            continue
+        for call in m.get("tool_calls") or []:
+            fn = call.get("function") or {}
+            arguments = fn.get("arguments") or ""
+            if not isinstance(arguments, str):
+                arguments = json.dumps(arguments, sort_keys=True, default=str)
+            if len(arguments) > MAX_CALL_ARGUMENT_CHARS:
+                digest = hashlib.sha256(arguments.encode("utf-8", "replace")).hexdigest()
+                arguments = f"{arguments[:MAX_CALL_ARGUMENT_CHARS]} [sha256:{digest}]"
+            calls.append([str(fn.get("name") or "?"), arguments])
+    return calls
 
 
 def _clip(text: Any, limit: int) -> str:
@@ -491,6 +514,7 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
                                           "cache_read_tokens", "cache_write_tokens", "api_calls",
                                           "completed", "partial", "failed", "turn_exit_reason")},
         tool_calls=count_tool_calls(messages),
+        tool_sequence=tool_call_list(messages),
         transcript=transcript(messages, header=f"Hermes {out['hermes_version']}, model {model} "
                                                f"({provider}), tools {', '.join(out['tools'])}"),
     )

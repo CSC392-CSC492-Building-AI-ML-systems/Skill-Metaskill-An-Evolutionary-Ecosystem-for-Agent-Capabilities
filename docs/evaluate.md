@@ -81,6 +81,7 @@ The structures below are defined in `models.py`. The Markdown report presents th
 | `clarity_rubric_version` | Version of the Clarity rubric (`clarity.RUBRIC_VERSION`); ratings from different versions do not compare ([evaluate-clarity.md](evaluate-clarity.md), section 1) |
 | `check_prompt_version` | How LLM checks were judged (`judge.CHECK_PROMPT_VERSION`, [evaluate/judge.md](evaluate/judge.md) 1.4); pass rates from different versions do not compare. Empty if no task ran |
 | `overall_version` | Version of the `overall` formula (`models.OVERALL_VERSION`, section 5.1); `overall` from different versions does not compare, even under the same `config` hash |
+| `robustness_version` | Version of the Robustness formula (`models.ROBUSTNESS_VERSION`, [evaluate-robustness.md](evaluate-robustness.md) 1); Robustness, and so `overall`, from different versions does not compare. Empty in reports written before it was recorded (version 1) |
 
 **Per skill.** Name, the six dimension scores plus `overall`, `lift` (section 4.1; `null` if no tasks ran), a status for each dimension (`dimensions`), and four lists: `tests`, `rubric`, `findings` and `local_warnings`, plus `retries` when any run was tried again.
 
@@ -172,7 +173,8 @@ Example (abridged):
     "checks_version": "...",
     "clarity_rubric_version": "3",
     "check_prompt_version": "3",
-    "overall_version": "2"
+    "overall_version": "2",
+    "robustness_version": "3"
   },
   "skills": [{
     "name": "gcp-file-transfer",
@@ -251,7 +253,7 @@ Does the skill do its job? Run each test task with the skill and without it. Qua
 
 ### 3.2 Robustness
 
-Does the skill behave consistently? Run each task `n` times (default 3) and measure agreement between runs: the same pass/fail result, the spread of the quality scores, how alike the outputs are (a line diff), and how alike the runs' methods are. A skill that passes 3/3 or fails 3/3 with the same flaw is robust; one that passes 1/3 is not, even if its mean pass rate looks acceptable, and one that passes 3/3 by very different routes is less so. The method is in [evaluate-robustness.md](evaluate-robustness.md).
+Does the skill behave consistently? Run each task `n` times (default 3) and measure agreement between runs: the same pass/fail result, the spread of the quality scores, how alike the runs' output is (the files they produced and their replies, word by word), and how alike their tool calls are (each by tool, the programs it runs and the files it names). How a command is written, rounding within a small tolerance, and tool results are not compared: they vary between runs that do the same work. A skill that passes 3/3 or fails 3/3 with the same flaw is robust; one that passes 1/3 is not, even if its mean pass rate looks acceptable, and one that passes 3/3 by very different routes is less so. The method is in [evaluate-robustness.md](evaluate-robustness.md).
 
 ### 3.3 Clarity (LLM judge)
 
