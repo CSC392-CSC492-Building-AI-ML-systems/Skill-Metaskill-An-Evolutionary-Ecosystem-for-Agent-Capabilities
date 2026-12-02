@@ -1072,6 +1072,24 @@ def test_a_quote_refused_for_struck_text_says_so():
     assert "not in the output" not in verdict.reason
 
 
+def test_a_quote_refused_for_struck_text_says_so_when_it_drops_marks_too():
+    # Found only with the `**` removed, then refused for the struck text: it is in the
+    # output but for marks, so "not in the output" would be wrong.
+    verdict = refunds_verdict("Refund: ~~the **refunded** rows are left out~~ counted.",
+                              "the refunded rows are left out")
+    assert not verdict.passed
+    assert "takes in only part of struck-through text" in verdict.reason
+    assert "not in the output" not in verdict.reason
+
+
+def test_a_quote_not_in_the_output_is_not_blamed_on_struck_text():
+    verdict = refunds_verdict("Refund: ~~approved for all~~ denied.",
+                              "the refunded rows are left out")
+    assert not verdict.passed
+    assert "not in the output" in verdict.reason
+    assert "struck-through" not in verdict.reason
+
+
 def test_a_tilde_that_strikes_nothing_does_not_refuse_a_quote():
     # `~/docs` opens nothing that lasts past its paragraph, and `out~` closes nothing.
     output = "Paths: ~/docs\n\nThe refunded rows are left out~ here."

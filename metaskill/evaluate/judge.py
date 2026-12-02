@@ -519,7 +519,10 @@ def _match(text: str, quote: Any, start: int, marks: _Marks) -> str | None:
     return _find_unmarked(text, quote, start, marks)
 
 
-def _find_unmarked(text: str, quote: Any, floor: int, marks: _Marks) -> str | None:
+def _find_unmarked(text: str, quote: Any, floor: int, marks: _Marks,
+                   struck_ok: bool = False) -> str | None:
+    """find_unmarked's search. `struck_ok`: also return a span that takes in part of
+    struck-through text, only to tell why a quote was refused (_check_answers)."""
     words = _marks(clean_quote(quote)).plain.split()
     if not _could_count(words):
         return None
@@ -532,7 +535,7 @@ def _find_unmarked(text: str, quote: Any, floor: int, marks: _Marks) -> str | No
             start -= 1
         while end < len(text) and _closes_inside(marks.partner.get(end), start, end):
             end += 1
-        if not marks.partly_struck(start, end):
+        if struck_ok or not marks.partly_struck(start, end):
             return text[start:end]
     return None
 
@@ -1405,10 +1408,13 @@ def _check_answers(data: dict[str, Any], count: int,
                 answer.quote = evidence
             else:
                 answer.unfound = clean_quote(entry.get("quote"))
-                # In the output as written, so refused only for the struck text it cuts.
+                # In the output, as written or but for marks, so refused only for the
+                # struck text it cuts.
                 words = answer.unfound.split()
-                answer.struck = _could_count(words) and next(
-                    _find_words(found.text, words, found.start), None) is not None
+                answer.struck = _could_count(words) and (
+                    next(_find_words(found.text, words, found.start), None) is not None
+                    or _find_unmarked(found.text, answer.unfound, found.start, found.marks,
+                                      struck_ok=True) is not None)
         answers[number] = answer
     return answers
 
