@@ -58,7 +58,7 @@ Settings for one `evaluate` or `rank` call. A call starts from the user's saved 
 | `runs_per_task` | `3` | `n` in evaluate.md 4.5. An integer from 1 to 100 (`MAX_RUNS_PER_TASK`) |
 | `judge_provider` | `""` | Provider override for the LLM judge; empty follows Hermes config ([judge.md](judge.md) 2.1). Text |
 | `judge_model` | `""` | Model override for the LLM judge. Text |
-| `judge_retries` | `1` | Times a judge reply that does not fit its schema is asked for again ([judge.md](judge.md) 2.4). An integer from 0 to 10 (`MAX_JUDGE_RETRIES`) |
+| `judge_retries` | `1` | Times a judge reply that does not fit its schema is asked for again ([judge.md](judge.md) 2.4), and, in an LLM task check, a reply that marks an item met with a quote not in the output (1.4). The two share this budget: one check makes at most 1 + `judge_retries` calls. An integer from 0 to 10 (`MAX_JUDGE_RETRIES`) |
 | `judge_max_chars` | `100000` | Characters of a skill sent to the judge; larger skills are cut ([judge.md](judge.md) 2.3). An integer ≥ 1 |
 | `safety_tier` | `static` | Safety scan depth. A `SafetyTier` |
 | `weights` | `DEFAULT_WEIGHTS`: safety 4, quality 3, robustness 3, clarity 2, efficiency 2, config cleanliness 1 | Relative weight of each dimension in `overall` (evaluate.md 5.1), divided by their sum. `weights` must be a mapping. Each must be a number (not text or `true`/`false`, as a config file could give), ≥ 0 and finite (an integer too large for a float is refused), with at least one above 0 and a finite sum, taken as floats as `overall` takes them (two integer weights of 10**308 sum to infinity), since `overall` divides by it, and each key must be a `Dimension` (`check_weights`, which raises `ConfigError`). A dimension left out weighs 0, but still needs a score: without one, `overall` is `None`. `DEFAULT_WEIGHTS` is read-only; each config gets its own copy |
@@ -202,9 +202,10 @@ The settings a run used, so a reader can tell what produced the scores. It is a 
 | `scanner_version` | External scanner version; empty if it did not run |
 | `checks_version` | Version of our own safety rule set |
 | `agent_model` | The model(s) the task sessions ran on, as Hermes resolved them; empty if no task ran |
-| `judge_usage` | Tokens and calls the judge(s) used (`input_tokens`, `output_tokens`, `calls`): the task runs' LLM checks, the run's shared judge (Clarity, Configuration Cleanliness), and any dimension that built its own (`DimensionScore.judge_usage`, the deep safety tier); empty if no model judged |
+| `judge_usage` | Tokens and calls the judge(s) used (`input_tokens`, `output_tokens`, `calls`): the task runs' LLM checks, the run's shared judge (Clarity, Configuration Cleanliness), and any dimension that built its own (`DimensionScore.judge_usage`: the deep safety tier, and Configuration Cleanliness's `gpt-5.4-mini` judge); empty if no model judged |
 | `clarity_rubric_version` | `clarity.RUBRIC_VERSION` for the run; empty in reports written before it was recorded |
 | `config_cleanliness_version` | `config_cleanliness.METHOD_VERSION` for the run; empty in reports written before it was recorded (version 1) |
+| `check_prompt_version` | `judge.CHECK_PROMPT_VERSION` when tasks ran: how their LLM checks were judged (the prompt, asking again for a quote not found, and how quotes are matched, [judge.md](judge.md) 1.4). Pass rates from different versions do not compare, even with the same config hash. Empty if no task ran, or in reports written before it was recorded; the Markdown header prints it only when set |
 | `plan_id` | The evaluation plan the run used ([plans.md](plans.md)); left out without one |
 | `settings` | Each setting that was not its default, `{name: {value, source}}`, the source being `saved`, `--config` or `plan` ([settings.md](settings.md) 6); left out when empty |
 | `settings_override` | `true` for a plan run with the user's settings (`--override`); left out otherwise |

@@ -590,6 +590,9 @@ class ReportMeta:
     # config_cleanliness.METHOD_VERSION; empty in reports from before it was recorded (version 1:
     # hand-written evidence only). Config Cleanliness, and so overall, across versions does not compare.
     config_cleanliness_version: str = ""
+    # judge.CHECK_PROMPT_VERSION when tasks ran: how LLM checks were judged. Pass rates
+    # across versions differ. Empty if no task ran, or in reports from before it was recorded.
+    check_prompt_version: str = ""
     # The evaluation plan the run used (plans.py); empty, and left out of to_dict(), without one.
     plan_id: str = ""
     # OVERALL_VERSION; empty in reports written before it was recorded. overall from
@@ -622,6 +625,7 @@ class ReportMeta:
             "judge_usage": dict(self.judge_usage),
             "clarity_rubric_version": self.clarity_rubric_version,
             "config_cleanliness_version": self.config_cleanliness_version,
+            "check_prompt_version": self.check_prompt_version,
             "overall_version": self.overall_version,
             "robustness_version": self.robustness_version,
         }
@@ -642,6 +646,7 @@ class ReportMeta:
             judge_usage=dict(data.get("judge_usage") or {}),
             clarity_rubric_version=data.get("clarity_rubric_version", ""),
             config_cleanliness_version=data.get("config_cleanliness_version", ""),
+            check_prompt_version=data.get("check_prompt_version", ""),
             plan_id=data.get("plan_id", ""),
             overall_version=data.get("overall_version", ""),
             robustness_version=data.get("robustness_version", ""),

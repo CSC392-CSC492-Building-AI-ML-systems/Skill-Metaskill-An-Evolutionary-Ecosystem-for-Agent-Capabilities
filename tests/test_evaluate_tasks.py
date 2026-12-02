@@ -1009,3 +1009,23 @@ def test_an_agent_a_stopped_call_cancelled_is_resumed_before_its_check(tmp_path,
     result = evaluate_skill(make_skill(tmp_path, "s"), config_path=harness.config,
                             output_path=tmp_path / "out", tasks_path=harness.tasks, agent=agent)
     assert result.get("status") != "error" and agent.checks == 1
+
+
+def test_a_report_records_how_llm_checks_were_judged_only_when_tasks_ran(tmp_path, harness):
+    # MET-73: the check prompt and its second ask change what passes under the same config
+    # hash, so the version is recorded, as Clarity's rubric version is.
+    from metaskill.evaluate.judge import CHECK_PROMPT_VERSION
+    from metaskill.evaluate.models import ReportMeta
+
+    ran = evaluate_skill(make_skill(tmp_path, "s"), config_path=harness.config,
+                         output_path=tmp_path / "out", tasks_path=harness.tasks)
+    meta = report(ran).meta
+    assert meta.check_prompt_version == CHECK_PROMPT_VERSION == "3"
+    assert ReportMeta.from_dict(meta.to_dict()).check_prompt_version == "3"
+    markdown = next(p for p in ran["artifacts"] if p.endswith(".md"))
+    assert "- LLM check prompt version: 3" in Path(markdown).read_text(encoding="utf-8")
+
+    without = evaluate_skill(make_skill(tmp_path, "t"), output_path=tmp_path / "out2")
+    assert report(without).meta.check_prompt_version == ""
+    old = {k: v for k, v in meta.to_dict().items() if k != "check_prompt_version"}
+    assert ReportMeta.from_dict(old).check_prompt_version == ""  # an older report
