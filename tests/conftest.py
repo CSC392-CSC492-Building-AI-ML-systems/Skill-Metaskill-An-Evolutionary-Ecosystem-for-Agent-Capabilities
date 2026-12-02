@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 # skill_fixtures lives in tests/, so it is importable only after the path insert above.
 from skill_fixtures import FIXTURES, SkillFixture, materialize
 from skill_fixtures import secrets as fake_secrets
+# Autouse: every test must close the HermesAgents it prewarms (prewarm_guard.py).
+from prewarm_guard import _prewarmed_agents_closed  # noqa: F401
 
 # Fixture folders are test data, not tests: some Hermes skills ship their own test files.
 collect_ignore_glob = ["fixtures/*", "*/fixtures/*"]
