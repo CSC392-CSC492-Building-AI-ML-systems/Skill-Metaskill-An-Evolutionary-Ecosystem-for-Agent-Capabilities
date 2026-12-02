@@ -38,9 +38,9 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from metaskill.evaluate.judge import _NUMBERED_NOTE, _array, _items, _object, _render, locate
-from metaskill.evaluate.models import Skill
-from metaskill.generalize import generalize_skill
+from .judge import _NUMBERED_NOTE, _array, _items, _object, _render, locate
+from .models import Skill
+from ..generalize import generalize_skill
 
 # --- Shapes that can only be one user's or organization's own (step 3) -------------------------------
 
