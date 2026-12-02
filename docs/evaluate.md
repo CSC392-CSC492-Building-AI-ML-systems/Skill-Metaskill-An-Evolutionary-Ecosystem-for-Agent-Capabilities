@@ -79,6 +79,7 @@ The structures below are defined in `models.py`. The Markdown report presents th
 | `scanner_version` | Version of the external safety scanner; empty if it did not run |
 | `checks_version` | Version of our own safety rule set ([evaluate-safety.md](evaluate-safety.md), section 3.2) |
 | `clarity_rubric_version` | Version of the Clarity rubric (`clarity.RUBRIC_VERSION`); ratings from different versions do not compare ([evaluate-clarity.md](evaluate-clarity.md), section 1) |
+| `check_prompt_version` | How LLM checks were judged (`judge.CHECK_PROMPT_VERSION`, [evaluate/judge.md](evaluate/judge.md) 1.4); pass rates from different versions do not compare. Empty if no task ran |
 | `overall_version` | Version of the `overall` formula (`models.OVERALL_VERSION`, section 5.1); `overall` from different versions does not compare, even under the same `config` hash |
 | `robustness_version` | Version of the Robustness formula (`models.ROBUSTNESS_VERSION`, [evaluate-robustness.md](evaluate-robustness.md) 1); Robustness, and so `overall`, from different versions does not compare. Empty in reports written before it was recorded (version 1) |
 
@@ -173,6 +174,7 @@ Example (abridged):
     "scanner_version": "...",
     "checks_version": "...",
     "clarity_rubric_version": "3",
+    "check_prompt_version": "3",
     "overall_version": "2",
     "robustness_version": "3"
   },
