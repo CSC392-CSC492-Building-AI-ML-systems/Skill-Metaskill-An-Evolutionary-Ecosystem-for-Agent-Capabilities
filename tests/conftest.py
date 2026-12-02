@@ -60,28 +60,39 @@ def _no_host_memory_reading(monkeypatch):
     monkeypatch.setattr(host, "available_memory", lambda: None)
 
 
-FILLER = "metaskill-prewarm"  # HermesAgent's warm-child filler thread (hermes_agent._refill)
-
-
 @pytest.fixture(autouse=True)
-def _no_warm_filler_left_running():
-    """A test must not leave a HermesAgent starting warm Hermes children after it ends.
+def _prewarmed_agents_closed(monkeypatch):
+    """A test that prewarms a HermesAgent must close it (HermesAgent.close), as evaluate does,
+    or cancel it.
 
-    Such a filler goes on starting children during the tests after it, each inheriting the
-    environment at that moment. One started while a test had HOME in a temporary folder
-    made a real Hermes set itself up there and rewrite the user's `hermes` launcher to point
-    at that folder's Python; `hermes` broke once pytest deleted it. A test that prewarms a
-    real or fake agent closes it (HermesAgent.close), as evaluate does."""
-    import threading
+    Otherwise the agent's filler thread goes on starting warm Hermes children during the
+    tests after it, each inheriting the environment at that moment. One started while a test
+    had HOME in a temporary folder made a real Hermes set itself up there and rewrite the
+    user's `hermes` launcher to point at that folder's Python; `hermes` broke once pytest
+    deleted it.
+
+    Decided from each agent this test prewarmed, not from threads: whether a filler thread
+    is still alive depends on timing (without Hermes installed, as on CI, it exits at once;
+    a closed agent's thread may still be inside a lookup), and a thread left by an earlier
+    test is not this test's. A leaked agent is closed here, so it starts nothing more."""
+    from metaskill.evaluate.hermes_agent import HermesAgent
+
+    prewarmed: list[HermesAgent] = []
+    prewarm = HermesAgent.prewarm
+
+    def recording(self, sessions):
+        prewarmed.append(self)
+        return prewarm(self, sessions)
+
+    monkeypatch.setattr(HermesAgent, "prewarm", recording)
     yield
-    left = [t for t in threading.enumerate() if t.name == FILLER and t.is_alive()]
-    for thread in left:
-        # Brief: a leaking filler outlives the test by seconds while it starts children,
-        # and waiting it out would hide exactly that.
-        thread.join(timeout=0.5)
-    if any(t.is_alive() for t in left):
-        pytest.fail(f"a {FILLER} thread is still running after the test: close the "
-                    "HermesAgent it prewarmed (agent.close())", pytrace=False)
+    leaked = [a for a in prewarmed if a._target > 0 and not a._cancelled]
+    for agent in leaked:
+        agent.close()
+    if leaked:
+        pytest.fail(f"the test left {len(leaked)} prewarmed HermesAgent(s) open: close "
+                    "each one (agent.close(), in a finally) so it starts no more warm "
+                    "Hermes children", pytrace=False)
 
 
 @pytest.fixture(autouse=True)

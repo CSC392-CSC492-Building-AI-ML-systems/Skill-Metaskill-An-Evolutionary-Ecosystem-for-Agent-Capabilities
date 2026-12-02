@@ -558,10 +558,11 @@ def test_the_runner_records_unavailable_as_an_error_not_a_failed_run(tmp_path):
         "task_id": "t", "description": "d", "prompt": "p",
         "checks": [{"judge": "deterministic", "kind": "exit_code", "target": "true", "expected": "0"}],
     }]}))
-    # No real Hermes: the runner prewarms the agent, and with Hermes installed a warm child
-    # started this way outlived the test. One started while a later test had HOME in a
-    # temporary folder made Hermes set itself up there and rewrite the user's `hermes`
-    # launcher to point at it (conftest._no_warm_filler_left_running).
+    # warm=False is what stops the leak: the runner prewarms the agent, and with Hermes
+    # installed a warm child started this way outlived the test. One started while a later
+    # test had HOME in a temporary folder made Hermes set itself up there and rewrite the
+    # user's `hermes` launcher to point at it (conftest._prewarmed_agents_closed). The
+    # missing `hermes` path is a second safeguard.
     agent = HermesAgent(hermes=str(tmp_path / "no-hermes"), warm=False)
     result = run_skill(make_skill(tmp_path), tasks, agent,
                        config=EvaluationConfig(runs_per_task=1), run_dir=tmp_path / "run",
@@ -774,9 +775,12 @@ def test_a_real_session_through_the_runner(tmp_path, sandbox):
         "checks": [{"judge": "deterministic", "kind": "exit_code",
                     "target": 'test "$(cat total.txt)" = 60', "expected": "0"}],
     }]}))
-    result = run_skill(skill, tasks, HermesAgent(max_iterations=10),
-                       config=EvaluationConfig(runs_per_task=1), run_dir=tmp_path / "run",
-                       sandbox=sandbox)
+    agent = HermesAgent(max_iterations=10)
+    try:
+        result = run_skill(skill, tasks, agent, config=EvaluationConfig(runs_per_task=1),
+                           run_dir=tmp_path / "run", sandbox=sandbox)
+    finally:
+        agent.close()  # the runner prewarms it; evaluate closes it, and so does this test
     assert not result.errors
     assert [t.variant.value for t in result.tests] == ["with_skill", "baseline"]
     for t in result.tests:
