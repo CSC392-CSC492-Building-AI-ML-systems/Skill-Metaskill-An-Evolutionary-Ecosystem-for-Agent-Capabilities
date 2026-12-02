@@ -558,7 +558,12 @@ def test_the_runner_records_unavailable_as_an_error_not_a_failed_run(tmp_path):
         "task_id": "t", "description": "d", "prompt": "p",
         "checks": [{"judge": "deterministic", "kind": "exit_code", "target": "true", "expected": "0"}],
     }]}))
-    result = run_skill(make_skill(tmp_path), tasks, HermesAgent(),
+    # No real Hermes: the runner prewarms the agent, and with Hermes installed a warm child
+    # started this way outlived the test. One started while a later test had HOME in a
+    # temporary folder made Hermes set itself up there and rewrite the user's `hermes`
+    # launcher to point at it (conftest._no_warm_filler_left_running).
+    agent = HermesAgent(hermes=str(tmp_path / "no-hermes"), warm=False)
+    result = run_skill(make_skill(tmp_path), tasks, agent,
                        config=EvaluationConfig(runs_per_task=1), run_dir=tmp_path / "run",
                        sandbox=FakeSandbox())
     assert result.tests == []

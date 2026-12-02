@@ -60,6 +60,30 @@ def _no_host_memory_reading(monkeypatch):
     monkeypatch.setattr(host, "available_memory", lambda: None)
 
 
+FILLER = "metaskill-prewarm"  # HermesAgent's warm-child filler thread (hermes_agent._refill)
+
+
+@pytest.fixture(autouse=True)
+def _no_warm_filler_left_running():
+    """A test must not leave a HermesAgent starting warm Hermes children after it ends.
+
+    Such a filler goes on starting children during the tests after it, each inheriting the
+    environment at that moment. One started while a test had HOME in a temporary folder
+    made a real Hermes set itself up there and rewrite the user's `hermes` launcher to point
+    at that folder's Python; `hermes` broke once pytest deleted it. A test that prewarms a
+    real or fake agent closes it (HermesAgent.close), as evaluate does."""
+    import threading
+    yield
+    left = [t for t in threading.enumerate() if t.name == FILLER and t.is_alive()]
+    for thread in left:
+        # Brief: a leaking filler outlives the test by seconds while it starts children,
+        # and waiting it out would hide exactly that.
+        thread.join(timeout=0.5)
+    if any(t.is_alive() for t in left):
+        pytest.fail(f"a {FILLER} thread is still running after the test: close the "
+                    "HermesAgent it prewarmed (agent.close())", pytrace=False)
+
+
 @pytest.fixture(autouse=True)
 def _own_saved_settings(monkeypatch, tmp_path_factory):
     """Each test gets its own, empty saved settings (/metaskill settings), never the
