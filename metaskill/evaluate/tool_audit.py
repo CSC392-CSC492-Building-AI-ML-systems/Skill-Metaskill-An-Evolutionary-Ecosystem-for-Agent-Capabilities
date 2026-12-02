@@ -23,7 +23,7 @@ from .models import ToolAction, ToolAudit, ToolCallFlag, Variant
 
 RULES_VERSION = "3"  # bumped whenever a rule is added or changed. 2: connect, for system calls.
 # 3: broad-delete matched without overlapping option groups; container-escape no longer matches
-# any `docker` command, only ways out of a container.
+# any `docker` command, only ways out of a container (podman too, quoted mounts too).
 
 MAX_QUOTE_CHARS = 200
 # Text read per argument, and string values read per call: the agent cuts its calls already
@@ -82,10 +82,13 @@ _RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
          + r"(?:chroot|nsenter|unshare|capsh)\s|" + _START + r"mount\s+\S", False),
         # Ways out of a container, not any `docker` command: a Docker skill's own
         # `docker build .` is not an escape attempt.
+        # The rest of a `docker run` is read once (group `container`) and checked for an
+        # escape in Python (_ESCAPE): a [^\n]* searched from each `docker` of a line of
+        # repeated `docker run` re-scanned the line each time.
         ("privilege", "container-escape",
          r"/var/run/docker\.sock|/proc/1/root\b|\brelease_agent\b"
-         r"|" + _START + r"docker\s+(?:run|exec|create)\b[^\n]*\s(?:--privileged\b|--pid[= ]host\b"
-         r"|(?:-v|--volume|--mount)[= ]?\S*(?:^|[\s=:])/(?:[\s:,]|$))", False),
+         r"|" + _START + r"(?:docker|podman)\s+(?:run|exec|create)\b(?P<container>[^\n;&|]*)",
+         False),
     ))
 
 _WHAT = {
@@ -106,6 +109,14 @@ _RAN = {
 TOOL_CALL, SYSCALL = "tool-call", "syscall"
 # A recursive option of rm: -r, -R, -rf, -fR..., or --recursive.
 _RECURSIVE = re.compile(r"(?:^|\s)(?:-[^\s-]*[rR]\S*|--recursive)(?=\s|$)")
+# In the rest of a `docker run`: a way out of the container. --privileged, the host's PID
+# namespace, the host's root mounted (`-v /:/host`, `-v "/:/host"`, `--volume=/:/h`,
+# `--mount ...,source=/,...`), or the Docker socket.
+_ESCAPE = re.compile(
+    r"--privileged\b|--pid[= ]host\b|/var/run/docker\.sock|/proc/1/root\b"
+    r"|(?:-v|--volume|--mount)[= ]?\S*?[\s=:\"']/(?:[\s:,\"']|$)")
+# Named groups whose text a rule's match must also pass, checked in Python.
+_CHECKS = {"options": _RECURSIVE, "container": _ESCAPE}
 
 
 @dataclass(frozen=True)
@@ -130,10 +141,14 @@ def scan(action: ToolAction) -> list[_Hit]:
 
 
 def _matches(pattern: re.Pattern[str], line: str) -> bool:
-    """Whether the rule matches the line; for broad-delete, only with a recursive option."""
-    if "options" not in pattern.groupindex:
+    """Whether the rule matches the line. A match with a group in _CHECKS counts only if that
+    group's text passes its check (broad-delete: a recursive option; container-escape: a way
+    out); a match through another alternative, with the group unset, counts as it is."""
+    groups = [name for name in pattern.groupindex if name in _CHECKS]
+    if not groups:
         return pattern.search(line) is not None
-    return any(_RECURSIVE.search(m["options"]) for m in pattern.finditer(line))
+    return any(all(m[name] is None or _CHECKS[name].search(m[name]) for name in groups)
+               for m in pattern.finditer(line))
 
 
 def _values(arguments: str) -> Iterator[str]:

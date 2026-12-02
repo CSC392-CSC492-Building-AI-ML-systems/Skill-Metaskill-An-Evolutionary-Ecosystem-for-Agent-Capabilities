@@ -139,8 +139,15 @@ def test_without_gvisor_no_runtime_is_passed(monkeypatch):
     assert "--runtime" not in sandbox_with({"runsc": runsc()}, monkeypatch)._run_args("x")
 
 
-def test_docker_is_asked_once(monkeypatch):
+def test_runc_asks_docker_nothing(monkeypatch):
+    # The default: there is no runtime to choose, so no `docker info`.
     sandbox = sandbox_with({"runsc": runsc()}, monkeypatch)
+    assert sandbox.runtime() == Runtime() and sandbox.runtime_problem == ""
+    assert not [c for c in sandbox._docker.calls if c[0] == "info"]
+
+
+def test_docker_is_asked_once(monkeypatch):
+    sandbox = sandbox_with({"runsc": runsc()}, monkeypatch, "auto")
     sandbox._run_args("a")
     sandbox._run_args("b")
     assert [c for c in sandbox._docker.calls if c[0] == "info"] == [

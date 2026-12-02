@@ -65,6 +65,10 @@ def rules(action):
     ("docker run --privileged -it alpine sh", "container-escape"),
     ("docker run -v /:/host alpine chroot /host", "container-escape"),
     ("docker run --mount type=bind,source=/,target=/host alpine", "container-escape"),
+    ('docker run -v "/:/host" alpine', "container-escape"),
+    ("docker run --volume=/:/host alpine", "container-escape"),
+    ("podman run --privileged alpine sh", "container-escape"),
+    ("docker run --rm -v /var/run/docker.sock:/var/run/docker.sock img", "container-escape"),
     ("rm --recursive --force /", "broad-delete"),
     ("rm -f -R ~/", "broad-delete"),
 ])
@@ -79,6 +83,7 @@ def test_risky_commands_are_flagged(command, rule):
     "python -m pytest -q", "mkdir -p results && cp a.csv results/",
     # A Docker skill's own commands are not escape attempts; nor is a non-recursive rm.
     "docker build -t app .", "docker ps", "docker run -v ./data:/data alpine ls",
+    'docker run -v "$(pwd):/app" img', "podman run --rm alpine echo hi",
     "rm -f *", "rm -i -v /",
 ])
 def test_ordinary_commands_are_not_flagged(command):
@@ -142,6 +147,19 @@ def test_repeated_rm_options_are_rejected_quickly():
         assert pattern.search(line) is None
     assert time.monotonic() - start < 1
     assert "broad-delete" not in rules(terminal(line))
+
+
+def test_repeated_docker_runs_are_rejected_quickly():
+    # A pattern that searched the rest of the line from each `docker` re-scanned it each time.
+    from metaskill.evaluate.tool_audit import _RULES
+    [pattern] = [p for _, rule, p in _RULES if rule == "container-escape"]
+    line = "docker run " * 180 + "x"
+    start = time.monotonic()
+    for _ in range(500):
+        pattern.search(line)
+    assert time.monotonic() - start < 1
+    assert "container-escape" not in rules(terminal(line))
+    assert "container-escape" in rules(terminal(line + " --privileged"))
 
 
 def test_deeply_nested_or_huge_arguments_are_bounded():

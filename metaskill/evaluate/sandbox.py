@@ -305,10 +305,14 @@ class DockerSandbox:
 
     def runtime(self) -> Runtime:
         """The runtime runs use (choose_runtime), from `docker info` once and kept. Docker's
-        default when Docker does not say; RUNTIME_ENV=gvisor then makes runtime_problem."""
+        default when Docker does not say; RUNTIME_ENV=gvisor then makes runtime_problem.
+        With `runc` (the default) Docker is not asked: there is nothing to choose."""
         if self._runtime is not None:
             return self._runtime
         wanted = os.environ.get(RUNTIME_ENV, DEFAULT_RUNTIME)
+        if wanted.strip().lower() == "runc":
+            self._runtime, self.runtime_problem = Runtime(), ""
+            return self._runtime
         try:
             result = self._docker("info", "--format", "{{json .Runtimes}}")
             runtimes = json.loads(result.stdout) if result.returncode == 0 else {}
@@ -490,9 +494,9 @@ class DockerWorkspace:
 
     def trace_events(self) -> tuple[list[ToolAction], bool] | None:
         """The run's system calls the audit reads (gvisor_trace), from trace_start() up to
-        trace_mark(), and
-        whether some were not read; None when the runtime does not log them or the log
-        cannot be read. Read after close(), so gVisor has written everything."""
+        trace_mark(), and whether some were not read; None when the runtime does not log
+        them or the log cannot be read. Read after close(), so gVisor has written
+        everything."""
         files = self._trace_files()
         if not files:
             return None
