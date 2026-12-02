@@ -178,4 +178,4 @@ An error that names a key prints it only if it is a valid field name, so a value
 - Only string fields and the `email` and `uri` formats are supported; no enums, patterns, or numbers.
 - `sensitive` is recorded but has no effect, because no value is reported in the first place.
 - The personalized skill contains your values in clear, as it must to work. Treat it like the config file: do not share it.
-- Personalization does not check that the skill still works with your values. There are no round-trip tests (generalize, personalize, compare) yet.
+- Personalization does not check that the skill still works with your values. Round-trip tests (`tests/test_round_trip.py`) cover two fixtures only, which is evidence for those cases, not for every skill.
