@@ -822,3 +822,48 @@ def test_pipeline_rejects_symlink_output_and_skill_paths(tmp_path):
     result = generalize_skill(link_skill, tmp_path / "out")
     assert result["status"] == "error" and "symlink" in result["error"]
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_oversized_skill_md_is_refused_without_creating_output(tmp_path, standalone):
+    from metaskill.generalize.inventory import MAX_FILE_BYTES
+
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": "x" * (MAX_FILE_BYTES + 1)})
+    source = skill / "SKILL.md" if standalone else skill
+    output = tmp_path / "new-parent" / "result"
+    result = generalize_skill(source, output)
+    assert result["status"] == "error"
+    assert "SKILL.md" in result["error"] and "too_large" in result["error"]
+    assert not output.parent.exists()
+    assert (skill / "SKILL.md").stat().st_size == MAX_FILE_BYTES + 1
+
+
+@pytest.mark.parametrize("body", [b"bad\xffencoding", b"binary\x00content", b"x" * 33])
+def test_skipped_root_skill_md_is_refused_even_with_readable_supporting_files(tmp_path, body):
+    skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": body, "scripts/run.py": "print('hello')\n",
+    })
+    output = tmp_path / "result"
+    output.mkdir()  # refusal must leave an existing empty destination alone
+    result = generalize_skill(skill, output, max_file_bytes=32)
+    assert result["status"] == "error" and "SKILL.md" in result["error"]
+    assert list(output.iterdir()) == []
+
+
+def test_inventory_with_no_readable_supported_sources_is_refused(tmp_path):
+    skill = write_skill(tmp_path / "skill", {"assets/logo.png": b"image"})
+    output = tmp_path / "result"
+    result = generalize_skill(skill, output)
+    assert result["status"] == "error" and "no readable supported source files" in result["error"]
+    assert not output.exists()
+
+
+def test_tool_does_not_report_success_for_an_oversized_skill_md(tmp_path):
+    from metaskill.generalize.inventory import MAX_FILE_BYTES
+
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": "x" * (MAX_FILE_BYTES + 1)})
+    output = tmp_path / "result"
+    result = json.loads(tools.metaskill({"operation": "generalize", "skill_path": str(skill),
+                                       "output_path": str(output)}))
+    assert result["status"] == "error" and result["success"] is False
+    assert not output.exists()
