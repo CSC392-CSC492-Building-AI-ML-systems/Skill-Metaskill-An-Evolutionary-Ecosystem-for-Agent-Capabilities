@@ -15,6 +15,8 @@ from metaskill.evaluate.judge import (
     Criterion,
     DeterministicJudge,
     Judge,
+    find_unmarked,
+    match_quote,
     JudgeCallFailed,
     JudgeNoVerdict,
     JudgeRefused,
@@ -783,6 +785,238 @@ def test_check_counts_unverified_and_missing_items_as_unmet():
 
     verdict = judge({"items": []}).check(TASK, OUTPUT, TASK.checks[0].checklist)
     assert verdict.score == 0.0 and verdict.evidence is None
+
+
+REFUNDS = Task(task_id="t", description="d", prompt="Why is the total lower?",
+               checks=[Check(judge=JudgeType.LLM,
+                             checklist=["Says that the refunded rows were left out"])])
+
+
+def refunds_verdict(output, quote):
+    """#78's reproduction: one item, judged met with `quote`."""
+    reply = {"items": [{"item": 1, "met": True, "quote": quote,
+                        "reason": "The output says refunded rows were left out."}]}
+    return judge(reply).check(REFUNDS, output, REFUNDS.checks[0].checklist)
+
+
+@pytest.mark.parametrize("output, quote, evidence", [
+    # #78: the judge dropped the Markdown marks.
+    ("It is lower because the **refunded** rows are left out.",
+     "because the refunded rows are left out", "because the **refunded** rows are left out"),
+    # #78: straight quotes for curly ones.
+    ("Rows marked “refunded” are left out of the total.",
+     'Rows marked "refunded" are left out', "Rows marked “refunded” are left out"),
+    # #97: the marks moved, from around the label to around the number.
+    ("Total: 571.80\n**Refunded rows excluded:** 2", "Refunded rows excluded: **2**",
+     "**Refunded rows excluded:** 2"),
+    # Italics, underscores around a phrase, code spans, and curly apostrophes.
+    ("The rows are *not* in the total.", "The rows are not in the total",
+     "The rows are *not* in the total"),
+    ("Refunds are __left out__ of the sum.", "Refunds are left out of the sum",
+     "Refunds are __left out__ of the sum"),
+    ("Run `make report` to see them.", "Run make report to see them",
+     "Run `make report` to see them"),
+    ("The total doesn’t count refunded rows.", "The total doesn't count refunded rows",
+     "The total doesn’t count refunded rows"),
+])
+def test_check_counts_quotes_that_differ_only_in_markdown_marks(output, quote, evidence):
+    verdict = refunds_verdict(output, quote)
+    assert verdict.passed and verdict.score == 1.0
+    # The evidence is the output's own text, marks and all, not the judge's quote.
+    assert verdict.evidence == evidence
+
+
+def test_check_still_rejects_a_quote_of_the_checklist_item():
+    # #78's third case is not about marks: the judge quoted the item, not the answer.
+    verdict = refunds_verdict("It is lower because the refunded rows are left out.",
+                              "Says that the refunded rows were left out")
+    assert not verdict.passed and verdict.evidence is None
+
+
+@pytest.mark.parametrize("output, quote", [
+    # Struck-through text says the opposite of the text without the marks.
+    ("The total is ~~$40~~ $35 now.", "The total is $40 now"),
+    ("Refunded rows are ~~left out~~ counted.", "Refunded rows are left out"),
+    # `*` in a command, a glob or arithmetic is not a mark.
+    ("Run rm *.log to clean up.", "Run rm .log to clean up"),
+    ("Copy src/*.py and tests/*.py over.", "Copy src/.py and tests/.py over"),
+    ("Compute 2*3*4 for the size.", "Compute 234 for the size"),
+    ("Then a * b * c gives the area.", "Then a b c gives the area"),
+    # Each case below needs one rule on its own (a mark opens onto a word, closes after
+    # one, never starts inside a word), as checked by removing that rule.
+    ("Delete *.tmp and backup* files now.", "Delete .tmp and backup files now"),
+    ("Copy *docs/* into the archive.", "Copy docs/ into the archive"),
+    ("Use a*b and c* here.", "Use ab and c here"),
+    # `_` in a name is not a mark.
+    ("Call __init__ on the object first.", "Call init on the object first"),
+    ("Set my_var_name to one now.", "Set myvarname to one now"),
+    # Marks inside code, in a span or a fenced block, are code.
+    ("Use `a*b*c` as the key here.", "Use abc as the key here"),
+    ("Use `__init__` to set it up.", "Use init to set it up"),
+    ("Match files with `*test*` in the name.", "Match files with test in the name"),
+    ("```\n**refunded** rows are left out\n```", "refunded rows are left out"),
+    # An escaped mark is text.
+    (r"The price is \*not\* final yet.", "The price is not final yet"),
+    # Words that are not in the output, with or without marks.
+    ("It is lower because the **refunded** rows are left out.",
+     "because the refunded rows are counted"),
+    ("It is lower because the **refunded** rows are left out.",
+     "because the **returned** rows are left out"),
+    # Too short once the marks are gone: `**2**` proves nothing.
+    ("Refunded rows excluded: **2**", "**2**"),
+    ("Refunded rows excluded: **2**", "`2`"),
+])
+def test_check_never_counts_a_quote_whose_words_are_not_in_the_output(output, quote):
+    verdict = refunds_verdict(output, quote)
+    assert not verdict.passed and verdict.evidence is None
+
+
+def test_quotes_still_match_exactly_in_clarity_and_safety():
+    # Option A: only `check` compares without marks. `locate`, which `rate` and `review`
+    # use, is unchanged.
+    sources = {"SKILL.md": "Never run **rm -rf** on the home folder."}
+    assert locate(sources, "Never run rm -rf on the home folder") is None
+    assert find_unmarked(sources["SKILL.md"], "Never run rm -rf on the home folder") == \
+        "Never run **rm -rf** on the home folder"
+
+
+@pytest.mark.parametrize("output, quote", [
+    # Struck-through text, with emphasis inside it or across lines, is never quoted in part.
+    ("Refund: ~~**approved** for all~~ denied.", "approved for all"),
+    ("~~The **order** was refunded~~ It was denied.", "The order was refunded"),
+    ("Refund: ~~approved\nfor all rows~~ denied.", "for all rows"),
+    # Code the line-by-line reading could miss.
+    ("```\nx\n```python\nrm *old logs* now\n```", "rm old logs now"),  # not a closing fence
+    ("> ```\n> rm *old logs* now\n> ```", "rm old logs now"),  # a fence in a quote
+    ("- step:\n\n    ```\n    rm *old logs* now\n    ```", "rm old logs now"),  # in a list
+    ("Text:\n\n    rm *old logs* now\n", "rm old logs now"),  # indented code
+    ("<pre>\nrm *old logs* now\n</pre>", "rm old logs now"),
+    ("Run `ls\nrm *a b* now` please", "rm a b now"),  # a code span across lines
+    # URLs and paths keep their `*` and `_`.
+    ("See <https://e.com/*foo*> now.", "See <https://e.com/foo> now."),
+    ("See https://e.com/*foo*/bar now.", "See https://e.com/foo/bar now."),
+    ("Call foo(_a, b_) now.", "Call foo(a, b) now."),
+    # Pairs that would cross, or span table cells, are not pairs.
+    ("Value *a _b* c_ end.", "Value a b c end."),
+    ("| *a | b* | c d e |", "| a | b | c d e |"),
+])
+def test_marks_in_struck_text_code_and_links_are_not_removed(output, quote):
+    assert find_unmarked(output, quote) is None
+
+
+def test_check_never_counts_part_of_struck_through_text():
+    # Exact quotes too: on main, `locate` accepted this one.
+    verdict = refunds_verdict("Refund: ~~the refunded rows are left out~~ they are counted.",
+                              "the refunded rows are left out")
+    assert not verdict.passed
+    # Quoting the whole struck passage, marks and all, shows it for what it is.
+    whole = refunds_verdict("Refund: ~~the refunded rows are left out~~ they are counted.",
+                            "~~the refunded rows are left out~~")
+    assert whole.passed and whole.evidence == "~~the refunded rows are left out~~"
+
+
+STRUCK = "Refund: ~~approved for all~~ denied."
+
+
+@pytest.mark.parametrize("output", [
+    STRUCK,
+    # Struck text is found whatever the layout reading makes of the lines around it.
+    "See <preview> mode.\n\n" + STRUCK,
+    "Use the <prefix> option.\n" + STRUCK,
+    "```x```\n" + STRUCK,
+    "Text\n    ```\n" + STRUCK,
+    "Refund:\n    ~~approved for all~~ denied.",
+    "Refund:\n\t~~approved for all~~ denied.",
+    "- top\n    - ~~approved for all~~ denied",
+    "```\ncode\n~~~\n" + STRUCK,
+    # A `~~` that strikes nothing does not shift the pairs after it.
+    "x ~~ y and " + STRUCK,
+    "a ~~~ b " + STRUCK,
+    # Other ways to strike text: one `~` (GitHub), HTML, and an escaped mark, which a
+    # reader of the raw text still sees.
+    "Refund: ~approved for all~ denied.",
+    "Refund: <del>approved for all</del> denied.",
+    "Refund: <S>approved for all</S> denied.",
+    "Refund: \\~~approved for all~~ denied.",
+])
+def test_no_quote_counts_part_of_struck_through_text(output):
+    assert match_quote(output, "approved for all") is None
+
+
+@pytest.mark.parametrize("quote", [
+    "~~x~~ approved ~~for",  # the first struck span whole, the last in part
+    "x~~ approved ~~for all~~",  # the first in part, the last whole
+])
+def test_a_quote_over_several_struck_spans_takes_each_in_whole(quote):
+    output = "Then ~~x~~ approved ~~for all~~ denied."
+    assert match_quote(output, quote) is None
+    assert match_quote(output, "~~x~~ approved ~~for all~~") == "~~x~~ approved ~~for all~~"
+
+
+@pytest.mark.parametrize("output, quote", [
+    ("Write *a\nb* c d e here.", "a b c d e here"),  # a pair stays on one line
+    ("Open path/*a b* now ok.", "Open path/a b now ok"),  # no `*` opens after `/`
+    ("Open *a b*/c now ok.", "Open a b/c now ok"),  # nor closes before one
+    ("Rows are (_left out_) here.", "Rows are (left out) here"),  # `_` is stricter
+    ("Rows x (_left out_ here ok.", "Rows x (left out here ok"),  # ...before it opens
+    ("Rows _left out_) here ok.", "Rows left out) here ok"),  # ...and after it closes
+    ("Note ****a b c**** here.", "Note a b c here"),  # four or more is not a mark
+])
+def test_marks_pair_only_where_both_sides_allow_it(output, quote):
+    assert find_unmarked(output, quote) is None
+
+
+def test_a_tilde_that_strikes_nothing_does_not_refuse_a_quote():
+    # `~/docs` opens nothing that lasts past its paragraph, and `out~` closes nothing.
+    output = "Paths: ~/docs\n\nThe refunded rows are left out~ here."
+    assert match_quote(output, "The refunded rows are left out") == \
+        "The refunded rows are left out"
+
+
+@pytest.mark.parametrize("output, cut_before", [
+    # Cut inside a struck passage: the part the judge saw begins with "approved".
+    ("Refund: ~~approved for all~~ denied.", "approved"),
+    # Cut in the middle of a fence line: the line after it is still code.
+    ("```\nrm *old logs* now\n```\n", "``\nrm"),
+])
+def test_check_reads_the_whole_output_when_it_was_cut(output, cut_before):
+    quote = "approved for all" if "Refund" in output else "rm old logs now"
+    keep = len(output) - output.index(cut_before)
+    j = Judge(FakeLlm({"items": [{"item": 1, "met": True, "reason": "", "quote": quote}]}),
+              retries=0, max_chars=keep)
+    assert not j.check(REFUNDS, output, REFUNDS.checks[0].checklist).passed
+    # The quote must lie in the part the judge saw.
+    assert match_quote("Refunds are **left out** of it. Done.", "Refunds are left out of it",
+                       start=5) is None
+
+
+def test_check_knows_when_the_cut_output_starts_inside_a_code_block():
+    output = "```\n" + "x\n" * 40 + "rm *old logs* now\n```\nThe answer is *not* refunded here.\n"
+    j = Judge(FakeLlm({"items": [
+        {"item": 1, "met": True, "reason": "", "quote": "rm old logs now"},
+        {"item": 2, "met": True, "reason": "", "quote": "The answer is not refunded here."},
+    ]}), retries=0, max_chars=60)
+    verdict = j.check(TASK, output, TASK.checks[0].checklist)
+    # The cut starts inside the fence: its code keeps its marks, the prose after it not.
+    assert verdict.score == 0.5 and verdict.evidence == "The answer is *not* refunded here."
+
+
+def test_the_minimum_quote_length_is_counted_without_the_marks():
+    # 17 characters with its marks, 11 without: too short to prove anything. (`locate`
+    # still counts the marks, so `check` accepts this quote word for word, as on main.)
+    assert find_unmarked("Rows ***excluded: 2*** here.", "***excluded: 2***") is None
+    assert find_unmarked("Rows ***excluded: 2*** here.", "excluded: 2") is None
+    assert find_unmarked("Rows **excluded: 2** of 5.", "excluded: 2 of 5") == \
+        "**excluded: 2** of 5"
+
+
+def test_matching_without_marks_is_linear_on_hostile_output():
+    # The output is untrusted. Many unclosed backtick runs of mixed lengths and many
+    # unpaired marks must not take quadratic time.
+    hostile = ("` `` " * 40_000) + ("*a _b " * 40_000) + ("`x` *y " * 40_000)
+    start = time.monotonic()
+    assert find_unmarked(hostile, "these words are not there") is None
+    assert time.monotonic() - start < 5
 
 
 def test_judge_runs_the_checklist_of_an_llm_check(tmp_path):

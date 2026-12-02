@@ -26,6 +26,8 @@ anything with a quote that is not there is dropped (evaluate.md 3.3, evaluate-sa
 
 from __future__ import annotations
 
+import bisect
+import functools
 import json
 import os
 import re
@@ -330,6 +332,354 @@ def clean_quote(quote: Any) -> str:
 
 def _normalize(text: str) -> str:
     return text.replace("\r\n", "\n")
+
+
+# --- Quotes that differ from the output only in Markdown marks (check only) ----------
+#
+# A judge often drops or moves Markdown marks when it quotes an answer (`**refunded**`
+# quoted as `refunded`), or writes straight quotes for curly ones. `check` then looks for
+# the quote again with those differences removed from both sides (match_quote). The rules
+# are narrow on purpose, as this is still the guard against made-up evidence: a mark is
+# removed only where it is one, so no other text can come to match.
+#
+# - `*` and `_` runs of 1 to 3 are removed only in pairs: an opening run after a space (or
+#   `( [ " '`) and before a word, and a closing run after a word and before a space (or
+#   sentence punctuation; for `_`, only a space before and a space or `. , : ; ! ?`
+#   after the pair). Pairs nest and do not cross, and stay on one line and in one
+#   table cell. So `**2**`, `*not*` and `**Rows excluded:**` lose their marks, but the
+#   `*` in `rm *.log`, `src/*.py`, `https://e.com/*x*/y`, `a * b` and `2*3*4` stays. `_`
+#   pairs only around a phrase with a space in it, so `__init__` and `my_var_name` stay.
+# - Code is left as it is: a code span loses its backticks but nothing inside it; fenced
+#   blocks (also in a quote or a list), indented lines and `<pre>` blocks lose nothing.
+# - Struck-through text is never matched in part: a quote must take in the whole of it,
+#   marks and all, or none of it. This holds for exact quotes too. It is found on every
+#   line, code or not, escaped or not (_struck): finding too much only refuses a quote.
+# - Curly quotes and apostrophes count as straight ones. A mark escaped with a backslash
+#   is text.
+
+_QUOTE_CHARS = str.maketrans({"‘": "'", "’": "'", "‚": "'", "‛": "'",
+                              "“": '"', "”": '"', "„": '"', "‟": '"'})
+# A fence may follow a quote's `>`, indented by up to 3 spaces; a closing fence has
+# nothing after it, and a backtick fence has no backtick after it.
+_FENCE = re.compile(r"(?:[ \t]*>)*[ ]{0,3}(`{3,}|~{3,})(.*)")
+_INDENTED = re.compile(r"(?: {4}|\t)")  # indented code, or content nested in a list
+_PRE = "<pre>"  # the layout state inside an HTML <pre> block
+_PRE_OPENS = re.compile(r"<pre[\s>]", re.IGNORECASE)
+_PRE_CLOSES = re.compile(r"</pre\s*>", re.IGNORECASE)
+# HTML that strikes text through.
+_STRIKE_TAG = re.compile(r"<(del|s|strike)(?:\s[^<>]*)?>", re.IGNORECASE)
+# Around an opening mark: what may come before it, besides a space or the line's start,
+# and what it may open onto, besides a letter or digit.
+_OPENS_AFTER = frozenset("([\"'")
+_OPENS_ONTO = frozenset("$\"'([")
+# Around a closing mark: what it may close after, besides a letter or digit, and what may
+# come after it, besides a space or the line's end.
+_CLOSES_AFTER = frozenset(".,:;!?)%\"']")
+_CLOSES_BEFORE = frozenset(".,:;!?)]\"'")
+# A `_` mark opens only after a space or the line's start, and closes only before a
+# space, the line's end, or one of these.
+_ENDS_SENTENCE = frozenset(".,:;!?")
+
+
+@dataclass
+class _Marks:
+    """A text with its marks removed (`plain`), where each kept character came from
+    (`origin`), each removed mark character's partner span (`partner`), and the spans of
+    struck-through text, marks included, in order (`struck`)."""
+
+    plain: str
+    origin: list[int]
+    partner: dict[int, tuple[int, int]]
+    struck: list[tuple[int, int]]
+
+    def partly_struck(self, start: int, end: int) -> bool:
+        """Whether text[start:end] takes in part of a struck-through span, not all of it.
+        The spans are in order and do not overlap, so only the first and the last span
+        that meet the range can stick out of it."""
+        first = bisect.bisect_right(self._ends, start)
+        last = bisect.bisect_left(self._starts, end) - 1
+        return any(not (start <= self.struck[k][0] and self.struck[k][1] <= end)
+                   for k in {first, last} if first <= k <= last)
+
+    @functools.cached_property
+    def _starts(self) -> list[int]:
+        return [a for a, _ in self.struck]
+
+    @functools.cached_property
+    def _ends(self) -> list[int]:
+        return [b for _, b in self.struck]
+
+
+def match_quote(text: str, quote: Any, start: int = 0) -> str | None:
+    """The evidence for `quote` in text[start:] (`check`'s output), or None if it does not
+    count.
+
+    First as `locate` matches it, whitespace aside: the evidence is then the quote, as
+    before. Else with Markdown marks and curly quotes removed from both (find_unmarked):
+    the evidence is then the output's own text. Either way, a quote of part of a
+    struck-through passage does not count. `start` is where the part the judge saw begins,
+    when the output was cut: the whole text is read, so a cut inside a code block or a
+    struck passage is known for what it is, but only a quote in the part seen counts.
+    """
+    text = _normalize(text)
+    return _match(text, quote, start, _marks(text))
+
+
+def find_unmarked(text: str, quote: Any, start: int = 0) -> str | None:
+    """The span of text[start:] that `quote` matches once Markdown emphasis, code-span
+    backticks and curly quotes are removed from both, or None. The span is the text's own,
+    marks included, so evidence is always what the output says. Whitespace is compared as
+    `locate` compares it, and the minimum quote length is counted without the marks."""
+    text = _normalize(text)
+    return _find_unmarked(text, quote, start, _marks(text))
+
+
+def _match(text: str, quote: Any, start: int, marks: _Marks) -> str | None:
+    words = clean_quote(quote).split()
+    if _long_enough(words):
+        for match in re.compile(r"\s+".join(map(re.escape, words))).finditer(text, start):
+            if not marks.partly_struck(match.start(), match.end()):
+                return clean_quote(quote)
+    return _find_unmarked(text, quote, start, marks)
+
+
+def _find_unmarked(text: str, quote: Any, floor: int, marks: _Marks) -> str | None:
+    words = _marks(clean_quote(quote)).plain.split()
+    if not _long_enough(words):
+        return None
+    pattern = re.compile(r"\s+".join(map(re.escape, words)))
+    for match in pattern.finditer(marks.plain, bisect.bisect_left(marks.origin, floor)):
+        start, end = marks.origin[match.start()], marks.origin[match.end() - 1] + 1
+        # Take in the marks around the span whose other half is inside it, so `**2**` is
+        # quoted whole rather than as `2**`.
+        while start > floor and _closes_inside(marks.partner.get(start - 1), start, end):
+            start -= 1
+        while end < len(text) and _closes_inside(marks.partner.get(end), start, end):
+            end += 1
+        if not marks.partly_struck(start, end):
+            return text[start:end]
+    return None
+
+
+def _long_enough(words: list[str]) -> bool:
+    return len(words) >= MIN_QUOTE_WORDS or len(" ".join(words)) >= MIN_QUOTE_CHARS
+
+
+def _closes_inside(span: tuple[int, int] | None, start: int, end: int) -> bool:
+    return span is not None and start <= span[0] and span[1] <= end
+
+
+def _marks(text: str) -> _Marks:
+    """text's marks, as described above. Linear in text's length: it is untrusted."""
+    text = text.translate(_QUOTE_CHARS)
+    removed: dict[int, tuple[int, int]] = {}
+    for start, end in _layout(text):
+        _block_marks(text, start, end, removed)
+    origin = [i for i in range(len(text)) if i not in removed]
+    return _Marks("".join(text[i] for i in origin), origin, removed, _struck(text))
+
+
+def _struck(text: str) -> list[tuple[int, int]]:
+    """The struck-through spans of text, marks included, in order and merged where they
+    overlap. On purpose this finds more than a renderer would: every line, code or not;
+    escaped marks too; `~` as well as `~~` (GitHub strikes both); and <del>, <s> and
+    <strike>. It is only used to refuse a quote.
+
+    A `~` run of one or two opens before a non-space and closes after one, and pairs with
+    the open run of its length, within a paragraph. An opening HTML tag runs to its closing
+    tag; once a tag has none, no later one of that name can close either (one pass)."""
+    spans: list[tuple[int, int]] = []
+    position = 0
+    open_runs: dict[int, int] = {}
+    for line in text.split("\n"):
+        if not line.strip():
+            open_runs.clear()  # a blank line ends the paragraph
+        i = line.find("~")
+        while i != -1:
+            length = _run(line, i, len(line))
+            before = line[i - 1] if i else " "
+            after = line[i + length] if i + length < len(line) else " "
+            if length <= 2:
+                if not before.isspace() and length in open_runs:
+                    spans.append((open_runs.pop(length), position + i + length))
+                elif not after.isspace() and length not in open_runs:
+                    open_runs[length] = position + i
+            i = line.find("~", i + length)
+        position += len(line) + 1
+    lower = text.lower()
+    unclosed: set[str] = set()
+    resume: dict[str, int] = {}
+    for tag in _STRIKE_TAG.finditer(text):
+        name = tag.group(1).lower()
+        if name in unclosed or tag.start() < resume.get(name, 0):
+            continue
+        close = lower.find(f"</{name}", tag.end())
+        if close == -1:
+            unclosed.add(name)
+            continue
+        end = lower.find(">", close)
+        end = close + len(name) + 2 if end == -1 else end + 1
+        spans.append((tag.start(), end))
+        resume[name] = end
+    merged: list[tuple[int, int]] = []
+    for a, b in sorted(spans):
+        if merged and a < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def _layout(text: str) -> list[tuple[int, int]]:
+    """The paragraphs of text that may hold marks, as (start, end). Code lines end a
+    paragraph: fenced blocks, indented lines and <pre> blocks."""
+    blocks: list[tuple[int, int]] = []
+    paragraph: tuple[int, int] | None = None
+    state = ""  # "" in prose, the opening fence in a fenced block, _PRE in a <pre> block
+    position = 0
+    for line in text.split("\n"):
+        end = position + len(line)
+        fence = _FENCE.match(line)
+        if fence and fence.group(1)[0] == "`" and "`" in fence.group(2):
+            fence = None  # ```x``` is a code span, not a fence
+        prose = False
+        if state == _PRE:
+            if _PRE_CLOSES.search(line):
+                state = ""
+        elif state:
+            if fence and fence.group(1)[0] == state[0] and \
+                    len(fence.group(1)) >= len(state) and not fence.group(2).strip():
+                state = ""
+        elif fence:
+            state = fence.group(1)
+        elif (pre := _PRE_OPENS.search(line)):
+            if not _PRE_CLOSES.search(line, pre.end()):
+                state = _PRE
+        elif line.strip() and not _INDENTED.match(line):
+            prose = True
+        if prose:
+            paragraph = (paragraph[0] if paragraph else position, end)
+        elif paragraph:
+            blocks.append(paragraph)
+            paragraph = None
+        position = end + 1
+    if paragraph:
+        blocks.append(paragraph)
+    return blocks
+
+
+def _block_marks(text: str, start: int, end: int,
+                 removed: dict[int, tuple[int, int]]) -> None:
+    """Adds the marks of one paragraph, text[start:end], to `removed`. Code spans may run
+    across its lines."""
+    runs: list[tuple[int, int]] = []  # backtick runs, (start, length)
+    i = start
+    while i < end:
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == "`":
+            runs.append((i, _run(text, i, end)))
+            i += runs[-1][1]
+        else:
+            i += 1
+    following: list[int | None] = [None] * len(runs)  # the next run of the same length
+    last: dict[int, int] = {}
+    for k in range(len(runs) - 1, -1, -1):
+        following[k] = last.get(runs[k][1])
+        last[runs[k][1]] = k
+    code: list[tuple[int, int]] = []  # code spans, (first, end) of their text, in order
+    resume = start
+    for k, (at, length) in enumerate(runs):
+        close = following[k]
+        if at < resume or close is None:
+            continue
+        closing = runs[close][0]
+        _pair(removed, (at, at + length), (closing, closing + length))
+        code.append((at + length, closing))
+        resume = closing + length
+    _emphasis(text, start, end, code, removed)
+
+
+def _outside_code(text: str, start: int, end: int, code: list[tuple[int, int]],
+                  chars: str) -> list[tuple[int, int]]:
+    """Runs of any of `chars` in text[start:end] outside code spans and escapes, as
+    (start, length); a `|` or a line break comes back as a run of its own."""
+    found: list[tuple[int, int]] = []
+    span = 0
+    i = start
+    while i < end:
+        if text[i] == "\\":
+            i += 2
+            continue
+        while span < len(code) and code[span][1] <= i:
+            span += 1
+        if span < len(code) and code[span][0] <= i:
+            i = code[span][1]
+            continue
+        if text[i] in chars or text[i] in "|\n":
+            length = _run(text, i, end) if text[i] in chars else 1
+            found.append((i, length))
+            i += length
+        else:
+            i += 1
+    return found
+
+
+def _emphasis(text: str, start: int, end: int, code: list[tuple[int, int]],
+              removed: dict[int, tuple[int, int]]) -> None:
+    """Pairs the `*` and `_` runs of text[start:end] outside code spans, as described
+    above; each pair goes in `removed`. A closing run pairs with the nearest open run of
+    its kind, and the runs opened after that one stay text, so pairs never cross. Each
+    open run is kept on `stack` and listed under its kind in `open_at`, so a closing run
+    finds its pair without searching the stack, and the pass stays linear."""
+    stack: list[tuple[str, int, int]] = []  # open runs: (char, length, position)
+    open_at: dict[tuple[str, int], list[tuple[int, int]]] = {}  # (stack index, position)
+    for at, length in _outside_code(text, start, end, code, "*_"):
+        char = text[at]
+        if char in "|\n":  # a new table cell or line: nothing open carries over
+            stack.clear()
+            continue
+        if length > 3:
+            continue
+        before = text[at - 1] if at > start else " "
+        after = text[at + length] if at + length < end else " "
+        key = (char, length)
+        listed = open_at.setdefault(key, [])
+        # Drop the runs listed here that have closed, or were left as text when a run
+        # opened before them closed.
+        while listed and (listed[-1][0] >= len(stack)
+                          or stack[listed[-1][0]][2] != listed[-1][1]):
+            listed.pop()
+        # `_` is stricter: names and code, `f(_a, b_)`, use it far more than prose does.
+        closes_before = _CLOSES_BEFORE if char == "*" else _ENDS_SENTENCE
+        opens_after = _OPENS_AFTER if char == "*" else frozenset()
+        if (before.isalnum() or before in _CLOSES_AFTER) and \
+                (after.isspace() or after in closes_before) and listed:
+            index, opener = listed.pop()
+            del stack[index:]
+            # `_` marks only a phrase: `__init__` and `my_var_name` are names.
+            if char == "*" or any(c.isspace() for c in text[opener + length:at]):
+                _pair(removed, (opener, opener + length), (at, at + length))
+        elif (after.isalnum() or after in _OPENS_ONTO) and \
+                (before.isspace() or before in opens_after):
+            listed.append((len(stack), at))
+            stack.append((char, length, at))
+
+
+def _run(text: str, i: int, end: int) -> int:
+    """Length of the run of text[i] starting at i, before end."""
+    j = i
+    while j < end and text[j] == text[i]:
+        j += 1
+    return j - i
+
+
+def _pair(removed: dict[int, tuple[int, int]], first: tuple[int, int],
+          second: tuple[int, int]) -> None:
+    for i in range(*first):
+        removed[i] = second
+    for i in range(*second):
+        removed[i] = first
 
 
 def _render(sources: dict[str, str]) -> str:
@@ -827,6 +1177,7 @@ class Judge:
             raise ValueError("an LLM check needs a checklist")
         text = strip_hidden(output)
         cut = len(text) > self.max_chars
+        whole = text  # quotes are matched in it, from where the part the judge sees begins
         if cut:
             text = text[-self.max_chars:]
         items = "\n".join(f"{i}. {item}" for i, item in enumerate(checklist, 1))
@@ -846,7 +1197,8 @@ class Judge:
         data, _ = self._ask(instructions, f"<output>\n{_number(text)}\n</output>", schema,
                             "check", **options)
 
-        sources = {"output": text}
+        marks = _marks(whole)
+        seen = len(whole) - len(text)
         met: dict[int, str] = {}
         reasons: dict[int, str] = {}
         for entry in _items(data, "items"):
@@ -856,8 +1208,12 @@ class Judge:
             if number in reasons:
                 continue
             reasons[number] = _plain(_text(entry, "reason"))
-            if entry.get("met") is True and locate(sources, entry.get("quote")):
-                met[number] = clean_quote(entry["quote"])
+            if entry.get("met") is not True:
+                continue
+            # The quote as written, or differing only in Markdown marks or quote
+            # characters, in which case the evidence is the output's own text.
+            if (evidence := _match(whole, entry.get("quote"), seen, marks)) is not None:
+                met[number] = evidence
 
         unmet = [n for n in range(1, len(checklist) + 1) if n not in met]
         if unmet:
