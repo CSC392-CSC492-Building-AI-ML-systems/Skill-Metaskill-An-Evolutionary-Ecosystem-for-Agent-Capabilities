@@ -390,6 +390,7 @@ def markdown(meta: ReportMeta, ranking: Ranking) -> str:
         f"- Clarity rubric version: {_md(meta.clarity_rubric_version) or 'unknown'}",
         f"- Config Cleanliness version: {_md(meta.config_cleanliness_version) or 'unknown'}",
         f"- Overall formula version: {_md(meta.overall_version) or 'unknown'}",
+        f"- Robustness formula version: {_md(meta.robustness_version) or 'unknown'}",
         "", table(ranking),
     ]
     if meta.plan_id:

@@ -48,6 +48,7 @@ from .models import (
     EvaluationConfig, JudgeType, Metrics, RetriedAttempt, Skill, Task, TestResult, Variant)
 from .sandbox import DockerSandbox, RunFailed, Sandbox, SandboxError, Workspace
 from .tasks import SAFE_NAME, load_tasks
+from .trace import ProducedFiles, produced_files, tool_sequence
 
 VARIANTS = (Variant.WITH_SKILL, Variant.BASELINE)
 # The wait before an infrastructure retry (runner.md 2.8), doubled for each further one of
@@ -58,6 +59,9 @@ INFRA_RETRY_MAX = 60.0
 # The exception attribute _run_once puts a finished session's AgentRun on when what came
 # after it (judging, the log) failed, so a failed try's cost can be recorded.
 _SESSION = "_metaskill_session"
+# The exception attribute _judge puts the run's produced files on when a check raised, so a
+# run that still becomes a result (no verdict, a refusal) keeps them for robustness.
+_PRODUCED = "_metaskill_produced"
 _log = logging.getLogger(__name__)
 # run_tasks(host_room=) left out: read the host's memory there (host.capacity).
 MEASURE: Any = object()
@@ -83,9 +87,13 @@ class AgentRun:
     cache_write_tokens: int = 0
     llm_calls: int = 0  # model round-trips the session made
     tool_calls: int | None = 0  # None when the agent could not measure its tool calls
-    # The full session, if the agent provides one: written to the log, and for with_skill
-    # runs handed to robustness for its method agreement (RunnerResult.transcripts).
+    # The full session, if the agent provides one: written to the log only.
     transcript: str = ""
+    # The session's tool calls in order, each (tool name, its arguments as the model gave
+    # them), or None when the agent does not record them. For with_skill runs, robustness's
+    # method term compares the tools' names and the programs and files they name, in
+    # order (RunnerResult.tool_sequences); without them it compares call counts.
+    tool_sequence: list[tuple[str, str]] | None = None
     # The session's own time, when the agent measured it. The runner's clock also counts the
     # agent's start-up (Hermes takes a second or two); this leaves that out. None: the runner's.
     seconds: float | None = None
@@ -144,10 +152,15 @@ class RunnerResult:
     errors: list[str] = field(default_factory=list)
     judge_model: str = ""  # for ReportMeta.judge_model; empty if no LLM check ran
     judge_usage: TokenUsage = field(default_factory=TokenUsage)
-    # (task_id, run) -> the agent's transcript, for with_skill runs in `tests` whose agent
-    # gave one (robustness's method agreement). Kept in memory only: like the logs, never
-    # written to the report, since a transcript can hold anything the session read.
-    transcripts: dict[tuple[str, int], str] = field(default_factory=dict)
+    # What each with_skill run in `tests` did, for robustness (docs/evaluate-robustness.md
+    # 1), keyed by (task_id, run). Kept in memory only, never written to the report: a file
+    # or a command can hold anything the session read.
+    # The files the run added, changed or deleted in its folder (trace.produced_files);
+    # absent for a run whose folder could not be read, e.g. the agent failed first.
+    produced: dict[tuple[str, int], ProducedFiles] = field(default_factory=dict)
+    # The tools it called, in order, each by name, program and file (trace.tool_sequence);
+    # absent if its agent gave none.
+    tool_sequences: dict[tuple[str, int], list[str]] = field(default_factory=dict)
     # Tries that infrastructure failed and that were made again (runner.md 2.8), in plan
     # order. Not in `tests`: their cost is the evaluation's, not the skill's.
     retries: list[RetriedAttempt] = field(default_factory=list)
@@ -315,8 +328,12 @@ def run_tasks(skill: Skill, tasks: list[Task], agent: Agent, *,
             result.errors.append(_error(planned.label, outcome.refusal))
             continue
         result.tests.append(outcome.test)
-        if outcome.transcript and planned.variant is Variant.WITH_SKILL:
-            result.transcripts[(planned.task.task_id, planned.n)] = outcome.transcript
+        if planned.variant is Variant.WITH_SKILL:
+            key = (planned.task.task_id, planned.n)
+            if outcome.produced is not None:
+                result.produced[key] = outcome.produced
+            if outcome.tools is not None:
+                result.tool_sequences[key] = outcome.tools
 
     if pool.llm is not None:
         result.judge_model = pool.llm.judge_model
@@ -357,11 +374,12 @@ class _Planned:
 
 @dataclass
 class _Outcome:
-    """What one planned run gave: a result and its transcript, or an error. `judged` and
-    `refusal` are _run_once's."""
+    """What one planned run gave: a result and what the run did (`produced`, `tools`), or
+    an error. `judged` and `refusal` are _run_once's."""
 
     test: TestResult | None = None
-    transcript: str = ""
+    produced: ProducedFiles | None = None
+    tools: list[str] | None = None
     error: str = ""
     judged: bool = False
     refusal: JudgeRefused | None = None
@@ -418,7 +436,7 @@ def _attempt(planned: _Planned, skill: Skill, agent: Agent, pool: _Judges,
                             retries=retries)
         start = time.monotonic()
         try:
-            test, transcript, judged, refusal = _run_once(
+            test, did, judged, refusal = _run_once(
                 skill, planned.task, planned.variant, planned.n, agent, pool, config,
                 run_dir, folder)
         # JudgeError also covers a workspace that could not be made, or Docker failing.
@@ -458,8 +476,8 @@ def _attempt(planned: _Planned, skill: Skill, agent: Agent, pool: _Judges,
                          clean(skill.name, MAX_REASON_CHARS), exc_info=True)
             return _Outcome(error=clean(f"{label}: {type(e).__name__}", MAX_REASON_CHARS))
         backoff.succeeded()
-        return _Outcome(test=test, transcript=transcript, judged=judged, refusal=refusal,
-                        retries=retries)
+        return _Outcome(test=test, produced=did.produced, tools=did.tools, judged=judged,
+                        refusal=refusal, retries=retries)
 
 
 def _retried(planned: _Planned, attempt: int, error: Exception, seconds: float,
@@ -524,14 +542,16 @@ def _run_parallel(todo: list[int], workers: int, attempt: Callable[[int], _Outco
 def _run_once(skill: Skill, task: Task, variant: Variant, n: int, agent: Agent,
               pool: _Judges, config: EvaluationConfig,
               run_dir: Path, folder: str,
-              ) -> tuple[TestResult, str, bool, JudgeRefused | None]:
+              ) -> tuple[TestResult, _Did, bool, JudgeRefused | None]:
     """One session in a fresh workspace, judged against every check of the task. Returns
-    the result, the agent's transcript ("" if it gave none), whether the judges gave the
-    result's verdict, and the provider's refusal if the LLM judge met one."""
+    the result, what a with_skill run did (_Did, empty for a baseline run), whether the
+    judges gave the result's verdict, and the provider's refusal if the LLM judge met one."""
     workspace = pool.open(task.fixtures)
     left_out: list[str] = []
     run, failure = AgentRun(output=""), ""
     judged, refusal = False, None
+    did = _Did()
+    capture = variant is Variant.WITH_SKILL  # robustness scores with_skill runs only
     try:
         if variant is Variant.WITH_SKILL:
             # Before the clock: copying is not the agent's time.
@@ -550,19 +570,26 @@ def _run_once(skill: Skill, task: Task, variant: Variant, n: int, agent: Agent,
                     raise
                 failure = f"agent failed: {type(e).__name__}: {e}"
         seconds = time.monotonic() - start
+        if capture and not failure and run.tool_sequence is not None:
+            # Paths in the run's folder are compared relative to it (trace._relative).
+            did = _Did(tools=tool_sequence(run.tool_sequence,
+                                           root=getattr(workspace, "root", "") or ""))
 
         if failure:
             verdict = _failed(failure)
         else:
             try:
-                verdict, judged = _judge(task, run, workspace, pool)
+                verdict, judged, produced = _judge(task, run, workspace, pool, capture)
+                did = _Did(produced=produced, tools=did.tools)
             # The judge reads what the run wrote, so a run must not be able to leave
             # itself unscored through it.
             except JudgeNoVerdict as e:
                 verdict = _failed(f"the run could not be judged: {e}")
+                did = _Did(produced=getattr(e, _PRODUCED, None), tools=did.tools)
             except JudgeRefused as e:
                 refusal = e
                 verdict = _failed(f"the judge's provider refused to judge this run: {e}")
+                did = _Did(produced=getattr(e, _PRODUCED, None), tools=did.tools)
             except (JudgeError, JudgeUnavailable) as e:
                 setattr(e, _SESSION, run)  # the session's cost, for a failed try's record
                 raise
@@ -591,7 +618,16 @@ def _run_once(skill: Skill, task: Task, variant: Variant, n: int, agent: Agent,
         output=_truncate(run.output, config.output_max_chars, log),
         evidence=verdict.evidence,
     )
-    return test, run.transcript, judged, refusal
+    return test, did, judged, refusal
+
+
+@dataclass(frozen=True)
+class _Did:
+    """What one with_skill run did, for robustness (RunnerResult.produced and
+    .tool_sequences); None where it is not known."""
+
+    produced: ProducedFiles | None = None
+    tools: list[str] | None = None
 
 
 def _metrics(run: AgentRun, seconds: float) -> Metrics:
@@ -651,33 +687,52 @@ def _put_skill(skill: Skill, workspace: Workspace) -> list[str]:
     return left_out
 
 
-def _judge(task: Task, run: AgentRun, workspace: Workspace,
-           pool: _Judges) -> tuple[Verdict, bool]:
+def _judge(task: Task, run: AgentRun, workspace: Workspace, pool: _Judges,
+           capture: bool = False) -> tuple[Verdict, bool, ProducedFiles | None]:
     """Every check of the task on the run. The judges read a copy of the workspace's
     folder, made once, before any check runs; `exit_code` commands run in the workspace
     itself, where the agent ran. A run that broke its workspace fails: it is not left
     out, or a skill could leave itself unscored. Also returns whether the verdict is the
-    judges' own, rather than such a failure."""
+    judges' own, rather than such a failure, and, when `capture`, the files the run
+    produced (trace.produced_files), read from that copy before any check runs."""
     workdir = Path(tempfile.mkdtemp(prefix=f"metaskill-{task.task_id}-"))
+    produced = None
     try:
         workspace.export(workdir)
+        if capture:
+            produced = _produced(task, workdir)
         output = RunOutput(text=run.output, workdir=workdir)
         pool.workspace = workspace
-        return _combine(_verdicts(task, output, pool)), True
+        return _combine(_verdicts(task, output, pool)), True, produced
     except RunFailed as e:
-        return _failed(str(e)), False
-    except (JudgeError, JudgeUnavailable):
-        raise  # the judge or Docker, not the run: an error, as before
+        return _failed(str(e)), False, produced
+    except (JudgeError, JudgeUnavailable) as e:
+        # The judge or Docker, not the run: an error, as before. A run the judge gave no
+        # verdict on, or refused, is still a failed result, so its files go with it.
+        setattr(e, _PRODUCED, produced)
+        raise
     except Exception as e:
         # Anything else came from judging what the run left behind (its files, links or
         # output), so it is the run's doing: it fails rather than escaping, which would
         # drop the whole skill from the evaluation. Logged in full, as it may be our bug.
         _log.warning("metaskill: a check of task %s raised while judging a run", task.task_id,
                      exc_info=True)
-        return _failed(f"the run's result could not be judged ({type(e).__name__})"), False
+        return (_failed(f"the run's result could not be judged ({type(e).__name__})"),
+                False, produced)
     finally:
         pool.workspace = None
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _produced(task: Task, workdir: Path) -> ProducedFiles | None:
+    """The files the run produced, or None if they could not be read: robustness then
+    compares the run's reply instead. Never raises, as it is not part of the verdict."""
+    try:
+        return produced_files(workdir, task.fixtures)
+    except Exception:
+        _log.warning("metaskill: the files a run of task %s produced could not be read",
+                     task.task_id, exc_info=True)
+        return None
 
 
 def _verdicts(task: Task, output: RunOutput, pool: _Judges) -> list[Verdict]:

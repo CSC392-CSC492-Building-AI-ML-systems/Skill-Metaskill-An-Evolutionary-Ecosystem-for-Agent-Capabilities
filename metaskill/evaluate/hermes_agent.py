@@ -701,6 +701,17 @@ def _read_result(path: Path) -> dict[str, Any]:
     return result
 
 
+def _tool_sequence(value: Any) -> list[tuple[str, str]] | None:
+    """The child's tool_sequence, [[name, arguments], ...], or None if it gave none or
+    gave something else: robustness then compares call counts, never a guess."""
+    if not isinstance(value, list):
+        return None
+    if not all(isinstance(c, list) and len(c) == 2 and all(isinstance(x, str) for x in c)
+               for c in value):
+        return None
+    return [(name, arguments) for name, arguments in value]
+
+
 def _agent_run(result: dict[str, Any]) -> AgentRun:
     status = result.get("status")
     if status == "setup_error":
@@ -723,4 +734,5 @@ def _agent_run(result: dict[str, Any]) -> AgentRun:
     tool_calls, seconds = result.get("tool_calls"), result.get("seconds")
     return dataclasses.replace(
         run, tool_calls=tool_calls if isinstance(tool_calls, int) else None,
+        tool_sequence=_tool_sequence(result.get("tool_sequence")),
         seconds=float(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else None)
