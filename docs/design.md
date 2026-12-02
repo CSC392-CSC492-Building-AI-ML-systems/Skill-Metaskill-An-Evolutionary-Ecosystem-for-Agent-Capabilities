@@ -158,6 +158,12 @@ For a skill with known configuration values, generalization should replace those
 
 Re-generalizing an unchanged personalized skill should yield a compatible placeholder/configuration template. This is a consistency check, not proof that every type of user-specific value was found. Where safely runnable fixtures exist, compare original and personalized skill outputs on the same inputs; only claim consistency for the tested cases.
 
+Decisions in v1 (`tests/test_round_trip.py`):
+
+- **Compatible means identical:** the re-generalized `config.schema.json`, `config.example.json` and `generalized-skill/` files are byte for byte those of the first run, and the findings have the same locations, rules and placeholders.
+- **Test values are ones the detector recognizes:** a value it misses would not become a placeholder again, failing the test for the wrong reason. Configs are keyed by the field names generalize generates, which depend on context: the same host is `build_host` after `BUILD_HOST=` and `organization_host` in prose. One fixture's values are all replaced automatically; the other's are left for review, and every review is approved with a decisions file.
+- **Runnable fixtures are written for the tests:** a script that only prints, with no network, subprocess or file access, run in isolated mode with an empty environment. Real skill code is never run.
+
 ## 6. Hermes plugin and module layout
 
 ```text
