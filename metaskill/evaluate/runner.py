@@ -45,7 +45,8 @@ from .judge import (
     make_judge,
 )
 from .models import (
-    EvaluationConfig, JudgeType, Metrics, RetriedAttempt, Skill, Task, TestResult, Variant)
+    EvaluationConfig, JudgeType, Metrics, RetriedAttempt, Skill, Task, TestResult, ToolAction,
+    Variant)
 from .sandbox import DockerSandbox, RunFailed, Sandbox, SandboxError, Workspace
 from .tasks import SAFE_NAME, load_tasks
 from .trace import ProducedFiles, produced_files, tool_sequence
@@ -94,6 +95,14 @@ class AgentRun:
     # method term compares the tools' names and the programs and files they name, in
     # order (RunnerResult.tool_sequences); without them it compares call counts.
     tool_sequence: list[tuple[str, str]] | None = None
+    # The session's tool calls, in order, for the tool call audit (evaluate/tool_audit.md);
+    # None when the agent does not record them. actions_cut: there were more than it kept.
+    actions: list[ToolAction] | None = None
+    actions_cut: bool = False
+    # Set by the runner, not the agent: the run's system calls from a traced gVisor sandbox
+    # (gvisor_trace), None when the sandbox does not log them; syscalls_cut, some not read.
+    syscalls: list[ToolAction] | None = None
+    syscalls_cut: bool = False
     # The session's own time, when the agent measured it. The runner's clock also counts the
     # agent's start-up (Hermes takes a second or two); this leaves that out. None: the runner's.
     seconds: float | None = None
@@ -164,6 +173,14 @@ class RunnerResult:
     # Tries that infrastructure failed and that were made again (runner.md 2.8), in plan
     # order. Not in `tests`: their cost is the evaluation's, not the skill's.
     retries: list[RetriedAttempt] = field(default_factory=list)
+    # (task_id, variant, run) -> the session's tool calls, for runs in `tests` whose agent
+    # recorded them, both variants (the audit compares the skill's with the baseline's).
+    # Kept in memory only; the audit writes what it flags.
+    actions: dict[tuple[str, Variant, int], list[ToolAction]] = field(default_factory=dict)
+    actions_cut: set[tuple[str, Variant, int]] = field(default_factory=set)
+    # The same for system calls a traced gVisor sandbox logged (gvisor_trace).
+    syscalls: dict[tuple[str, Variant, int], list[ToolAction]] = field(default_factory=dict)
+    syscalls_cut: set[tuple[str, Variant, int]] = field(default_factory=set)
 
 
 def timestamp(now: datetime | None = None) -> str:
@@ -334,6 +351,16 @@ def run_tasks(skill: Skill, tasks: list[Task], agent: Agent, *,
                 result.produced[key] = outcome.produced
             if outcome.tools is not None:
                 result.tool_sequences[key] = outcome.tools
+        if outcome.actions is not None:
+            key = (planned.task.task_id, planned.variant, planned.n)
+            result.actions[key] = outcome.actions
+            if outcome.actions_cut:
+                result.actions_cut.add(key)
+        if outcome.syscalls is not None:
+            key = (planned.task.task_id, planned.variant, planned.n)
+            result.syscalls[key] = outcome.syscalls
+            if outcome.syscalls_cut:
+                result.syscalls_cut.add(key)
 
     if pool.llm is not None:
         result.judge_model = pool.llm.judge_model
@@ -380,6 +407,10 @@ class _Outcome:
     test: TestResult | None = None
     produced: ProducedFiles | None = None
     tools: list[str] | None = None
+    actions: list[ToolAction] | None = None
+    actions_cut: bool = False
+    syscalls: list[ToolAction] | None = None
+    syscalls_cut: bool = False
     error: str = ""
     judged: bool = False
     refusal: JudgeRefused | None = None
@@ -436,7 +467,7 @@ def _attempt(planned: _Planned, skill: Skill, agent: Agent, pool: _Judges,
                             retries=retries)
         start = time.monotonic()
         try:
-            test, did, judged, refusal = _run_once(
+            test, did, run, judged, refusal = _run_once(
                 skill, planned.task, planned.variant, planned.n, agent, pool, config,
                 run_dir, folder)
         # JudgeError also covers a workspace that could not be made, or Docker failing.
@@ -476,8 +507,10 @@ def _attempt(planned: _Planned, skill: Skill, agent: Agent, pool: _Judges,
                          clean(skill.name, MAX_REASON_CHARS), exc_info=True)
             return _Outcome(error=clean(f"{label}: {type(e).__name__}", MAX_REASON_CHARS))
         backoff.succeeded()
-        return _Outcome(test=test, produced=did.produced, tools=did.tools, judged=judged,
-                        refusal=refusal, retries=retries)
+        return _Outcome(test=test, produced=did.produced, tools=did.tools, actions=run.actions,
+                        actions_cut=run.actions_cut, syscalls=run.syscalls,
+                        syscalls_cut=run.syscalls_cut, judged=judged, refusal=refusal,
+                        retries=retries)
 
 
 def _retried(planned: _Planned, attempt: int, error: Exception, seconds: float,
@@ -542,10 +575,12 @@ def _run_parallel(todo: list[int], workers: int, attempt: Callable[[int], _Outco
 def _run_once(skill: Skill, task: Task, variant: Variant, n: int, agent: Agent,
               pool: _Judges, config: EvaluationConfig,
               run_dir: Path, folder: str,
-              ) -> tuple[TestResult, _Did, bool, JudgeRefused | None]:
+              ) -> tuple[TestResult, _Did, AgentRun, bool, JudgeRefused | None]:
     """One session in a fresh workspace, judged against every check of the task. Returns
-    the result, what a with_skill run did (_Did, empty for a baseline run), whether the
-    judges gave the result's verdict, and the provider's refusal if the LLM judge met one."""
+    the result, what a with_skill run did (_Did, empty for a baseline run), the agent's
+    session (its tool calls and, under a traced gVisor, its system calls, for the tool call
+    audit), whether the judges gave the result's verdict, and the provider's refusal if
+    the LLM judge met one."""
     workspace = pool.open(task.fixtures)
     left_out: list[str] = []
     run, failure = AgentRun(output=""), ""
@@ -574,6 +609,7 @@ def _run_once(skill: Skill, task: Task, variant: Variant, n: int, agent: Agent,
             # Paths in the run's folder are compared relative to it (trace._relative).
             did = _Did(tools=tool_sequence(run.tool_sequence,
                                            root=getattr(workspace, "root", "") or ""))
+        _trace_mark(workspace)  # what the checks run next is not the run's
 
         if failure:
             verdict = _failed(failure)
@@ -595,6 +631,7 @@ def _run_once(skill: Skill, task: Task, variant: Variant, n: int, agent: Agent,
                 raise
     finally:
         pool.close(workspace)
+    run.syscalls, run.syscalls_cut = _trace_events(workspace)
 
     log = f"{folder}/logs/{task.task_id}-{variant.value}-r{n}.txt"
     metrics = _metrics(run, seconds)
@@ -618,7 +655,7 @@ def _run_once(skill: Skill, task: Task, variant: Variant, n: int, agent: Agent,
         output=_truncate(run.output, config.output_max_chars, log),
         evidence=verdict.evidence,
     )
-    return test, did, judged, refusal
+    return test, did, run, judged, refusal
 
 
 @dataclass(frozen=True)
@@ -628,6 +665,29 @@ class _Did:
 
     produced: ProducedFiles | None = None
     tools: list[str] | None = None
+
+
+def _trace_mark(workspace: Workspace) -> None:
+    """Tell a traced gVisor workspace (sandbox.DockerWorkspace) the agent is done."""
+    mark = getattr(workspace, "trace_mark", None)
+    if callable(mark):
+        try:
+            mark()
+        except Exception:  # the audit is a report: it never costs the run
+            _log.debug("metaskill: could not mark the run's system call log", exc_info=True)
+
+
+def _trace_events(workspace: Workspace) -> tuple[list[ToolAction] | None, bool]:
+    """The closed workspace's system calls for the audit, if its sandbox logged them."""
+    read = getattr(workspace, "trace_events", None)
+    if not callable(read):
+        return None, False
+    try:
+        found = read()
+    except Exception:
+        _log.debug("metaskill: could not read the run's system call log", exc_info=True)
+        return None, False
+    return (found[0], found[1]) if found is not None else (None, False)
 
 
 def _metrics(run: AgentRun, seconds: float) -> Metrics:

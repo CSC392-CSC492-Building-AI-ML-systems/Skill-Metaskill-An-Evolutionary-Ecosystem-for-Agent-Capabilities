@@ -181,6 +181,32 @@ Also `--cap-drop ALL`, `no-new-privileges`, limits on memory (512 MB, with no sw
 
 Only the agent's actions are in the sandbox: its model calls stay on this machine (2.2).
 
+#### gVisor (optional)
+
+With [gVisor](https://gvisor.dev) registered as a Docker runtime, every run's container runs on gVisor's kernel in user space (`--runtime runsc`), so code the run starts never talks to this machine's kernel directly. Every flag in the table above stays as it is. `DockerSandbox.runtime()` asks `docker info` once which runtimes Docker has (`sandbox.choose_runtime`):
+
+| `METASKILL_SANDBOX_RUNTIME` | Uses |
+|---|---|
+| `auto` (default) | gVisor when Docker has a runtime whose program is `runsc`, preferring one that logs system calls; otherwise Docker's default (`runc`) |
+| `gvisor` | gVisor; with none, `unavailable()` says so and no run starts |
+| `runc` | Docker's default, even when gVisor is there |
+
+The report header records which ran (`sandbox_runtime`: `runc`, `gvisor` or `gvisor (traced)`): a run under gVisor can behave differently, so compare runs only on the same runtime. gVisor is Linux only. On Windows it runs in a WSL2 distro that runs Docker Engine itself, not under Docker Desktop.
+
+**Traced**: a gVisor runtime registered with `--strace` and a log folder per sandbox (`--debug-log=<folder>/%ID%/`, the folder named by the container's ID and nothing else) lets the tool call audit read each run's system calls ([tool_audit.md](tool_audit.md) 5). The workspace notes how far the log has got when the agent finishes (`trace_mark`), so the checks' own commands are not read, and reads it after the container is removed (`trace_events`), at most 32 MB per run. A log that cannot be read leaves the run unchecked; it never fails it.
+
+Set up, once (needs root):
+
+```bash
+# gVisor from its apt repository: https://gvisor.dev/docs/user_guide/install
+sudo runsc install                    # the plain runtime, `runsc`
+sudo runsc install --runtime runsc-trace -- --strace --strace-syscalls=execve,execveat,open,openat,creat,connect --debug-log=/var/log/runsc/%ID%/
+sudo systemctl restart docker
+docker info --format '{{json .Runtimes}}'    # both should be listed
+```
+
+The logs stay in `/var/log/runsc/` (gVisor writes them as root, so metaskill cannot remove them) and hold the commands runs made; clear the folder now and then.
+
 ### 2.7 Parallel runs
 
 A run takes about 21 s (measured on Windows with Docker Desktop: ~12 s agent session, ~5 s LLM judge, ~3.5 s Hermes start-up, under 1 s of Docker), and each already has its own container and Hermes process, so a skill's runs are independent: `run_tasks` runs up to `config.max_parallel_runs` (default 16, the most allowed) of them at once, on threads. Skills of one `rank` call still run one after another.

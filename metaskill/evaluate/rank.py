@@ -269,6 +269,12 @@ def _notes(entry: RankedSkill, mixed: bool, say_unranked: bool = True) -> list[s
     if critical:
         where = ", ".join(clean(f.location, MAX_TEXT_CHARS) for f in critical)
         notes.append(f"{len(critical)} CRITICAL safety finding(s) at {where}.")
+    # Tool calls only the skill's runs made: the baseline's are the task's doing.
+    led = sorted({f.category for f in (result.tool_audit.flags if result.tool_audit else [])
+                  if not f.baseline_runs})
+    if led:
+        notes.append(f"With the skill, the agent made tool calls the baseline did not "
+                     f"({', '.join(led)}); not scored, see the report's tool calls.")
     return notes
 
 
@@ -390,6 +396,7 @@ def markdown(meta: ReportMeta, ranking: Ranking) -> str:
         f"- Clarity rubric version: {_md(meta.clarity_rubric_version) or 'unknown'}",
         f"- Overall formula version: {_md(meta.overall_version) or 'unknown'}",
         f"- Robustness formula version: {_md(meta.robustness_version) or 'unknown'}",
+        *([f"- Sandbox runtime: {_md(meta.sandbox_runtime)}"] if meta.sandbox_runtime else []),
         "", table(ranking),
     ]
     if meta.plan_id:
@@ -436,7 +443,37 @@ def _details(entry: RankedSkill, runs_per_task: int) -> list[str]:
             f"{_md(w.message)} Target: {_md(w.target)}, on this machine {_md(w.resolved)}, "
             f"at {_md(w.location)}. Why: {_md(', '.join(w.reasons))}"
             for w in result.local_warnings]),
+        *_tool_audit(result),
     ]
+
+
+def _tool_audit(result: SkillResult) -> list[str]:
+    """What the agent tried with its tools in the skill's runs (evaluate/tool_audit.md):
+    never scored, so it says so. Absent when no run recorded its tool calls."""
+    audit = result.tool_audit
+    if audit is None:
+        return []
+    lines = ["", "### Tool calls (report only, not scored)", "",
+             f"Checked {audit.calls_checked} tool call(s) in {audit.runs_checked} run(s) with "
+             "the skill. The sandbox blocks the network and keeps this machine out, so a "
+             "flag is an attempt, not something that happened."]
+    if audit.runs_cut:
+        lines.append(f"{audit.runs_cut} run(s) made more calls than were kept; their later "
+                     "calls were not checked.")
+    if audit.syscall_runs_checked:
+        lines.append(f"gVisor logged the system calls of {audit.syscall_runs_checked} of "
+                     "those runs, so what actually ran was checked too (flags marked "
+                     "\"ran\").")
+        if audit.syscall_runs_cut:
+            lines.append(f"{audit.syscall_runs_cut} run(s) logged more than was read.")
+    if not audit.flags:
+        return [*lines, "", "Nothing flagged."]
+    return [*lines, "", *(
+        f"- {_md(f.category)} ({_md(f.rule)}"
+        f"{', ran' if f.source == 'syscall' else ''}) on {_md(f.task_id)}: {_md(f.message)} "
+        f"First {'system call' if f.source == 'syscall' else 'call'} ({_md(f.tool)}): "
+        f"{_md(f.quote)}"
+        for f in audit.flags)]
 
 
 MAX_LISTED_FAILURES = 10  # failed runs named in a skill's task section; the log has the rest

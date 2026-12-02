@@ -34,12 +34,13 @@ from pathlib import Path
 from typing import Any
 
 from .judge import JudgeError, clean
-from .models import DEFAULT_AGENT_MAX_ITERATIONS, DEFAULT_AGENT_TIMEOUT, Skill
+from .models import DEFAULT_AGENT_MAX_ITERATIONS, DEFAULT_AGENT_TIMEOUT, Skill, ToolAction
 from .runner import AgentRun, Workspace, agent_run_from_hermes_usage, copied
 from .sandbox import SKILL_DIR
 
 CHILD = Path(__file__).with_name("hermes_child.py")
-PROTOCOL = 1  # hermes_child.PROTOCOL
+PROTOCOL = 2  # hermes_child.PROTOCOL
+MAX_ACTIONS = 500  # hermes_child.MAX_ACTIONS: what a result holds at most
 # How `hermes --print-runtime-command`'s bootstrap ends; replaced to run the child instead.
 _HERMES_MAIN = "runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)"
 _STDERR_TAIL = 1500
@@ -710,6 +711,21 @@ def _tool_sequence(value: Any) -> list[tuple[str, str]] | None:
                for c in value):
         return None
     return [(name, arguments) for name, arguments in value]
+def _actions(raw: Any) -> list[ToolAction] | None:
+    """The session's tool calls from the child's result (hermes_child.tool_actions); None
+    when it gave none in a readable shape, so the audit says the run was not checked rather
+    than that it made no call."""
+    if not isinstance(raw, list):
+        return None
+    actions = []
+    for item in raw[:MAX_ACTIONS]:
+        if not isinstance(item, dict):
+            return None
+        name, arguments = item.get("name"), item.get("arguments")
+        if not isinstance(name, str) or not isinstance(arguments, str):
+            return None
+        actions.append(ToolAction(name=name, arguments=arguments))
+    return actions
 
 
 def _agent_run(result: dict[str, Any]) -> AgentRun:
@@ -735,4 +751,5 @@ def _agent_run(result: dict[str, Any]) -> AgentRun:
     return dataclasses.replace(
         run, tool_calls=tool_calls if isinstance(tool_calls, int) else None,
         tool_sequence=_tool_sequence(result.get("tool_sequence")),
+        actions=_actions(result.get("actions")), actions_cut=result.get("actions_cut") is True,
         seconds=float(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else None)
