@@ -254,6 +254,16 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
                 decisions_path: str | Path | None, limits: dict[str, int]) -> dict:
     resolved, output = _check_paths(source, output)
     inventory = load_inventory(resolved, **limits)
+    # Refuse before detectors or staging: a skipped entry point cannot yield a
+    # usable skill, even when supporting files remain in the inventory.
+    skipped_skill = next((item for item in inventory.skipped
+                          if item.path.casefold() == "skill.md"), None)
+    if skipped_skill is not None:
+        raise GeneralizeError(
+            f"SKILL.md was not included in the source inventory ({skipped_skill.reason.value}); "
+            "no output was written")
+    if not inventory.files:
+        raise GeneralizeError("no readable supported source files to generalize; no output was written")
 
     findings: list[Finding] = []
     claimed: dict[str, list[Span]] = {}
