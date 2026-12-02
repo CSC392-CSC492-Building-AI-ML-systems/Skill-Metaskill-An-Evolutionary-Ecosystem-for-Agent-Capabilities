@@ -38,7 +38,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .judge import _NUMBERED_NOTE, _array, _items, _object, _render, locate
+from .judge import _NUMBERED_NOTE, _array, _is_int, _items, _object, _read_sources, _render, locate
 from .models import Skill
 from ..generalize import generalize_skill
 
@@ -203,6 +203,9 @@ ISSUE_KEY_GENERIC = {"PROJ", "ABC", "KEY", "TEST", "DEMO", "ISSUE", "JIRA", "TIC
                      "TASK", "BUG", "PR", "ID", "UTF", "ISO", "RFC", "CVE", "SHA", "MD"}
 EXAMPLE_LINE = re.compile(r"\be\.g\.|for example|for instance|\bexample\b|\bsample\b|\bplaceholder\b|\bsuch as\b", re.I)
 STRONG = ("tenant", "internal host", "bucket")  # count from code alone; other classes need the model too
+# Code scans every file of the generalized skill for shapes, not only what fits in the judge's budget: a value past
+# the budget still counts. Files over this are not read (a skill is text; this only bounds untrusted input).
+MAX_SCAN_BYTES = 8 * 1024 * 1024
 
 
 def code_candidates(sources: dict[str, str]) -> dict[str, tuple[str, str]]:
@@ -221,8 +224,9 @@ def code_candidates(sources: dict[str, str]) -> dict[str, tuple[str, str]]:
                 pats.append((CHANNEL, "channel"))
             for pat, cls in pats:
                 for m in pat.finditer(line):
-                    if not EXAMPLE.search(m.group(0)):
-                        found.setdefault(m.group(0), (cls, shown))
+                    value = m.group(0).rstrip(".-_")  # not the full stop that ends a sentence
+                    if not EXAMPLE.search(value):
+                        found.setdefault(value, (cls, shown))
             for m in re.finditer(r"\b(?:Africa|America|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[A-Z][A-Za-z_]+\b",
                                  line):
                 found.setdefault(m.group(0), ("time zone", shown))
@@ -237,29 +241,54 @@ def code_candidates(sources: dict[str, str]) -> dict[str, tuple[str, str]]:
     return found
 
 
-def real_replacements(root: Path, report: Path) -> list[tuple[str, str, str, str]]:
-    """(category, value, line with the value masked, path:line) for each distinct value generalize replaced that looks
-    like one user's own: not filler, not in a test file, not on an example email domain, and for
-    credentials only a literal that could be a real secret."""
-    seen = set()
-    for f in json.loads(Path(report).read_text(encoding="utf-8"))["findings"]:
-        if f["status"] != "replaced" or TEST_FILE.search(f["file"]):
+def real_replacements(root: Path, report: Path) -> list[dict[str, Any]]:
+    """Each distinct value generalize replaced that looks like one user's own, as {category, token, masked, where,
+    places}: not filler, not in a test file, not on an example email domain, and for credentials only a literal that
+    could be a real secret. A value repeated in the skill is one setting to move out, so it is listed once: `where`
+    is its first place (path:line) and `places` all of them. `masked` is the first place's line with every value
+    generalize found on it replaced by its category, not only this one: it is sent to the judge."""
+    findings = json.loads(Path(report).read_text(encoding="utf-8"))["findings"]
+    lines: dict[tuple[str, int], str] = {}
+    tokens: dict[tuple[str, int], list[tuple[str, str]]] = {}  # every value generalize found on each line
+    for f in findings:
+        place = (f["file"], f["line"])
+        if place not in lines:
+            try:
+                lines[place] = (Path(root) / f["file"]).read_text(encoding="utf-8").splitlines()[f["line"] - 1]
+            except (OSError, IndexError, UnicodeDecodeError):
+                lines[place] = ""
+        line = lines[place]
+        token = re.split(r"[\s'\"`,;)\]]", line[max(0, f["column"] - 1):] + " ", maxsplit=1)[0] if line else ""
+        if token:
+            tokens.setdefault(place, []).append((token, f["category"]))
+        f["_token"] = token
+
+    def masked(place: tuple[str, int]) -> str:
+        line = lines[place]
+        for token, category in sorted(tokens.get(place, ()), key=lambda t: -len(t[0])):
+            line = line.replace(token, f"[{category}]")
+        return line.strip()[:200]
+
+    kept: dict[tuple[str, str], dict[str, Any]] = {}
+    for f in findings:
+        token = f["_token"]
+        if f["status"] != "replaced" or TEST_FILE.search(f["file"]) or not token:
             continue
-        try:
-            line = (Path(root) / f["file"]).read_text(encoding="utf-8").splitlines()[f["line"] - 1]
-        except (OSError, IndexError, UnicodeDecodeError):
-            continue
-        token = re.split(r"[\s'\"`,;)\]]", line[max(0, f["column"] - 1):] + " ", maxsplit=1)[0]
-        if not token or FILLER.search(token) or EXAMPLE.search(token):
+        if FILLER.search(token) or EXAMPLE.search(token):
             continue
         m = EMAIL.search(token)
         if f["category"] == "email" and (not m or EXAMPLE_EMAIL_DOMAINS.search(m.group(1))):
             continue
         if f["category"] == "credential" and not looks_like_secret(token.split("=")[-1].strip("\"'")):
             continue
-        masked = line.replace(token, f"[{f['category']}]").strip()[:200]
-        seen.add((f["category"], token, masked, f"{f['file']}:{f['line']}"))
-    return sorted(seen)
+        place = f"{f['file']}:{f['line']}"
+        entry = kept.get((f["category"], token))
+        if entry is None:
+            kept[(f["category"], token)] = {"category": f["category"], "token": token,
+                                            "masked": masked((f["file"], f["line"])), "where": place, "places": [place]}
+        elif place not in entry["places"]:
+            entry["places"].append(place)
+    return sorted(kept.values(), key=lambda e: (e["category"], e["token"]))
 
 
 # --- Scoring ------------------------------------------------------------------------------------------
@@ -273,25 +302,48 @@ def where(sources: dict[str, str], value: str) -> str:
     return ""
 
 
+def _same(value: str) -> str:
+    """A candidate as compared with the others: `s3://Bucket.` and `s3://bucket` are one value."""
+    return value.strip().rstrip(".,;:!?/)'\"`").lower()
+
+
+def _labels(answer: dict[str, Any], count: int) -> dict[int, str] | None:
+    """The final question's label for each candidate 1..count, or None unless every candidate has exactly one
+    usable label: a missing, repeated, out-of-range or unknown answer is not read as `other`."""
+    labels: dict[int, str] = {}
+    for a in _items(answer, "items"):
+        item, label = a.get("item"), a.get("label")
+        if not _is_int(item) or not 1 <= item <= count or item in labels or label not in ("own", "other"):
+            return None
+        labels[item] = label
+    return labels if len(labels) == count else None
+
+
 def score(skill: Skill, judge: Any) -> dict[str, Any]:
     """Separation for one skill. `judge` is a metaskill.evaluate.judge.Judge (ask, _material).
 
     Returns `separation` (band of `count`), `count`, `counted`, `others` (judged not the organization's own)
-    and `review` (flagged, not countable), each a list of {value, class, source, where}; or `error`.
-    Generalize's credentials and phone numbers appear as `[credential #n]`: their values are never returned
-    or sent."""
+    and `review` (flagged, not countable), each a list of {value, class, source, where, places}; and `left_out`, the
+    files the judge did not see whole (the budget, Judge.max_chars), which code still scanned. Or `error`, also when
+    the judge does not label every candidate once, twice in a row. Generalize's credentials and phone numbers appear
+    as `[credential #n]`: their values are never returned or sent. A value counts once however often it appears."""
     tmp = Path(tempfile.mkdtemp())
     try:
         result = generalize_skill(skill.path, output_path=tmp / "g")
         if result.get("status") == "error":
             return {"separation": None, "error": "generalize: " + str(result.get("error", ""))[:120]}
         replacements = real_replacements(skill.path, tmp / "g" / "findings.json")
-        sources, _ = judge._material(Skill.load(tmp / "g" / "generalized-skill"))
+        generalized = Skill.load(tmp / "g" / "generalized-skill")
+        sources, left_out = judge._material(generalized)
         sources = {p: t for p, t in sources.items() if p != "config.json"}
+        everything, unread = _read_sources(generalized, max_bytes=MAX_SCAN_BYTES)
+        everything = {p: t for p, t in everything.items() if p != "config.json"}
+        left_out = sorted(set(left_out) | set(unread))
         data = judge.ask(f"{INSTRUCTIONS}{_NUMBERED_NOTE}", _render(sources), SCHEMA, "rate")
         names = {str(x.get("name", "")).strip("`") for x in _items(data, "settings") if locate(sources, x.get("quote"))}
         review: list[dict[str, str]] = []
         cands: dict[str, tuple[str, str, str]] = {}
+        known: dict[str, str] = {}  # each candidate by _same, so one value spelt two ways is asked about once
         at: dict[str, str] = {}  # where each candidate is
         for f in _items(data, "fixed"):
             v, k, q = str(f.get("value", "")).strip(), f.get("kind"), str(f.get("quote", ""))
@@ -299,24 +351,31 @@ def score(skill: Skill, judge: Any) -> dict[str, Any]:
                     or only_in_tests(sources, v) or only_in_credits(sources, v)):
                 continue
             cls = counts(v, k, q)
-            if cls:
-                cands.setdefault(v, (cls, q.strip()[:200], "model"))
+            if cls and _same(v) not in known:
+                known[_same(v)] = v
+                cands[v] = (cls, q.strip()[:200], "model")
+            elif cls:
+                continue
             else:
-                review.append({"value": v, "class": str(k), "source": "model", "where": where(sources, v)})
+                review.append({"value": v, "class": str(k), "source": "model", "where": where(everything, v)})
         direct = []
-        for category, token, masked, found_at in replacements:
-            if category not in ("credential", "phone"):
+        places: dict[str, list[str]] = {}  # every place of a value generalize replaced, by value or stand-in
+        for r in replacements:
+            if r["category"] not in ("credential", "phone"):
                 # emails, paths, hosts, repositories
-                direct.append({"value": token, "class": category, "source": "generalize", "where": found_at})
+                direct.append({"value": r["token"], "class": r["category"], "source": "generalize",
+                               "where": r["where"], "places": r["places"]})
                 continue
             # Keyed by a stand-in: the value is never put in the question.
-            stand_in = f"[{category} #{len(cands) + 1}]"
-            cands.setdefault(stand_in, (f"replaced by generalize: {category}", masked, "generalize"))
-            at[stand_in] = found_at
-        for v, (cls, line) in code_candidates(sources).items():
-            if v in cands:
-                cands[v] = (cands[v][0], cands[v][1], "both")
+            stand_in = f"[{r['category']} #{len(cands) + 1}]"
+            cands.setdefault(stand_in, (f"replaced by generalize: {r['category']}", r["masked"], "generalize"))
+            at[stand_in], places[stand_in] = r["where"], r["places"]
+        for v, (cls, line) in code_candidates(everything).items():
+            if _same(v) in known:
+                first = known[_same(v)]
+                cands[first] = (cands[first][0], cands[first][1], "both")
             elif cls in STRONG:
+                known[_same(v)] = v
                 cands[v] = (cls, line, "code")
         own: list[dict[str, str]] = []
         others: list[dict[str, str]] = []
@@ -325,14 +384,21 @@ def score(skill: Skill, judge: Any) -> dict[str, Any]:
             listed = "\n".join(f"{i}. {v!r} ({cls}) on the line: {line}"
                                for i, (v, (cls, line, _)) in enumerate(items, 1))
             about = f"Skill name: {skill.name}\nSkill description: {getattr(skill, 'description', '')}"
-            answer = judge.ask(FINAL, f"<skill>\n{about}\n</skill>\n<candidates>\n{listed}\n</candidates>\n"
-                                      f"<material>\n{_render(sources)}\n</material>", FINAL_SCHEMA, "rate")
-            labels = {a.get("item"): a.get("label") for a in _items(answer, "items") if isinstance(a.get("item"), int)}
+            material = (f"<skill>\n{about}\n</skill>\n<candidates>\n{listed}\n</candidates>\n"
+                        f"<material>\n{_render(sources)}\n</material>")
+            labels = _labels(judge.ask(FINAL, material, FINAL_SCHEMA, "rate"), len(items))
+            if labels is None:  # asked once more, saying what was wrong
+                again = (f"{FINAL}\n\nYour previous reply did not label every candidate exactly once. Reply with "
+                         f"exactly {len(items)} items, one for each candidate number from 1 to {len(items)}.")
+                labels = _labels(judge.ask(again, material, FINAL_SCHEMA, "rate"), len(items))
+            if labels is None:
+                return {"separation": None, "error": "the judge did not label every candidate once"}
             for i, (v, (cls, _, src)) in enumerate(items, 1):
-                entry = {"value": v, "class": cls, "source": src, "where": at.get(v) or where(sources, v)}
-                (own if labels.get(i) == "own" else others).append(entry)
+                entry = {"value": v, "class": cls, "source": src, "where": at.get(v) or where(everything, v),
+                         "places": places.get(v) or []}
+                (own if labels[i] == "own" else others).append(entry)
         counted = direct + own
         return {"separation": band(len(counted)), "count": len(counted), "counted": counted, "others": others,
-                "review": review}
+                "review": review, "left_out": left_out}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

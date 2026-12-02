@@ -175,17 +175,32 @@ def _separation(skill: Skill, judge: Judge, findings: list[Finding]) -> Dimensio
             dimension=Dimension.CONFIG_CLEANLINESS, value=None, status=Status.ERROR,
             reason="Not scored", detail=f"Separation could not run ({found['error']})", findings=findings)
     for entry in found["counted"]:
+        more = len(entry.get("places") or ()) - 1
+        also = f" It appears in {more} more place{'s' if more != 1 else ''}, counted once." if more > 0 else ""
         findings.append(Finding(
             dimension=Dimension.CONFIG_CLEANLINESS, category="separation", severity=Severity.MEDIUM,
             source="config-separation", rule=_rule(entry["class"]), quote="", location=entry["where"],
             message=f"A {_kind(entry['class'])} written into the skill belongs to the one user or organization "
-                    "it was written for; another user would have to edit the skill to change it."))
+                    "it was written for; another user would have to edit the skill to change it." + also))
     for entry in found["review"]:
         findings.append(Finding(
             dimension=Dimension.CONFIG_CLEANLINESS, category="separation", severity=Severity.INFO,
             source="config-separation", rule="value-to-review", quote="", location=entry["where"],
             message="A name or address the judge thought another user might change; not scored."))
     count = found["count"]
+    left_out = found.get("left_out") or []
+    seen = ""
+    if left_out:
+        shown = ", ".join(left_out[:5]) + (f" and {len(left_out) - 5} more" if len(left_out) > 5 else "")
+        seen = (f" The judge saw only part of the skill (left out: {shown}); code still checked all of it for the "
+                "shapes that count.")
+    if left_out and count == 0:
+        # Nothing found in part of the skill is not a clean skill: no score rather than a 1.0.
+        return DimensionScore(
+            dimension=Dimension.CONFIG_CLEANLINESS, value=None, status=Status.SKIPPED, reason="Not scored",
+            detail="Separation found nothing, but the skill is larger than the judge's budget (judge_max_chars), "
+                   "so a clean score would claim more than was checked." + seen,
+            findings=findings)
     reason = ("Separation: nothing in the skill is one organization's own value." if count == 0 else
               f"Separation: {count} value{'s' if count != 1 else ''} only one organization would use.")
     return DimensionScore(
@@ -194,7 +209,7 @@ def _separation(skill: Skill, judge: Judge, findings: list[Finding]) -> Dimensio
         status=Status.PARTIAL,
         reason=reason,
         detail="Separation only: Documentation, Integrity and Necessary setup need reviewed evidence. "
-               "Organization and person names are listed for review, not scored.",
+               "Organization and person names are listed for review, not scored." + seen,
         findings=findings,
     )
 

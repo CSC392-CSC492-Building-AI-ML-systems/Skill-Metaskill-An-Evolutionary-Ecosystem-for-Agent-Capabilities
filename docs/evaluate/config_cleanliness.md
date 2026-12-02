@@ -86,6 +86,8 @@ reviewed evidence (issue #68). The method and its measurement are in
    values in the skill's test files and example email domains. Its
    credentials and phone numbers go to step 4 with the value masked
    (`password="[credential]"`), so a secret is never sent to the model.
+   Every value `generalize` found on that line is masked, not only the one
+   being asked about.
 2. The judge reads the generalized skill and lists values that belong to the
    one user or organization the skill was written for. Each must come with a
    quote found in the skill.
@@ -93,10 +95,18 @@ reviewed evidence (issue #68). The method and its measurement are in
    shared service (`northwind.atlassian.net`), an internal host, a private-IP
    host, a cloud bucket, a non-example email, a home path naming a user, a
    chat channel, a tracker project key, an ISO currency or IANA time zone.
-   Code also scans the skill for these shapes; a channel, key, currency, time
-   zone or private IP found only by code needs the judge to have flagged it.
+   Code also scans the skill for these shapes, in every file, including any
+   the judge's budget (`judge_max_chars`) left out; a channel, key, currency,
+   time zone or private IP found only by code needs the judge to have flagged
+   it.
 4. One last question per candidate: this organization's own value, or an
-   example, documentation, public or test value? Only "own" counts.
+   example, documentation, public or test value? Only "own" counts. Every
+   candidate needs exactly one `own` or `other` label: a reply with a label
+   missing, repeated or for an unknown candidate is asked for once more, and
+   then the dimension is an error. A missing label is never read as `other`.
+
+A value counts once however many times it appears: it is one setting to move
+out. Its finding gives the first place and says how many more there are.
 
 | Values counted | 0 | 1-2 | 3-5 | 6-10 | more |
 |---|---|---|---|---|---|
@@ -109,6 +119,11 @@ organization and person names, and other values the judge flagged that have
 no countable shape, are `value-to-review` findings (INFO) and never lower the
 score. Findings give the kind and the place, never the value, as for the
 MET-59 findings below.
+
+When the skill is larger than the judge's budget, the detail names the files
+the judge did not see. If nothing was counted then, the dimension is
+`skipped` rather than 1.0: nothing found in part of a skill is not a clean
+skill. Values that were counted still lower the score.
 
 Separation asks `gpt-5.4-mini` itself (`JUDGE_MODEL` in
 `config_cleanliness.py`), whatever `judge_model` is: with `gpt-5.4-nano` the

@@ -27,16 +27,19 @@ class FakeJudge:
     """Answers the flag question with `flags`, and the final question with "own" for every candidate whose
     line or value contains one of `own`. Records everything it was sent."""
 
-    def __init__(self, flags=(), own=()):
-        self.flags, self.own, self.sent = list(flags), list(own), []
+    def __init__(self, flags=(), own=(), budget=100_000, final=()):
+        self.flags, self.own, self.sent, self.budget = list(flags), list(own), [], budget
+        self.final = list(final)  # canned replies to the final question, used first
 
     def _material(self, skill):
-        sources, left = _read_sources(skill, keep_hidden=False, max_bytes=400_003)
-        kept, skipped = fit(sources, 100_000)
+        sources, left = _read_sources(skill, keep_hidden=False, max_bytes=4 * self.budget + 3)
+        kept, skipped = fit(sources, self.budget)
         return kept, left + skipped
 
     def ask(self, instructions, material, schema, purpose):
         self.sent.append(instructions + material)
+        if "items" in schema["properties"] and self.final:
+            return self.final.pop(0)
         if "items" in schema["properties"]:
             lines = material.split("<candidates>\n", 1)[1].split("\n</candidates>", 1)[0].splitlines()
             return {"items": [{"item": i, "label": "own" if any(o in line for o in self.own) else "other",
@@ -153,7 +156,7 @@ def test_a_weak_shape_found_only_by_code_needs_the_model(tmp_path):
 
 
 def test_a_credential_is_judged_masked_and_its_value_never_sent(tmp_path):
-    secret = "sk-live-9f8a7b6c5d4e3f2a1b0c"
+    secret = "sk-live-" + "9f8a7b6c5d4e3f2a1b0c"  # split, so no key-shaped literal is in the source
     skill = skill_at(tmp_path, f"# Deploy\n\n```bash\nexport API_KEY=\"{secret}\"\n```\n")
     judge = FakeJudge(own=["[credential]"])
     result = separation.score(skill, judge)
@@ -161,6 +164,70 @@ def test_a_credential_is_judged_masked_and_its_value_never_sent(tmp_path):
     assert result["counted"][0]["where"] == "SKILL.md:4"
     assert not any(secret in text for text in judge.sent)
     assert secret not in json.dumps(result)
+
+
+def test_every_credential_on_a_line_is_masked_in_every_request(tmp_path):
+    # Built here so no key-shaped literal sits in the source for secret scanners.
+    first, second = "sk-live-" + "9f8a7b6c5d4e3f2a1b0c", "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2"
+    skill = skill_at(tmp_path, f"# Deploy\n\n```bash\nexport API_KEY=\"{first}\" GH_TOKEN=\"{second}\"\n```\n")
+    judge = FakeJudge(own=["[credential]"])
+    result = separation.score(skill, judge)
+    assert result["count"] == 2 and len(judge.sent) == 2
+    for text in judge.sent:
+        assert first not in text and second not in text
+    assert first not in json.dumps(result) and second not in json.dumps(result)
+
+
+def test_a_repeated_value_counts_once_with_every_place(tmp_path):
+    skill = skill_at(tmp_path, "# Report\n\nMail priya.raman@quillonbio.com first.\nThen priya.raman@quillonbio.com "
+                               "again.\nCopy priya.raman@quillonbio.com on the summary.\n")
+    result = separation.score(skill, FakeJudge())
+    assert result["count"] == 1 and result["separation"] == 0.75
+    assert result["counted"][0]["where"] == "SKILL.md:3"
+    assert result["counted"][0]["places"] == ["SKILL.md:3", "SKILL.md:4", "SKILL.md:5"]
+
+
+def test_one_value_spelt_two_ways_is_one_candidate(tmp_path):
+    # The sentence's full stop is not part of the bucket, whether the model or code reads it.
+    line = "Archive each run in s3://cobaltri-reports-prod."
+    skill = skill_at(tmp_path, f"# Archive\n\n{line}\n")
+    judge = FakeJudge(flags=[{"value": "s3://cobaltri-reports-prod", "kind": "host_or_account", "quote": line}],
+                      own=["cobaltri"])
+    result = separation.score(skill, judge)
+    assert result["count"] == 1 and result["counted"][0]["source"] == "both"
+    assert separation._same("S3://Cobaltri-Reports-Prod.") == separation._same("s3://cobaltri-reports-prod")
+
+
+def test_a_value_past_the_judges_budget_is_still_found_by_code(tmp_path):
+    filler = "Keep the summary short and plain.\n" * 40
+    skill = skill_at(tmp_path, "# Tickets\n\nSummarize the open tickets.\n",
+                     {"references/guide.md": filler + "File tickets at quillon.atlassian.net.\n"})
+    result = separation.score(skill, FakeJudge(own=["quillon"], budget=400))
+    assert result["left_out"] == ["references/guide.md"]
+    assert result["count"] == 1 and result["counted"][0]["where"] == "references/guide.md:41"
+
+
+@pytest.mark.parametrize("items", [
+    [],                                                                             # no labels
+    [{"item": 1, "label": "own", "reason": ""}],                                    # one missing
+    [{"item": 1, "label": "own", "reason": ""}, {"item": 1, "label": "other", "reason": ""},
+     {"item": 2, "label": "own", "reason": ""}],                                    # repeated, conflicting
+    [{"item": 1, "label": "own", "reason": ""}, {"item": 3, "label": "own", "reason": ""}],  # unknown number
+    [{"item": 1, "label": "own", "reason": ""}, {"item": 2, "label": "maybe", "reason": ""}],  # not a label
+    [{"item": True, "label": "own", "reason": ""}, {"item": 2, "label": "own", "reason": ""}],
+])
+def test_only_one_usable_label_per_candidate_is_accepted(items):
+    assert separation._labels({"items": items}, 2) is None
+
+
+def test_a_reply_that_labels_no_candidate_is_asked_again_then_an_error(tmp_path):
+    skill = skill_at(tmp_path, "# Export\n\nUpload to s3://quillon-prod-exports every night.\n")
+    judge = FakeJudge(own=["quillon"], final=[{"items": []}, {"items": []}])
+    result = separation.score(skill, judge)
+    assert result["separation"] is None and "did not label every candidate" in result["error"]
+    assert len(judge.sent) == 3 and "did not label every candidate exactly once" in judge.sent[2]
+    judge = FakeJudge(own=["quillon"], final=[{"items": []}])  # the second reply labels it
+    assert separation.score(skill, judge)["count"] == 1
 
 
 def test_values_in_test_files_and_filler_do_not_count(tmp_path):
@@ -259,6 +326,23 @@ def test_without_a_shared_judge_the_fallback_runs_on_judge_model(tmp_path):
     result = config_cleanliness.score(skill, EvaluationConfig(), llm=llm)
     assert result.value == 1.0 and llm.calls[1]["model"] is None
     assert result.judge_model == "fake/main" and result.judge_usage["calls"] == 1
+
+
+def test_nothing_found_in_part_of_a_skill_is_not_a_clean_score(tmp_path):
+    skill = skill_at(tmp_path, "# Tickets\n\nSummarize the open tickets.\n",
+                     {"references/guide.md": "Keep the summary short and plain.\n" * 40})
+    result = config_cleanliness.score(skill, EvaluationConfig(), judge=FakeJudge(budget=400))
+    assert result.status is Status.SKIPPED and result.value is None
+    assert "larger than the judge's budget" in result.detail and "references/guide.md" in result.detail
+
+
+def test_a_repeated_value_is_one_finding_that_names_its_other_places(tmp_path):
+    skill = skill_at(tmp_path, "# Report\n\nMail priya.raman@quillonbio.com first.\nThen priya.raman@quillonbio.com "
+                               "again.\nCopy priya.raman@quillonbio.com on the summary.\n")
+    result = config_cleanliness.score(skill, EvaluationConfig(), judge=FakeJudge())
+    found = [f for f in result.findings if f.source == "config-separation"]
+    assert result.value == 0.75 and len(found) == 1
+    assert found[0].location == "SKILL.md:3" and "2 more places, counted once" in found[0].message
 
 
 def test_without_a_judge_the_dimension_is_skipped_as_before(tmp_path):
