@@ -247,8 +247,9 @@ def test_where_hermes_refuses_the_model_the_shared_judge_runs_and_the_detail_say
     llm, shared = FakeLlm(PermissionError("model override not allowed")), FakeJudge()
     result = config_cleanliness.score(skill, EvaluationConfig(), llm=llm, judge=shared)
     assert result.status is Status.PARTIAL and result.value == 1.0 and len(shared.sent) == 1
-    assert "gpt-5.4-mini was not available" in result.detail
-    assert "shared judge" in result.detail
+    assert "asks gpt-5.4-mini, which was not available (Hermes did not allow it: set " \
+           "allow_model_override: true" in result.detail
+    assert "shared judge" in result.detail and "clear judge_provider" not in result.detail
     assert result.judge_usage == {}  # the shared judge's tokens are totalled by evaluate
 
 

@@ -142,8 +142,11 @@ def score(
         try:
             return _recorded(_separation(skill, own, findings), own)
         except JudgeUnavailable as e:
-            note = (f" {JUDGE_MODEL} was not available ({e}); Separation ran on the shared judge model, "
-                    "which may find fewer values.")
+            why = (f"Hermes did not allow it: set allow_model_override: true and allowed_models: "
+                   f"[{JUDGE_MODEL}] under plugins.entries.metaskill.llm in config.yaml"
+                   if isinstance(e.__cause__, PermissionError) else str(e))
+            note = (f" Separation asks {JUDGE_MODEL}, which was not available ({why}); it ran on the "
+                    "shared judge model instead, which may find fewer values.")
     if judge is None:  # tests and direct calls: no shared judge
         judge = Judge(llm, task=task, provider=config.judge_provider, model=config.judge_model,
                       retries=config.judge_retries, max_chars=config.judge_max_chars)
