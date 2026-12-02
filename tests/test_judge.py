@@ -1017,6 +1017,14 @@ def test_marks_pair_only_where_both_sides_allow_it(output, quote):
      "~5/~10 rows were excluded as refunds"),
     ("About ~5 rows and ~10 refunds were excluded from the total.",
      "~10 refunds were excluded from the total"),
+    # A closer pairs with the most recent opener, as on GitHub: a `~` for "approximately"
+    # before a struck word does not stretch the strike back to itself (PR #102 review).
+    ("About ~5 rows were excluded; the ~old total~ was wrong.",
+     "5 rows were excluded"),
+    ("Roughly ~3% of rows were refunds; the ~600.00~ total is replaced by 571.80.",
+     "3% of rows were refunds"),
+    ("About ~5 rows were excluded; the ~~old total~~ was wrong.",
+     "5 rows were excluded"),
     # A tag mentioned in prose, not closed, strikes nothing.
     ("Use the <del> tag to mark removals; 2 refund rows were excluded.",
      "tag to mark removals; 2 refund rows were excluded"),
@@ -1031,6 +1039,11 @@ def test_a_tilde_or_tag_in_prose_does_not_refuse_an_exact_quote(output, quote):
      "600.00~ 571.80 after refunds were excluded."),
     ("The winner is ~travel~ meals after refunds were excluded.",
      "travel~ meals after refunds were excluded."),
+    # The struck word after an unpaired `~` is still struck, and so is a strike inside a
+    # longer one: the inner pair does not end the outer.
+    ("About ~5 rows were excluded; the ~old total~ was wrong.", "old total~ was wrong"),
+    ("Note ~~was 600.00 ~~in all~~ now~~ 571.80 after refunds.",
+     "now~~ 571.80 after refunds"),
     # A closed tag strikes its word wherever HTML is rendered: quoting the word without
     # its opening tag shows struck text as said (PR #102 review, kept on purpose).
     ("show as <del>old</del> and 2 refund rows were excluded",

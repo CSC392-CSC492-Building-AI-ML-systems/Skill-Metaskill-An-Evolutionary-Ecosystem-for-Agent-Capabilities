@@ -557,8 +557,8 @@ def _struck(text: str) -> list[tuple[int, int]]:
     escaped marks too; `~` as well as `~~` (GitHub strikes both); and <del>, <s> and
     <strike>. It is only used to refuse a quote.
 
-    A `~~` opens before a non-space and closes after one, and pairs with the open `~~`,
-    within a paragraph. A single `~` follows GitHub's flanking rules, the only renderer
+    A `~~` opens before a non-space and closes after one, and pairs with the most recent
+    open `~~` within a paragraph; a `~` pairs the same way with the most recent open `~`. A single `~` follows GitHub's flanking rules, the only renderer
     that strikes with one: it does not close after punctuation unless a space or
     punctuation follows, nor open before punctuation unless a space or punctuation comes
     before it. So the `~` of "about ~5-~10 rows" or "5~10 rows (~3%)" ("approximately",
@@ -568,10 +568,15 @@ def _struck(text: str) -> list[tuple[int, int]]:
     without one runs to the last closing tag of its name after it, if any."""
     spans: list[tuple[int, int]] = []
     position = 0
-    open_runs: dict[int, int] = {}
+    # The open `~` and `~~` runs, by length, oldest first. A closer pairs with the most
+    # recent opener of its length, and every opener after that one (of either length) is
+    # dropped, as in CommonMark's delimiter algorithm: "~5 rows ... ~old~" strikes only
+    # "old", as GitHub does. Each opener is pushed and dropped once, so this stays linear.
+    open_runs: dict[int, list[int]] = {1: [], 2: []}
     for line in text.split("\n"):
         if not line.strip():
-            open_runs.clear()  # a blank line ends the paragraph
+            for openers in open_runs.values():  # a blank line ends the paragraph
+                openers.clear()
         i = line.find("~")
         while i != -1:
             length = _run(line, i, len(line))
@@ -584,10 +589,14 @@ def _struck(text: str) -> list[tuple[int, int]]:
                                        or _punctuation(before))
                     closes = closes and (not _punctuation(before) or after.isspace()
                                          or _punctuation(after))
-                if closes and length in open_runs:
-                    spans.append((open_runs.pop(length), position + i + length))
-                elif opens and length not in open_runs:
-                    open_runs[length] = position + i
+                if closes and open_runs[length]:
+                    opener = open_runs[length].pop()
+                    other = open_runs[3 - length]
+                    while other and other[-1] > opener:  # openers inside the pair
+                        other.pop()
+                    spans.append((opener, position + i + length))
+                elif opens:
+                    open_runs[length].append(position + i)
             i = line.find("~", i + length)
         position += len(line) + 1
     depth: dict[str, int] = {}  # tags of each name open at this point
