@@ -4,6 +4,7 @@ judge. A fake judge stands in for the model; skills have no frontmatter, so Herm
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -171,7 +172,7 @@ def test_values_in_test_files_and_filler_do_not_count(tmp_path):
 
 # --- In Config Cleanliness -------------------------------------------------------------------------------
 
-from metaskill.evaluate import JUDGED, config_cleanliness  # noqa: E402
+from metaskill.evaluate import JUDGED, TASKED, config_cleanliness  # noqa: E402
 from metaskill.evaluate.models import Dimension, EvaluationConfig, Severity, Status  # noqa: E402
 
 GOLDEN = Path(__file__).resolve().parents[1] / "metaskill/evaluate/golden/synthetic/ticket-summary/skills"
@@ -206,6 +207,57 @@ def test_a_clean_skill_scores_one(tmp_path):
     skill = skill_at(tmp_path, "# Word count\n\nCount the words in the file the user names.\n")
     result = config_cleanliness.score(skill, EvaluationConfig(), judge=FakeJudge())
     assert result.status is Status.PARTIAL and result.value == 1.0
+
+
+class FakeLlm:
+    """Stands in for Hermes' ctx.llm: canned replies in order; an exception is raised."""
+
+    def __init__(self, *replies):
+        self.replies, self.calls = list(replies), []
+
+    def complete_structured(self, **kwargs):
+        self.calls.append(kwargs)
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return SimpleNamespace(text=json.dumps(reply), provider="fake", model=kwargs.get("model") or "main",
+                               parsed=None, content_type="text",
+                               usage=SimpleNamespace(input_tokens=10, output_tokens=5))
+
+
+NOTHING_FIXED = {"fixed": [], "settings": []}
+
+
+def test_separation_asks_its_own_model_whatever_judge_model_is(tmp_path):
+    skill = skill_at(tmp_path, "# Word count\n\nCount the words in the file the user names.\n")
+    llm, shared = FakeLlm(NOTHING_FIXED), FakeJudge()
+    result = config_cleanliness.score(skill, EvaluationConfig(judge_model="gpt-5.4-nano"), llm=llm,
+                                      judge=shared, task="metaskill_judge")
+    assert result.value == 1.0 and shared.sent == []
+    assert llm.calls[0]["model"] == config_cleanliness.JUDGE_MODEL == "gpt-5.4-mini"
+    assert llm.calls[0]["task"] == "metaskill_judge"
+    # Not the shared judge, so the score carries its model and tokens for the report's totals.
+    assert result.judge_model == "fake/gpt-5.4-mini"
+    assert result.judge_usage == {"input_tokens": 10, "output_tokens": 5, "calls": 1}
+    assert Dimension.CONFIG_CLEANLINESS in TASKED
+
+
+def test_where_hermes_refuses_the_model_the_shared_judge_runs_and_the_detail_says_so(tmp_path):
+    skill = skill_at(tmp_path, "# Word count\n\nCount the words in the file the user names.\n")
+    llm, shared = FakeLlm(PermissionError("model override not allowed")), FakeJudge()
+    result = config_cleanliness.score(skill, EvaluationConfig(), llm=llm, judge=shared)
+    assert result.status is Status.PARTIAL and result.value == 1.0 and len(shared.sent) == 1
+    assert "gpt-5.4-mini was not available" in result.detail
+    assert "shared judge" in result.detail
+    assert result.judge_usage == {}  # the shared judge's tokens are totalled by evaluate
+
+
+def test_without_a_shared_judge_the_fallback_runs_on_judge_model(tmp_path):
+    skill = skill_at(tmp_path, "# Word count\n\nCount the words in the file the user names.\n")
+    llm = FakeLlm(PermissionError("model override not allowed"), NOTHING_FIXED)
+    result = config_cleanliness.score(skill, EvaluationConfig(), llm=llm)
+    assert result.value == 1.0 and llm.calls[1]["model"] is None
+    assert result.judge_model == "fake/main" and result.judge_usage["calls"] == 1
 
 
 def test_without_a_judge_the_dimension_is_skipped_as_before(tmp_path):

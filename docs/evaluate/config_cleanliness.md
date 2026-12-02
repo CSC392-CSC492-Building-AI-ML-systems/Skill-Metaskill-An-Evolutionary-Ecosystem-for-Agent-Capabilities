@@ -110,9 +110,27 @@ no countable shape, are `value-to-review` findings (INFO) and never lower the
 score. Findings give the kind and the place, never the value, as for the
 MET-59 findings below.
 
-Configuration Cleanliness uses the run's shared judge (`JUDGED`), so its model
-is the `judge_model` setting. With `gpt-5.4-nano` the method missed most real
-values in the measurement; `gpt-5.4-mini` met the agreed bar. The method's
+Separation asks `gpt-5.4-mini` itself (`JUDGE_MODEL` in
+`config_cleanliness.py`), whatever `judge_model` is: with `gpt-5.4-nano` the
+method missed most real values in the measurement, and `gpt-5.4-mini` met the
+agreed bar. Hermes allows a plugin to pick its model only when `config.yaml`
+says so:
+
+```yaml
+plugins:
+  entries:
+    metaskill:
+      llm:
+        allow_model_override: true
+        allowed_models: [gpt-5.4-mini]
+```
+
+Without it Hermes refuses the call, and Separation runs on the run's shared
+judge (`JUDGED`, the `judge_model` setting) instead; the dimension's detail
+then says so, as that model may find fewer values. Its calls go through the
+"Metaskill judge" auxiliary task where Hermes has one (`TASKED`), wait out the
+run's rate-limit pauses, and its model and tokens are added to the report's
+`judge_model` and `judge_usage`. The method's
 version is recorded in each report as `config_cleanliness_version`; scores
 from version 1 (hand-written evidence only) do not compare.
 
