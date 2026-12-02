@@ -12,7 +12,7 @@ How well `generalize` separates a skill's reusable logic from its author's perso
 
 `review` findings are left unchanged unless a decisions file approves them. The decisions file is a `decisions_path` argument of the Python API (`generalize_skill`); the `/metaskill` tool does not pass one yet. After writing, the output is rescanned with the regex layer only. The status is `ok` when nothing is left for review and nothing unexpected remains, `partial` otherwise (the tool then returns `success: false`), and `error` when nothing was written.
 
-A root `SKILL.md` skipped by inventory (for example, over the 1 MiB per-file limit, binary, or not UTF-8) makes generalization return `error` before writing output, even when supporting files are readable. An inventory with no readable supported source files is also refused. An existing empty destination is left empty.
+A root `SKILL.md` skipped by inventory (for example, over the 1 MiB per-file limit, binary, or not UTF-8) makes generalization return `error` before writing output, even when supporting files are readable. An inventory with no readable supported source files is also refused, and so is a skill with no `SKILL.md` at its top level (or a standalone file not named `SKILL.md`). Only the top-level `SKILL.md` is the entry point: one in a subfolder is a supporting file, and skipping it does not block the run. An existing empty destination is left empty.
 
 This document measures **detection**: whether a value is found and which action it gets.
 
