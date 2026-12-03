@@ -57,6 +57,7 @@ Type these in a Hermes session. Relative paths start from the folder Hermes was 
 
 ```text
 /metaskill generalize <skill> [--decisions <file>] [--output <dir>]
+/metaskill review <skill> [--from <dir>] [approve all | approve 1,3 skip 2]
 /metaskill personalize <skill> --config <file> [--output <dir>]
 /metaskill evaluate <skill> [--tasks <file>] [--config <file>] [--preview]
 /metaskill rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview]
@@ -88,8 +89,10 @@ findings.json          every finding by file, line and rule, never the value
 ```
 
 Clear-cut values are replaced. Uncertain ones are left unchanged **for review** and listed by ID;
-to replace or keep them, write a decisions file (`{"<id>": "approve"}` or `"skip"`) and run again
-with `--decisions`. The source skill is never changed. Accuracy, edge cases and limits:
+to replace or keep them, run `/metaskill review <skill>`: it lists them by number (file, line and
+kind, never the value), or asks about each one where Hermes can, and generalizes again with your
+answers into `<skill>-reviewed`. Or write a decisions file (`{"<id>": "approve"}` or `"skip"`)
+and run again with `--decisions`. The source skill is never changed. Accuracy, edge cases and limits:
 [docs/generalize-report.md](docs/generalize-report.md). A clean result does not prove a skill
 holds no personal data; review it before sharing.
 
