@@ -30,6 +30,7 @@ quote file content.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
 import types
@@ -84,6 +85,29 @@ class ExtraRun:
     warning: str = ""
 
 
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+_NON_SLUG = re.compile(r"[^a-z0-9]+")
+_MAX_LABEL_LEN = 64
+
+
+def _safe_label(raw: object) -> str:
+    if not isinstance(raw, str):
+        return "personal_data"
+    cleaned = _CONTROL_CHARS.sub("", raw).lower()
+    slug = _NON_SLUG.sub("_", cleaned).strip("_")[:_MAX_LABEL_LEN].rstrip("_")
+    return slug or "personal_data"
+
+
+def _merge_spans(spans: Iterable[Span]) -> list[Span]:
+    merged: list[Span] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def run_extra(entry: dict, files: list[SourceFile], claimed: dict[str, list[Span]],
               deadline: float, clock: Callable[[], float] = time.monotonic) -> ExtraRun:
     """Run one extra detector over every file, until it fails or the deadline passes."""
@@ -97,7 +121,7 @@ def run_extra(entry: dict, files: list[SourceFile], claimed: dict[str, list[Span
         if clock() >= deadline:
             run.warning = limit_warning()
             break
-        skip = claimed.get(source.path, [])
+        skip = list(claimed.get(source.path, []))
         try:
             hits = entry["detect"](source.text, skip, deadline)
         except TimeoutError:  # stopped partway through this file, which is not counted
@@ -109,7 +133,12 @@ def run_extra(entry: dict, files: list[SourceFile], claimed: dict[str, list[Span
                 f": {hint}" if isinstance(hint, str) and hint else "")
             break
         run.files_scanned += 1
-        run.findings += _to_findings(run.name, source, hits, skip)
+        found = _to_findings(run.name, source, hits, skip)
+        run.findings += found
+        if found:
+            claimed[source.path] = _merge_spans(
+                [*claimed.get(source.path, []), *((f.start, f.end) for f in found)]
+            )
     return run
 
 
@@ -122,7 +151,7 @@ def _to_findings(name: str, source: SourceFile, hits: Iterable, skip: list[Span]
         try:
             start, end = int(hit["start"]), int(hit["end"])
             score = float(hit.get("score", 0.0))
-            label = str(hit.get("label", "")) or "personal data"
+            label = _safe_label(hit.get("label", ""))
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
         if not 0 <= start < end <= len(source.text):
@@ -130,7 +159,7 @@ def _to_findings(name: str, source: SourceFile, hits: Iterable, skip: list[Span]
         if any(start < e and s < end for s, e in taken):
             continue
         taken.append((start, end))
-        rule = f"{name}:{label.lower().replace(' ', '_')}"
+        rule = f"{name}:{label}"
         candidate = Candidate(start, end, Category.PERSONAL_DATA, rule, round(score, 4))
         findings.append(replace(_to_finding(source, candidate), detector=name))
     return findings

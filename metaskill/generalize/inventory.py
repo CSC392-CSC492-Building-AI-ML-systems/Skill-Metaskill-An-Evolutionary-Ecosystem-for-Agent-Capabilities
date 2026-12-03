@@ -211,7 +211,7 @@ def _scalar(raw: str) -> object:
 def _frontmatter(text: str) -> tuple[dict[str, object], str]:
     """Parse the YAML subset used by skill metadata, including nested mappings/lists."""
     lines = text.splitlines(keepends=True)
-    if not lines or lines[0].strip() != "---":
+    if not lines or lines[0].lstrip("\ufeff").strip() != "---":
         return {}, text
     closing = next((i for i in range(1, len(lines)) if lines[i].strip() in {"---", "..."}), None)
     if closing is None:
@@ -436,7 +436,12 @@ def _declared_dependencies(path: str, text: str) -> set[str]:
 
 def _parse_project(files: list[SourceFile]) -> SkillProject:
     by_path = {source.path: source.text for source in files}
-    skill_text = by_path.get("SKILL.md", "")
+    skill_text = by_path.get("SKILL.md")
+    if skill_text is None:
+        skill_text = next(
+            (source.text for source in files if source.path.casefold() == "skill.md"),
+            "",
+        )
     metadata, prompt = _frontmatter(skill_text)
 
     tools: list[str] = []

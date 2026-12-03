@@ -262,3 +262,40 @@ def test_poetry_dependencies_are_read_and_credential_lines_are_not_exposed(tmp_p
     assert "python^3.11" not in project.dependencies
     assert all("supersecret" not in dependency for dependency in project.dependencies)
     assert "supersecret" not in repr(project)
+
+
+def test_bom_prefixed_skill_md_frontmatter_is_parsed(tmp_path):
+    write(tmp_path, {
+        "SKILL.md": (
+            "\ufeff---\n"
+            "name: bom-skill\n"
+            "description: Handles BOM frontmatter.\n"
+            "tools:\n"
+            "  - browser\n"
+            "---\n"
+            "Prompt body.\n"
+        ),
+    })
+    project = load_inventory(tmp_path).project
+    assert project.metadata["name"] == "bom-skill"
+    assert project.metadata["description"] == "Handles BOM frontmatter."
+    assert project.tools == ["browser"]
+    assert project.prompt == "Prompt body.\n"
+
+
+def test_lowercase_skill_md_metadata_and_references_are_parsed(tmp_path):
+    write(tmp_path, {
+        "skill.md": (
+            "---\n"
+            "name: lower-skill\n"
+            "tools:\n"
+            "  - shell\n"
+            "---\n"
+            "See [guide](references/guide.md).\n"
+        ),
+        "references/guide.md": "Guide\n",
+    })
+    project = load_inventory(tmp_path).project
+    assert project.metadata["name"] == "lower-skill"
+    assert project.tools == ["shell"]
+    assert project.referenced_files == ["references/guide.md"]

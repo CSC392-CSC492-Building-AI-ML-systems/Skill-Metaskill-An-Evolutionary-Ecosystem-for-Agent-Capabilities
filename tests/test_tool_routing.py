@@ -168,6 +168,8 @@ def test_handler_never_raises_on_unexpected_failure(monkeypatch):
 @pytest.fixture
 def fake_evaluate(monkeypatch):
     """Stand-ins for evaluate_skill and rank_skills, recording how they were called."""
+    import metaskill.evaluate as evaluate_pkg
+
     calls = {}
 
     def pipeline(operation):
@@ -176,9 +178,8 @@ def fake_evaluate(monkeypatch):
             return {"artifacts": ["report.json"], "counts": {"skills": 1}}
         return run
 
-    module = types.ModuleType("metaskill.evaluate")
-    module.evaluate_skill, module.rank_skills = pipeline("evaluate"), pipeline("rank")
-    monkeypatch.setitem(sys.modules, "metaskill.evaluate", module)
+    monkeypatch.setattr(evaluate_pkg, "evaluate_skill", pipeline("evaluate"))
+    monkeypatch.setattr(evaluate_pkg, "rank_skills", pipeline("rank"))
     return calls
 
 
