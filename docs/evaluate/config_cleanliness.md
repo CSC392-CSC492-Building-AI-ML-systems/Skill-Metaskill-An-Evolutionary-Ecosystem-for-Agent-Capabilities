@@ -70,8 +70,84 @@ from a set of names alone.
 Only findings produced by config-checks participate in this scorer's decisions.
 Cisco findings routed to Configuration Cleanliness remain report evidence.
 A confirmed Separation failure scores zero. The pinned reference scores one
-when its complete reviewed inputs match. Other incomplete cases remain null.
-Schema references and compositions remain unassessed by the description check.
+when its complete reviewed inputs match. Every other skill is scored on
+Separation (next section) when a judge model is available, and stays null
+without one. Schema references and compositions remain unassessed by the
+description check.
+
+## Separation without hand-written evidence (method version 2)
+
+`config_separation.py` scores Separation for any skill, with no schema and no
+reviewed evidence (issue #68). The method and its measurement are in
+[benchmarks/config_separation/RESULTS.md](../../benchmarks/config_separation/RESULTS.md).
+
+1. `generalize` runs on a copy of the skill. Its replaced emails, home paths,
+   hosts and repositories count, except filler (`your-`, `fake`, `example`),
+   values in the skill's test files and example email domains. Its
+   credentials and phone numbers go to step 4 with the value masked
+   (`password="[credential]"`), so a secret is never sent to the model.
+   Every value `generalize` found on that line is masked, not only the one
+   being asked about.
+2. The judge reads the generalized skill and lists values that belong to the
+   one user or organization the skill was written for. Each must come with a
+   quote found in the skill.
+3. Only values of a recognisable shape can count: a company's tenant on a
+   shared service (`northwind.atlassian.net`), an internal host, a private-IP
+   host, a cloud bucket, a non-example email, a home path naming a user, a
+   chat channel, a tracker project key, an ISO currency or IANA time zone.
+   Code also scans the skill for these shapes, in every file, including any
+   the judge's budget (`judge_max_chars`) left out; a channel, key, currency,
+   time zone or private IP found only by code needs the judge to have flagged
+   it.
+4. One last question per candidate: this organization's own value, or an
+   example, documentation, public or test value? Only "own" counts. Every
+   candidate needs exactly one `own` or `other` label: a reply with a label
+   missing, repeated or for an unknown candidate is asked for once more, and
+   then the dimension is an error. A missing label is never read as `other`.
+
+A value counts once however many times it appears: it is one setting to move
+out. Its finding gives the first place and says how many more there are.
+
+| Values counted | 0 | 1-2 | 3-5 | 6-10 | more |
+|---|---|---|---|---|---|
+| Separation | 1.0 | 0.75 | 0.5 | 0.25 | 0 |
+
+The bands are not calibrated yet. The score is `partial`: Documentation,
+Integrity and Necessary setup still need reviewed evidence. Each counted value
+is a `config-separation` finding (`fixed-<kind>`, MEDIUM) with its location;
+organization and person names, and other values the judge flagged that have
+no countable shape, are `value-to-review` findings (INFO) and never lower the
+score. Findings give the kind and the place, never the value, as for the
+MET-59 findings below.
+
+When the skill is larger than the judge's budget, the detail names the files
+the judge did not see. If nothing was counted then, the dimension is
+`skipped` rather than 1.0: nothing found in part of a skill is not a clean
+skill. Values that were counted still lower the score.
+
+Separation asks `gpt-5.4-mini` itself (`JUDGE_MODEL` in
+`config_cleanliness.py`), whatever `judge_model` is: with `gpt-5.4-nano` the
+method missed most real values in the measurement, and `gpt-5.4-mini` met the
+agreed bar. Hermes allows a plugin to pick its model only when `config.yaml`
+says so:
+
+```yaml
+plugins:
+  entries:
+    metaskill:
+      llm:
+        allow_model_override: true
+        allowed_models: [gpt-5.4-mini]
+```
+
+Without it Hermes refuses the call, and Separation runs on the run's shared
+judge (`JUDGED`, the `judge_model` setting) instead; the dimension's detail
+then says so, as that model may find fewer values. Its calls go through the
+"Metaskill judge" auxiliary task where Hermes has one (`TASKED`), wait out the
+run's rate-limit pauses, and its model and tokens are added to the report's
+`judge_model` and `judge_usage`. The method's
+version is recorded in each report as `config_cleanliness_version`; scores
+from version 1 (hand-written evidence only) do not compare.
 
 ## MET-59 evidence discovery
 

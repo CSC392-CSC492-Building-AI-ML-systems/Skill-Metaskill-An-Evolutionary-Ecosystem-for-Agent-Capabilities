@@ -79,6 +79,7 @@ The structures below are defined in `models.py`. The Markdown report presents th
 | `scanner_version` | Version of the external safety scanner; empty if it did not run |
 | `checks_version` | Version of our own safety rule set ([evaluate-safety.md](evaluate-safety.md), section 3.2) |
 | `clarity_rubric_version` | Version of the Clarity rubric (`clarity.RUBRIC_VERSION`); ratings from different versions do not compare ([evaluate-clarity.md](evaluate-clarity.md), section 1) |
+| `config_cleanliness_version` | How Configuration Cleanliness was scored (`config_cleanliness.METHOD_VERSION`); empty in older reports, which scored hand-written evidence only ([evaluate/config_cleanliness.md](evaluate/config_cleanliness.md)) |
 | `check_prompt_version` | How LLM checks were judged (`judge.CHECK_PROMPT_VERSION`, [evaluate/judge.md](evaluate/judge.md) 1.4); pass rates from different versions do not compare. Empty if no task ran |
 | `overall_version` | Version of the `overall` formula (`models.OVERALL_VERSION`, section 5.1); `overall` from different versions does not compare, even under the same `config` hash |
 | `robustness_version` | Version of the Robustness formula (`models.ROBUSTNESS_VERSION`, [evaluate-robustness.md](evaluate-robustness.md) 1); Robustness, and so `overall`, from different versions does not compare. Empty in reports written before it was recorded (version 1) |
@@ -174,6 +175,7 @@ Example (abridged):
     "scanner_version": "...",
     "checks_version": "...",
     "clarity_rubric_version": "3",
+    "config_cleanliness_version": "2",
     "check_prompt_version": "3",
     "overall_version": "2",
     "robustness_version": "3"
@@ -432,7 +434,7 @@ If a request does not name the skills, such as "rank my skills", the agent asks 
 
 The tool's response goes into the agent's context, so it holds the table with its notes and recommendation, the report paths, counts, warnings, a `partial` notice when a skill is not ranked, and any missing `dependencies`. Quotes, finding text and local paths stay in the reports. A skill that cannot be loaded is listed in `warnings`, and the others go on.
 
-**Current state.** Each dimension's module is listed in `SCORERS` in `__init__.py`. A module that does not exist yet gives a `skipped` dimension with a `null` score; one that exists but fails to import or raises gives `error`. Safety is built, Clarity is scored when a judge model is available, and Quality, Robustness and Efficiency are scored when a task file is given; without one, the task-based dimensions are `skipped` ("no tasks were given") and Docker is not asked for. Configuration Cleanliness reports its findings but no score yet, so every skill is unranked, no skill is recommended, and `warnings` says the result is partial (section 5.2). `lift` comes from Quality's assessment of the same runs (`quality.assess_runs`): `null` without tasks, or when Quality cannot compare (incomplete evidence or runner errors), never an invented 0.
+**Current state.** Each dimension's module is listed in `SCORERS` in `__init__.py`. A module that does not exist yet gives a `skipped` dimension with a `null` score; one that exists but fails to import or raises gives `error`. Safety is built, Clarity is scored when a judge model is available, and Quality, Robustness and Efficiency are scored when a task file is given; without one, the task-based dimensions are `skipped` ("no tasks were given") and Docker is not asked for. Configuration Cleanliness is scored on Separation when a judge model is available ([evaluate/config_cleanliness.md](evaluate/config_cleanliness.md)); without one it is `skipped`, so the skill is unranked, no skill is recommended, and `warnings` says the result is partial (section 5.2). `lift` comes from Quality's assessment of the same runs (`quality.assess_runs`): `null` without tasks, or when Quality cannot compare (incomplete evidence or runner errors), never an invented 0.
 
 ## 8. Testing
 

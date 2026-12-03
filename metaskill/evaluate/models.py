@@ -393,7 +393,8 @@ class EvaluationConfig:
         return hashlib.sha256(encoded).hexdigest()[:16]
 
     def to_meta(self, timestamp: str, skills: list[str], scanner_version: str,
-                checks_version: str, clarity_rubric_version: str = "") -> ReportMeta:
+                checks_version: str, clarity_rubric_version: str = "",
+                config_cleanliness_version: str = "") -> ReportMeta:
         return ReportMeta(
             timestamp=timestamp,
             skills=skills,
@@ -404,6 +405,7 @@ class EvaluationConfig:
             scanner_version=scanner_version,
             checks_version=checks_version,
             clarity_rubric_version=clarity_rubric_version,
+            config_cleanliness_version=config_cleanliness_version,
             overall_version=OVERALL_VERSION,
             robustness_version=ROBUSTNESS_VERSION,
         )
@@ -585,6 +587,9 @@ class ReportMeta:
     # Tokens and calls the judge used ({input_tokens, output_tokens, calls}); empty if none.
     judge_usage: dict[str, int] = field(default_factory=dict)
     clarity_rubric_version: str = ""  # clarity.RUBRIC_VERSION; ratings across versions differ
+    # config_cleanliness.METHOD_VERSION; empty in reports from before it was recorded (version 1:
+    # hand-written evidence only). Config Cleanliness, and so overall, across versions does not compare.
+    config_cleanliness_version: str = ""
     # judge.CHECK_PROMPT_VERSION when tasks ran: how LLM checks were judged. Pass rates
     # across versions differ. Empty if no task ran, or in reports from before it was recorded.
     check_prompt_version: str = ""
@@ -622,6 +627,7 @@ class ReportMeta:
             "agent_model": self.agent_model,
             "judge_usage": dict(self.judge_usage),
             "clarity_rubric_version": self.clarity_rubric_version,
+            "config_cleanliness_version": self.config_cleanliness_version,
             "check_prompt_version": self.check_prompt_version,
             "overall_version": self.overall_version,
             "robustness_version": self.robustness_version,
@@ -643,6 +649,7 @@ class ReportMeta:
             agent_model=data.get("agent_model", ""),
             judge_usage=dict(data.get("judge_usage") or {}),
             clarity_rubric_version=data.get("clarity_rubric_version", ""),
+            config_cleanliness_version=data.get("config_cleanliness_version", ""),
             check_prompt_version=data.get("check_prompt_version", ""),
             plan_id=data.get("plan_id", ""),
             overall_version=data.get("overall_version", ""),
