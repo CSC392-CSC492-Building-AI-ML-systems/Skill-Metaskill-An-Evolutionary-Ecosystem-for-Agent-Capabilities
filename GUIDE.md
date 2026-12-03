@@ -333,8 +333,8 @@ In a terminal, from the `metaskill` folder:
 This removes the demo skills from Hermes, then asks before deleting each of
 `metaskill-output/`, `evaluation-reports/` and `my-config.json`. It removes only the folder the
 demo installed; your other skills are untouched. If `./setup.sh` switched your model to
-gpt-6-luna, it asks whether to switch back to the one you had (unless you have changed it since). Then, in Hermes, `/metaskill settings reset` if
-you changed any settings.
+gpt-6-luna, it asks whether to switch back to the one you had (unless you have changed it
+since). Then, in Hermes, `/metaskill settings reset` if you changed any settings.
 
 The Metaskill plugin stays installed. To turn it off: `hermes plugins disable metaskill`.
 
