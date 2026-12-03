@@ -161,12 +161,23 @@ It lists each fake value and what generalize did with it (replaced, left for rev
 whether that was expected, and the look-alikes it left alone, such as `user@example.com` and the
 `PAGERDUTY_TOKEN` environment variable.
 
-**4. Approve the ones left for review (optional).** Write a decisions file mapping each finding
-ID (from `findings.json`) to `approve` or `skip`, and run generalize again with it:
+**4. Decide the ones left for review (optional).** List them:
 
 ```text
-/metaskill generalize demo-incident-runbook --decisions my-decisions.json --output metaskill-output/runbook-approved
+/metaskill review demo-incident-runbook
 ```
+
+Each is shown by number, file, line and kind, without the value: open the skill at that line to
+see it. Then approve or skip them, for example:
+
+```text
+/metaskill review demo-incident-runbook approve all
+```
+
+(`approve 1,3 skip 2` decides them one by one; on Hermes v0.22.5 or later, plain
+`/metaskill review demo-incident-runbook` asks about each in turn.) It generalizes again into
+`metaskill-output/demo-incident-runbook-reviewed/`, where the approved values are placeholders
+too, and says which `personalize` command to run next.
 
 **5. Try the others.** In `demo-meeting-notes` and `demo-weekly-report`, generalize replaces the
 token, password, email and home path, and leaves the bucket, Jira site, channel, time zone,
