@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import errno
 import io
+import json
 import math
 import os
 import re
@@ -39,8 +40,9 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import IO, Protocol
 
+from . import gvisor_trace
 from .judge import JudgeError
-from .models import DISK_SIZE, SANDBOX_MEMORY, size_bytes
+from .models import DISK_SIZE, SANDBOX_MEMORY, ToolAction, size_bytes
 
 # Pinned by digest, so a tag moved under us cannot change what runs (or how).
 # Bump it, from `docker buildx imagetools inspect python:3.12-slim`, for updates.
@@ -79,6 +81,15 @@ TIMEOUT_NOTICE = b"timeout: sending signal KILL to command"
 # How `tar -x` says its folder is full: a write that failed, or one cut short.
 TAR_FULL = re.compile(r"No space left|Wrote only \d+ of \d+ bytes")
 COPY_REFUSED = re.compile(r"^(tar|mkdir): ", re.MULTILINE)
+# Which container runtime runs the sandbox (docs/evaluate/runner.md 2.6, "gVisor"): `runc`
+# (the default) is Docker's own, `gvisor` requires gVisor, `auto` uses it when Docker has it.
+# gVisor is opt-in: its overhead (and --strace's) changes run times, and so Efficiency.
+# Run live once with this sandbox (runner.md 2.6).
+RUNTIME_ENV = "METASKILL_SANDBOX_RUNTIME"
+RUNTIME_CHOICES = ("auto", "gvisor", "runc")
+DEFAULT_RUNTIME = "runc"
+# Bytes of a run's gVisor log read, at most; the rest is not checked (the run counts as cut).
+MAX_TRACE_BYTES = 32 * 1024 * 1024
 # errno values a file or its name can cause when read.
 FILE_ERRNOS = {errno.EACCES, errno.EPERM, errno.ENAMETOOLONG, errno.ELOOP, errno.EILSEQ,
                errno.EINVAL}
@@ -149,6 +160,71 @@ class Sandbox(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class Runtime:
+    """The container runtime the sandbox uses. gVisor (`runsc`) runs the container on its
+    own kernel in user space, so the run never reaches this machine's kernel directly.
+    `trace_dir` is set when that runtime is registered with `--strace` and a `--debug-log`
+    folder per sandbox (`.../%ID%/`): the run's system calls can then be read
+    (gvisor_trace)."""
+
+    name: str = ""  # the --runtime to pass; "" for Docker's default
+    gvisor: bool = False
+    trace_dir: str = ""  # the --debug-log value, with %ID% in it; "" when not traced
+
+    @property
+    def label(self) -> str:
+        """For the report's sandbox_runtime."""
+        if not self.gvisor:
+            return "runc"
+        return "gvisor (traced)" if self.trace_dir else "gvisor"
+
+
+def choose_runtime(runtimes: object, wanted: str = DEFAULT_RUNTIME) -> tuple[Runtime, str]:
+    """The runtime to use from `docker info`'s Runtimes ({name: {path, runtimeArgs}}), and
+    why none can be used ("" if one can). `wanted` is RUNTIME_ENV's value. A traced gVisor
+    is preferred, then any gVisor."""
+    wanted = (wanted or DEFAULT_RUNTIME).strip().lower()
+    if wanted not in RUNTIME_CHOICES:
+        return Runtime(), (f"{RUNTIME_ENV} must be one of {', '.join(RUNTIME_CHOICES)}, "
+                           f"got {wanted[:40]!r}")
+    if wanted == "runc":
+        return Runtime(), ""
+    found = []
+    for name, info in (runtimes.items() if isinstance(runtimes, dict) else ()):
+        if not isinstance(name, str) or not isinstance(info, dict):
+            continue
+        path = info.get("path")
+        if not (isinstance(path, str) and PurePosixPath(path).name.startswith("runsc")):
+            continue
+        args = info.get("runtimeArgs") or []
+        args = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
+        found.append(Runtime(name=name, gvisor=True, trace_dir=_trace_dir(args)))
+    if found:
+        return sorted(found, key=lambda r: (not r.trace_dir, r.name))[0], ""
+    if wanted == "gvisor":
+        return Runtime(), (f"{RUNTIME_ENV}=gvisor, but Docker has no gVisor (runsc) runtime; "
+                           "install gVisor and register it with `sudo runsc install`")
+    return Runtime(), ""
+
+
+def _trace_dir(args: list[str]) -> str:
+    """The --debug-log folder of a runtime that logs system calls, if it is one this can
+    read: --strace given, and the log a folder per sandbox, named by its %ID% only."""
+    if not any(a == "--strace" or a.startswith("--strace=") and a != "--strace=false"
+               for a in args):
+        return ""
+    for i, arg in enumerate(args):
+        value = (arg.split("=", 1)[1] if arg.startswith("--debug-log=")
+                 else args[i + 1] if arg == "--debug-log" and i + 1 < len(args) else None)
+        if value is None:
+            continue
+        others = value.replace("%ID%", "")
+        if value.endswith("/") and "%ID%" in value and "%" not in others:
+            return value
+    return ""
+
+
 class Problem(StrEnum):
     """Why DockerSandbox cannot run, so the install prompt can say what to do
     (dependencies.py)."""
@@ -183,6 +259,8 @@ class DockerSandbox:
         # The archive holds the folder plus a header per file, so twice it is room enough.
         self.export_limit = max(EXPORT_LIMIT, 2 * size_bytes(disk))
         self._capacity: int | None = None  # capacity(), once Docker has said
+        self._runtime: Runtime | None = None  # runtime(), once Docker has said
+        self.runtime_problem = ""  # why the wanted runtime cannot be used
 
     @property
     def pull_command(self) -> str:
@@ -219,8 +297,29 @@ class DockerSandbox:
         problem = self.check()
         if problem:
             return problem[1]
+        self.runtime()
+        if self.runtime_problem:
+            return self.runtime_problem
         self.sweep()
         return ""
+
+    def runtime(self) -> Runtime:
+        """The runtime runs use (choose_runtime), from `docker info` once and kept. Docker's
+        default when Docker does not say; RUNTIME_ENV=gvisor then makes runtime_problem.
+        With `runc` (the default) Docker is not asked: there is nothing to choose."""
+        if self._runtime is not None:
+            return self._runtime
+        wanted = os.environ.get(RUNTIME_ENV, DEFAULT_RUNTIME)
+        if wanted.strip().lower() == "runc":
+            self._runtime, self.runtime_problem = Runtime(), ""
+            return self._runtime
+        try:
+            result = self._docker("info", "--format", "{{json .Runtimes}}")
+            runtimes = json.loads(result.stdout) if result.returncode == 0 else {}
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            runtimes = {}
+        self._runtime, self.runtime_problem = choose_runtime(runtimes, wanted)
+        return self._runtime
 
     def capacity(self) -> int | None:
         """How many workspaces Docker can hold at once at this sandbox's limits: its CPUs
@@ -269,6 +368,7 @@ class DockerSandbox:
             if result.returncode != 0:
                 raise SandboxError(
                     f"the sandbox container did not start: {result.stderr.strip()[-200:]}")
+            workspace.container_id = result.stdout.strip()
             workspace.put(fixtures, WORKDIR)
         except BaseException:
             workspace.close()
@@ -276,8 +376,10 @@ class DockerSandbox:
         return workspace
 
     def _run_args(self, name: str) -> list[str]:
+        runtime = self.runtime()
         return [
             "run", "--detach", "--name", name, "--pull", "never",
+            *(["--runtime", runtime.name] if runtime.name else []),
             "--label", f"{STARTED_LABEL}={int(time.time())}",
             # tini as PID 1, so processes the run leaves behind are reaped.
             "--init",
@@ -353,6 +455,75 @@ class DockerWorkspace:
 
     def __init__(self, sandbox: DockerSandbox, name: str):
         self.sandbox, self.name = sandbox, name
+        self.container_id = ""  # what `docker run --detach` printed: gVisor's %ID%
+        self._trace_starts: dict[str, int] = {}  # trace_start()
+        self._trace_sizes: dict[str, int] | None = None  # trace_mark()
+
+    def _trace_files(self) -> list[Path]:
+        """This run's gVisor log files, when the runtime logs system calls: the boot log,
+        where the sandbox's kernel writes them (or every file, if none is named so)."""
+        runtime = self.sandbox.runtime()
+        if not runtime.trace_dir or not re.fullmatch(r"[0-9a-f]{12,64}", self.container_id):
+            return []
+        folder = Path(runtime.trace_dir.replace("%ID%", self.container_id))
+        try:
+            files = sorted(p for p in folder.iterdir() if p.is_file() and not p.is_symlink())
+        except OSError:
+            return []
+        boot = [p for p in files if "boot" in p.name]
+        return boot or files
+
+    def _trace_offsets(self) -> dict[str, int]:
+        sizes = {}
+        for path in self._trace_files():
+            try:
+                sizes[str(path)] = path.stat().st_size
+            except OSError:
+                pass
+        return sizes
+
+    def trace_start(self) -> None:
+        """Note how far the log has got just before the agent starts: what ran before it
+        (the skill's files copied in, the fixtures) is the runner's, not the run's."""
+        self._trace_starts = self._trace_offsets()
+
+    def trace_mark(self) -> None:
+        """Note how far the log has got, once the agent is done: what the checks run after
+        it is theirs, not the run's, and is not read."""
+        self._trace_sizes = self._trace_offsets()
+
+    def trace_events(self) -> tuple[list[ToolAction], bool] | None:
+        """The run's system calls the audit reads (gvisor_trace), from trace_start() up to
+        trace_mark(), and whether some were not read; None when the runtime does not log
+        them or the log cannot be read. Read after close(), so gVisor has written
+        everything."""
+        files = self._trace_files()
+        if not files:
+            return None
+        lines: list[str] = []
+        budget, cut = MAX_TRACE_BYTES, False
+        for path in files:
+            limit = (self._trace_sizes.get(str(path), 0) if self._trace_sizes is not None
+                     else None)
+            begin = self._trace_starts.get(str(path), 0)
+            if limit is not None:
+                limit = max(0, limit - begin)
+            try:
+                with open(path, "rb") as f:
+                    f.seek(begin)
+                    want = budget if limit is None else min(limit, budget)
+                    data = f.read(want)
+                    if limit is None or limit > budget:
+                        cut = cut or bool(f.read(1))
+            except OSError:
+                return None
+            budget -= len(data)
+            lines.extend(data.decode("utf-8", "replace").splitlines())
+            if budget <= 0:
+                cut = True
+                break
+        events, more = gvisor_trace.parse(lines)
+        return events, cut or more
 
     def run_command(self, command: str, timeout: float,
                     input: bytes | IO[bytes] | None = None) -> CommandResult:

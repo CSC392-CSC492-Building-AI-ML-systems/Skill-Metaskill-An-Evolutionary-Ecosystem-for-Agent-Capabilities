@@ -6,13 +6,13 @@ How well `generalize` separates a skill's reusable logic from its author's perso
 
 `generalize` inventories the skill, runs the regex layer (`metaskill/generalize/detect.py`) and any add-on detector such as [metaskill-laya](../plugins/metaskill-laya/README.md) (once, over the source, within the add-on time limit), and writes a separate output directory (MET-12):
 
-- `generalized-skill/`: a copy of every scanned file, with each `replace` finding swapped for a `{{config.<key>}}` placeholder. Repeated values with the same purpose share a key. Skipped files are not copied, and the source is never modified.
-- `config.schema.json` and `config.example.json`: one required field per placeholder; the example's values are blank.
+- `generalized-skill/`: a copy of the skill. Each `replace` finding in a scanned file is swapped for a `{{config.<key>}}` placeholder; repeated values with the same purpose share a key. Supporting files the inventory could not scan (images, a `LICENSE`, supporting files over the size limit or not UTF-8) are copied unchanged, since the skill may need them, and listed as `copied_unchecked` with a warning. Symlinks and unreadable files are not copied. The source is never modified. A skill without a readable root `SKILL.md` is refused.
+- `config.schema.json` and `config.example.json`: one required field per new placeholder; the example's values are blank. `{{config.x}}` text already in the source is left as it is and kept out of the schema (personalize then leaves it unchanged too); new keys never reuse its names.
 - `findings.json`: every finding's location, category, rule, action and status, without the detected values, plus the residual scan of the output.
 
-`review` findings are left unchanged unless a decisions file approves them. The decisions file is a `decisions_path` argument of the Python API (`generalize_skill`); the `/metaskill` tool does not pass one yet. After writing, the output is rescanned with the regex layer only. The status is `ok` when nothing is left for review and nothing unexpected remains, `partial` otherwise (the tool then returns `success: false`), and `error` when nothing was written.
+`review` findings are left unchanged unless a decisions file approves them: a JSON object mapping finding IDs (from `unresolved` or `findings.json`) to `approve` or `skip`, passed as `decisions_path` (tool argument, `/metaskill generalize <skill> --decisions <file>`, or the Python API). After writing, the output is rescanned with the regex layer only. The status is `ok` when nothing is left for review and nothing unexpected remains. It is `partial`, with a `message` saying the output was written and what is left, when findings await review, something unexpected remains, an add-on detector did not finish, or a file with placeholders is over the size personalize can fill (1 MiB per file, or 500 files / 25 MiB in all); the tool then returns `success: false`. It is `error`, with a reason and nothing written, when the run is refused (missing or skipped root `SKILL.md`, no readable supported source files, an output that exists, a symlink, an output inside the source, a bad decisions file).
 
-A root `SKILL.md` skipped by inventory (for example, over the 1 MiB per-file limit, binary, or not UTF-8) makes generalization return `error` before writing output, even when supporting files are readable. An inventory with no readable supported source files is also refused, and so is a skill with no `SKILL.md` at its top level (or a standalone file not named `SKILL.md`). Only the top-level `SKILL.md` is the entry point: one in a subfolder is a supporting file, and skipping it does not block the run. An existing empty destination is left empty.
+A root `SKILL.md` skipped by inventory (for example, over the 1 MiB per-file limit, binary, or not UTF-8) makes generalization return `error` before writing output, even when supporting files are readable. An inventory with no readable supported source files is also refused, and so is a skill with no `SKILL.md` at its top level (or a standalone file not named `SKILL.md`). Only the top-level `SKILL.md` is the entry point: one in a subfolder is a supporting file: if it cannot be scanned it is copied unchanged, like other unscanned files, and does not block the run. An existing empty destination is left empty.
 
 This document measures **detection**: whether a value is found and which action it gets.
 
@@ -134,7 +134,7 @@ A clean result means only that no rule matched. The edge cases in section 3 show
 
 ## 5. Known limitations
 
-- The `/metaskill` tool cannot pass a decisions file yet, so through the tool every `review` finding stays unchanged in the generalized skill.
+- Files copied without being checked (images, `LICENSE`, over-limit or non-UTF-8 files) can still hold personal values; review them before sharing a template.
 - No reviewed ground truth on real skills, so no real-world accuracy rate.
 - The regex layer finds 7% of free-form personal data (names, addresses, birth dates, ID numbers) on the labeled corpus. Laya covers this, but it is optional, about 1 GB, and slow on CPU.
 - Organization-specific plain strings (team, project, channel, and tenant names without a known host suffix) are not detected.

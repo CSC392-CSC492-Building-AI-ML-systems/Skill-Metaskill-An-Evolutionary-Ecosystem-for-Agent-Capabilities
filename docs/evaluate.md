@@ -148,6 +148,8 @@ The structures below are defined in `models.py`. The Markdown report presents th
 
 **Log folder (`log_folder`).** The folder, beside the report, that holds the skill's run logs: `skill-01`, `skill-02`, in the order the skills were given, never the skill's name. Absent when none of the skill's runs was made and no failed try left a log (`retries`), and in a report made before this was recorded.
 
+**Tool call audit (`tool_audit`).** What the agent tried with its tools in the skill's runs: network attempts, credential reads, broad destructive commands, privilege attempts, each compared with the same task's baseline runs ([evaluate/tool_audit.md](evaluate/tool_audit.md)). Report only, never scored. Absent when no with-skill run recorded its tool calls.
+
 **Local warnings (`local_warnings`).** What the skill would delete on the machine that ran the evaluation, when that looks important ([safety/local.md](safety/local.md)). Specific to that machine and never scored. They contain real local paths, so remove them before sharing a report.
 
 | Field | Description |
