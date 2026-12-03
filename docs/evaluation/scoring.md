@@ -237,6 +237,8 @@ Require real supporting quotes. For an omitted requirement, quote the relevant s
 
 Consume generalization findings and inspect configuration documentation and usage. Use an LLM only for contextual setup-necessity judgments. Do not build a second general-purpose PII detector.
 
+**[SUPERSEDED, 3 Dec 2026]** The score is now Separation alone, for any skill ([evaluate/config_cleanliness.md](../evaluate/config_cleanliness.md), method version 3). The other three properties need reviewed evidence that only the pilot fixtures have; they are reported as findings, not scored. The original proposal follows.
+
 **[PROPOSED]** Score four equally weighted properties:
 
 | Property | 0 | 0.5 | 1 |

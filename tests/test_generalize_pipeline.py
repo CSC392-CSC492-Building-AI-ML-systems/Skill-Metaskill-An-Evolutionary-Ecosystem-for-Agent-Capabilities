@@ -387,6 +387,16 @@ def test_config_template_has_required_metadata_and_blank_examples(tmp_path):
     assert fields["contact_email"].category is Category.EMAIL
 
 
+def test_workspace_settings_are_named_after_what_they_hold(tmp_path):
+    skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": "Post to #tidewater-releases and upload to s3://tidewater-reports-prod.\n",
+    })
+    result = scan_skill(skill)
+    text = result.files[0].text
+    fields, _ = assign_config_fields((f, text[f.start:f.end]) for f in result.findings)
+    assert set(fields) == {"chat_channel", "storage_bucket"}
+
+
 # --- the generalized template ---------------------------------------------------
 
 def test_pipeline_replaces_values_without_changing_source_or_leaking_secret(tmp_path):

@@ -276,7 +276,7 @@ def test_config_cleanliness_shares_the_runs_judge():
     assert Dimension.CONFIG_CLEANLINESS in JUDGED
 
 
-def test_any_skill_gets_a_partial_separation_score_with_a_judge(tmp_path):
+def test_any_skill_gets_a_separation_score_with_a_judge(tmp_path):
     skill = skill_at(tmp_path, (
         "# Weekly report\n\n"
         "Write the report for Quillon Bio.\n"
@@ -285,7 +285,8 @@ def test_any_skill_gets_a_partial_separation_score_with_a_judge(tmp_path):
     judge = FakeJudge(flags=[{"value": "Quillon Bio", "kind": "organization_or_person",
                               "quote": "Write the report for Quillon Bio."}], own=["quillon"])
     result = config_cleanliness.score(skill, EvaluationConfig(), judge=judge)
-    assert result.status is Status.PARTIAL and result.value == 0.75
+    # Separation is the whole dimension, so the score is complete, not partial.
+    assert result.status is Status.OK and result.value == 0.75
     assert result.reason == "Separation: 2 values only one organization would use."
     found = [f for f in result.findings if f.source == "config-separation"]
     assert sorted((f.rule, f.location, f.severity) for f in found) == [
@@ -300,7 +301,7 @@ def test_any_skill_gets_a_partial_separation_score_with_a_judge(tmp_path):
 def test_a_clean_skill_scores_one(tmp_path):
     skill = skill_at(tmp_path, "# Word count\n\nCount the words in the file the user names.\n")
     result = config_cleanliness.score(skill, EvaluationConfig(), judge=FakeJudge())
-    assert result.status is Status.PARTIAL and result.value == 1.0
+    assert result.status is Status.OK and result.value == 1.0
 
 
 class FakeLlm:
@@ -336,7 +337,7 @@ def test_separation_runs_on_the_runs_shared_judge_and_asks_for_no_model_of_its_o
 def test_the_detail_names_the_model_that_ran_separation(tmp_path):
     skill = skill_at(tmp_path, "# Word count\n\nCount the words in the file the user names.\n")
     result = config_cleanliness.score(skill, EvaluationConfig(), llm=FakeLlm(NOTHING_FIXED))
-    assert "Separation ran on fake/main; only gpt-5.4-mini has been measured" in result.detail
+    assert "Separation ran on fake/main; it has been measured on gpt-5.4-mini and gpt-6-luna" in result.detail
     # A judge that cannot say (the fake one) leaves the line out.
     assert "ran on" not in config_cleanliness.score(skill, EvaluationConfig(), judge=FakeJudge()).detail
 
@@ -371,7 +372,7 @@ def test_without_a_judge_the_dimension_is_skipped_as_before(tmp_path):
     skill = skill_at(tmp_path, "# Word count\n\nCount the words.\n")
     result = config_cleanliness.score(skill, EvaluationConfig())
     assert result.status is Status.SKIPPED and result.value is None
-    assert "needs a judge model" in result.detail
+    assert "needs a judge model" in result.reason
 
 
 @pytest.mark.parametrize("variant, value", [("reference", 1.0), ("hardcoded", 0.0)])
@@ -387,8 +388,17 @@ def test_reports_record_the_config_cleanliness_version():
     from metaskill.evaluate.models import ReportMeta
     meta = EvaluationConfig().to_meta("t", ["a"], "", "2",
                                       config_cleanliness_version=config_cleanliness.METHOD_VERSION)
-    assert meta.config_cleanliness_version == "2"
-    assert ReportMeta.from_dict(meta.to_dict()).config_cleanliness_version == "2"
+    assert meta.config_cleanliness_version == "3"
+    assert ReportMeta.from_dict(meta.to_dict()).config_cleanliness_version == "3"
     old = {k: v for k, v in meta.to_dict().items() if k != "config_cleanliness_version"}
     assert ReportMeta.from_dict(old).config_cleanliness_version == ""
-    assert "- Config Cleanliness version: 2" in rank.markdown(meta, rank.rank([], EvaluationConfig()))
+    assert "- Config Cleanliness version: 3" in rank.markdown(meta, rank.rank([], EvaluationConfig()))
+
+
+def test_documentation_findings_are_reported_but_do_not_change_the_score(tmp_path):
+    skill = skill_at(tmp_path, "# Word count\n\nCount the words in the file the user names.\n",
+                     {"config.schema.json": '{"required":["org"],"properties":{"org":{}}}'})
+    result = config_cleanliness.score(skill, EvaluationConfig(), judge=FakeJudge())
+    assert result.status is Status.OK and result.value == 1.0
+    assert [f.rule for f in result.findings if f.source == "config-checks"] == ["missing-required-description"]
+    assert "reported, not scored" in result.detail

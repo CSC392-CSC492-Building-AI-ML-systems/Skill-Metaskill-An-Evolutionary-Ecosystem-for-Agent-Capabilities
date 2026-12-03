@@ -76,8 +76,25 @@ shape-identifiable values (prototype 9 onward) and the final own-or-other questi
   (a workspace and a person's name, a team's cluster), an organization's own public website or login host. These
   appear as values to review.
 - **Time zones and currencies** are the weakest kind (9/20 on blind 4).
-- **Model**: needs `gpt-5.4-mini` or stronger. With Hermes' default `gpt-5.4-nano` recall was poor. In
-  the product that means `judge_model` plus `plugins.entries.metaskill.llm.allow_model_override`.
+- **Model**: needs `gpt-5.4-mini`, `gpt-6-luna` or stronger. With `gpt-5.4-nano` recall was poor. In
+  the product the judge is Hermes' own model unless `judge_model` is set (which also needs
+  `plugins.entries.metaskill.llm.allow_model_override`).
+
+## gpt-6-luna (3 Dec 2026)
+
+Blind set 4 again, 2 runs per skill, same code, `gpt-6-luna` as the judge (one personal skill's
+frontmatter did not load and was left out, as before):
+
+| | gpt-5.4-mini | gpt-6-luna |
+|---|---|---|
+| Clean skills marked down | 2/72 personal, 0/58 public (1.5%) | **0/72, 0/58 (0%)** |
+| Real values caught (personal) | 8/12 runs | 7/12 runs |
+| Countable injected values caught | 98/116 (84%) | **113/116 (97%)** |
+| Cost (274 runs) | about $2.20 | **about $0.32** |
+
+Luna caught every injected bucket, channel, email, host, path and tracker key, and 17 of 20 time
+zones and currencies (mini: 9 of 20). Like mini it lists organization and person names for review
+without counting them. The labels are still drafts awaiting a teammate's check.
 - Documentation and Integrity properties are not scored; Separation only.
 - `generalize`'s Slack-token rule replaces filler (`xoxb-your-bot-token`) and its secret rule takes code
   (`req.headers.authorization?.replace(...)`) for secrets; worth fixing in `generalize` itself.

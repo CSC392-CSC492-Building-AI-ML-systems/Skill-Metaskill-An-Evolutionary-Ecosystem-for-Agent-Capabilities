@@ -61,9 +61,21 @@ def _normalize_name(value: str) -> str:
     return value[:64].rstrip("_") or "setting"
 
 
+# Rules whose findings say more than their category, named after what they hold.
+_RULE_NAMES = {
+    "storage_bucket": "storage_bucket",
+    "chat_channel": "chat_channel",
+    "issue_project_key": "issue_project_key",
+    "currency": "currency",
+    "time_zone": "time_zone",
+}
+
+
 def _base_name(finding: Finding) -> str:
     if finding.name:
         return _normalize_name(finding.name)
+    if finding.rule in _RULE_NAMES:
+        return _RULE_NAMES[finding.rule]
     return {
         Category.EMAIL: "contact_email",
         Category.PHONE: "contact_phone",
