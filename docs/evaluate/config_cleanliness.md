@@ -125,27 +125,14 @@ the judge did not see. If nothing was counted then, the dimension is
 `skipped` rather than 1.0: nothing found in part of a skill is not a clean
 skill. Values that were counted still lower the score.
 
-Separation asks `gpt-5.4-mini` itself (`JUDGE_MODEL` in
-`config_cleanliness.py`), whatever `judge_model` is: with `gpt-5.4-nano` the
-method missed most real values in the measurement, and `gpt-5.4-mini` met the
-agreed bar. Hermes allows a plugin to pick its model only when `config.yaml`
-says so:
-
-```yaml
-plugins:
-  entries:
-    metaskill:
-      llm:
-        allow_model_override: true
-        allowed_models: [gpt-5.4-mini]
-```
-
-Without it Hermes refuses the call, and Separation runs on the run's shared
-judge (`JUDGED`, the `judge_model` setting) instead; the dimension's detail
-then says so, as that model may find fewer values. Its calls go through the
-"Metaskill judge" auxiliary task where Hermes has one (`TASKED`), wait out the
-run's rate-limit pauses, and its model and tokens are added to the report's
-`judge_model` and `judge_usage`. The method's
+Separation runs on the run's shared judge (`JUDGED`, the `judge_model`
+setting), as Clarity does, so it works with whatever model and provider the
+user's Hermes uses; the model is recorded in the report's `judge_model`. The
+model matters: in the measurement, `gpt-5.4-nano` missed most real values and
+`gpt-5.4-mini` met the agreed bar
+([benchmarks/config_separation/RESULTS.md](../../benchmarks/config_separation/RESULTS.md)).
+No other model has been measured, so a judge model at least as capable as
+`gpt-5.4-mini` is recommended. The method's
 version is recorded in each report as `config_cleanliness_version`; scores
 from version 1 (hand-written evidence only) do not compare.
 

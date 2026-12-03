@@ -3,8 +3,8 @@
 Hand-written, hash-pinned evidence decides where there is any (the bundled pilot skills): a confirmed
 Separation failure scores 0, a fully reviewed reference 1. Every other skill is scored on Separation by
 config_separation.py when a judge model is available: what in the skill belongs to the one user or
-organization it was written for. Separation asks JUDGE_MODEL itself, whatever judge_model is, since a
-smaller model misses most values; where Hermes refuses that model it runs on the shared judge and says so. That score is `partial`, as Documentation, Integrity and Necessary
+organization it was written for. It runs on the run's judge model (judge_model), as Clarity does, so it
+works with whatever model the user's Hermes uses. That score is `partial`, as Documentation, Integrity and Necessary
 setup are not scored without reviewed evidence. Without a judge the dimension is skipped, with the
 deterministic findings it always reports (config-checks, config-evidence).
 """
@@ -18,18 +18,13 @@ from . import config_separation
 from .config_checks import FixedSettingEvidence, check_configuration
 from .config_evidence import collect_configuration_evidence
 from .golden.config_evidence import configuration_evidence, reference_usage
-from .judge import Judge, JudgeUnavailable
+from .judge import Judge
 from .models import Dimension, DimensionScore, EvaluationConfig, Finding, Severity, Skill, Status
 
 # Version of how this dimension is scored, recorded as ReportMeta.config_cleanliness_version: scores from
 # different versions do not compare. 1: hand-written evidence only (other skills unscored). 2: Separation
 # found by config_separation.py for every skill, when a judge is available.
 METHOD_VERSION = "2"
-
-# The model Separation asks, whatever judge_model is: gpt-5.4-nano missed most real values in the
-# measurement (benchmarks/config_separation), gpt-5.4-mini met the bar. Hermes only allows it with
-# plugins.entries.metaskill.llm.allow_model_override; otherwise Separation falls back to the shared judge.
-JUDGE_MODEL = "gpt-5.4-mini"
 
 SCHEMA_NAME = "config.schema.json"
 MAX_SCHEMA_BYTES = 256 * 1024
@@ -65,14 +60,12 @@ def score(
     fixed_settings: Iterable[FixedSettingEvidence] = (),
     consumed_settings: frozenset[str] | None = None,
     usage_complete: bool = False,
-    task: str | None = None,
 ) -> DimensionScore:
     """Configuration Cleanliness for one skill. Hand-written evidence decides where there is any;
-    otherwise Separation is scored by a judge of its own on JUDGE_MODEL, built on `llm` (through `task`,
-    the auxiliary task, where Hermes registered it). If Hermes refuses that model, or there is no `llm`,
-    `judge` (the run's shared Judge) is used, or one on judge_model. Other judge errors propagate, as for
-    Clarity: evaluate reports them on the dimension. The own judge's model and tokens are recorded on the
-    score; the shared judge's are totalled by evaluate."""
+    otherwise Separation is scored with `judge` (the run's shared Judge, on judge_model), or a judge built
+    on `llm` when there is none (tests, direct calls). Judge errors propagate, as for Clarity: evaluate
+    reports them on the dimension. The shared judge's model and tokens are totalled by evaluate; a judge
+    built here records its own on the score."""
     schema, schema_detail = _schema(skill)
     discovered = collect_configuration_evidence(skill)
     schema_detail += " " + discovered.detail
@@ -134,27 +127,11 @@ def score(
             detail=schema_detail + " Separation needs a judge model, and none is available.",
             findings=findings,
         )
-    note = ""
-    if llm is not None:
-        own = Judge(llm, task=task, provider=config.judge_provider, model=JUDGE_MODEL,
-                    retries=config.judge_retries, max_chars=config.judge_max_chars)
-        own.backoff = getattr(judge, "backoff", None)  # the run's rate-limit pause and retries
-        try:
-            return _recorded(_separation(skill, own, findings), own)
-        except JudgeUnavailable as e:
-            why = (f"Hermes did not allow it: set allow_model_override: true and allowed_models: "
-                   f"[{JUDGE_MODEL}] under plugins.entries.metaskill.llm in config.yaml"
-                   if isinstance(e.__cause__, PermissionError) else str(e))
-            note = (f" Separation asks {JUDGE_MODEL}, which was not available ({why}); it ran on the "
-                    "shared judge model instead, which may find fewer values.")
     if judge is None:  # tests and direct calls: no shared judge
-        judge = Judge(llm, task=task, provider=config.judge_provider, model=config.judge_model,
+        judge = Judge(llm, provider=config.judge_provider, model=config.judge_model,
                       retries=config.judge_retries, max_chars=config.judge_max_chars)
-        result = _recorded(_separation(skill, judge, findings), judge)
-    else:
-        result = _separation(skill, judge, findings)
-    result.detail += note
-    return result
+        return _recorded(_separation(skill, judge, findings), judge)
+    return _separation(skill, judge, findings)
 
 
 def _recorded(result: DimensionScore, judge: Judge) -> DimensionScore:

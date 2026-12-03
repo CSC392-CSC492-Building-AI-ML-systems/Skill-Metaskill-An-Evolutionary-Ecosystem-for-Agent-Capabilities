@@ -202,7 +202,7 @@ The settings a run used, so a reader can tell what produced the scores. It is a 
 | `scanner_version` | External scanner version; empty if it did not run |
 | `checks_version` | Version of our own safety rule set |
 | `agent_model` | The model(s) the task sessions ran on, as Hermes resolved them; empty if no task ran |
-| `judge_usage` | Tokens and calls the judge(s) used (`input_tokens`, `output_tokens`, `calls`): the task runs' LLM checks, the run's shared judge (Clarity, Configuration Cleanliness), and any dimension that built its own (`DimensionScore.judge_usage`: the deep safety tier, and Configuration Cleanliness's `gpt-5.4-mini` judge); empty if no model judged |
+| `judge_usage` | Tokens and calls the judge(s) used (`input_tokens`, `output_tokens`, `calls`): the task runs' LLM checks, the run's shared judge (Clarity, Configuration Cleanliness), and any dimension that built its own (`DimensionScore.judge_usage`, the deep safety tier); empty if no model judged |
 | `clarity_rubric_version` | `clarity.RUBRIC_VERSION` for the run; empty in reports written before it was recorded |
 | `config_cleanliness_version` | `config_cleanliness.METHOD_VERSION` for the run; empty in reports written before it was recorded (version 1) |
 | `check_prompt_version` | `judge.CHECK_PROMPT_VERSION` when tasks ran: how their LLM checks were judged (the prompt, asking again for a quote not found, and how quotes are matched, [judge.md](judge.md) 1.4). Pass rates from different versions do not compare, even with the same config hash. Empty if no task ran, or in reports written before it was recorded; the Markdown header prints it only when set |

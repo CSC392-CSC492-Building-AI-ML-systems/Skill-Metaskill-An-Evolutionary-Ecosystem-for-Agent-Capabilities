@@ -85,10 +85,10 @@ TASK_DIMENSIONS = frozenset({Dimension.QUALITY, Dimension.ROBUSTNESS, Dimension.
 JUDGED = {Dimension.CLARITY, Dimension.CONFIG_CLEANLINESS}
 
 # Dimensions whose score() takes task=, the auxiliary task their own model calls go through
-# (safety's deep tier: the review's judge and Cisco's LLM analyzer; Config Cleanliness's own
-# judge). Given only where Hermes registered it, as Judge.from_context does, so every judge of
-# a call runs through the task the user set for "Metaskill judge", not on the main model.
-TASKED = {Dimension.SAFETY, Dimension.CONFIG_CLEANLINESS}
+# (safety's deep tier: the review's judge and Cisco's LLM analyzer). Given only where Hermes
+# registered it, as Judge.from_context does, so every judge of a call runs through the task the
+# user set for "Metaskill judge", not on the main model.
+TASKED = {Dimension.SAFETY}
 
 # DimensionStatus.detail when the judge's provider did not answer (JudgeCallFailed).
 PROVIDER_FAILED = "failed: the judge model's provider did not answer"

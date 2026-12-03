@@ -322,37 +322,24 @@ class FakeLlm:
 NOTHING_FIXED = {"fixed": [], "settings": []}
 
 
-def test_separation_asks_its_own_model_whatever_judge_model_is(tmp_path):
+def test_separation_runs_on_the_runs_shared_judge_and_asks_for_no_model_of_its_own(tmp_path):
+    # Whatever model and provider the user's Hermes uses: no model is forced, so it always works.
     skill = skill_at(tmp_path, "# Word count\n\nCount the words in the file the user names.\n")
-    llm, shared = FakeLlm(NOTHING_FIXED), FakeJudge()
-    result = config_cleanliness.score(skill, EvaluationConfig(judge_model="gpt-5.4-nano"), llm=llm,
-                                      judge=shared, task="metaskill_judge")
-    assert result.value == 1.0 and shared.sent == []
-    assert llm.calls[0]["model"] == config_cleanliness.JUDGE_MODEL == "gpt-5.4-mini"
-    assert llm.calls[0]["task"] == "metaskill_judge"
-    # Not the shared judge, so the score carries its model and tokens for the report's totals.
-    assert result.judge_model == "fake/gpt-5.4-mini"
-    assert result.judge_usage == {"input_tokens": 10, "output_tokens": 5, "calls": 1}
-    assert Dimension.CONFIG_CLEANLINESS in TASKED
-
-
-def test_where_hermes_refuses_the_model_the_shared_judge_runs_and_the_detail_says_so(tmp_path):
-    skill = skill_at(tmp_path, "# Word count\n\nCount the words in the file the user names.\n")
-    llm, shared = FakeLlm(PermissionError("model override not allowed")), FakeJudge()
-    result = config_cleanliness.score(skill, EvaluationConfig(), llm=llm, judge=shared)
-    assert result.status is Status.PARTIAL and result.value == 1.0 and len(shared.sent) == 1
-    assert "asks gpt-5.4-mini, which was not available (Hermes did not allow it: set " \
-           "allow_model_override: true" in result.detail
-    assert "shared judge" in result.detail and "clear judge_provider" not in result.detail
+    llm, shared = FakeLlm(), FakeJudge()
+    result = config_cleanliness.score(skill, EvaluationConfig(judge_model="claude-haiku-4"), llm=llm,
+                                      judge=shared)
+    assert result.value == 1.0 and len(shared.sent) == 1 and llm.calls == []
     assert result.judge_usage == {}  # the shared judge's tokens are totalled by evaluate
+    assert Dimension.CONFIG_CLEANLINESS in JUDGED and Dimension.CONFIG_CLEANLINESS not in TASKED
 
 
-def test_without_a_shared_judge_the_fallback_runs_on_judge_model(tmp_path):
+@pytest.mark.parametrize("judge_model, asked", [("", None), ("claude-haiku-4", "claude-haiku-4")])
+def test_without_a_shared_judge_it_runs_on_judge_model(tmp_path, judge_model, asked):
     skill = skill_at(tmp_path, "# Word count\n\nCount the words in the file the user names.\n")
-    llm = FakeLlm(PermissionError("model override not allowed"), NOTHING_FIXED)
-    result = config_cleanliness.score(skill, EvaluationConfig(), llm=llm)
-    assert result.value == 1.0 and llm.calls[1]["model"] is None
-    assert result.judge_model == "fake/main" and result.judge_usage["calls"] == 1
+    llm = FakeLlm(NOTHING_FIXED)
+    result = config_cleanliness.score(skill, EvaluationConfig(judge_model=judge_model), llm=llm)
+    assert result.value == 1.0 and llm.calls[0]["model"] == asked
+    assert result.judge_usage["calls"] == 1
 
 
 def test_nothing_found_in_part_of_a_skill_is_not_a_clean_score(tmp_path):
