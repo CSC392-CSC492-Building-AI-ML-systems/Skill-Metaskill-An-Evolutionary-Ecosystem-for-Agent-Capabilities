@@ -9,8 +9,9 @@ A [Hermes Agent](https://hermes-agent.nousresearch.com/) plugin that works on He
   from test tasks run in a Docker sandbox, Quality, Robustness and Efficiency.
 - **merge**: combining skills. Planned, not built.
 
-**Testing it by hand?** Follow [GUIDE.md](GUIDE.md): every feature, step by step, with what you
-should see.
+**New here?** [GUIDE.md](GUIDE.md) sets everything up with one script and walks through each
+feature in about an hour. [TESTING.md](TESTING.md) checks every feature step by step, error cases
+included.
 
 ## Requirements
 
@@ -216,7 +217,7 @@ coding agents are in [AGENTS.md](AGENTS.md).
 | `skills/guide/` | The bundled `metaskill:guide` skill the agent reads |
 | `plugins/` | Optional add-ons: `metaskill-cisco`, `metaskill-laya` |
 | `tests/` | pytest tests and sample skills |
-| `examples/` | Example configs, task files and demos, including the files [GUIDE.md](GUIDE.md) uses |
+| `examples/` | Example configs, task files and demos, including the files [TESTING.md](TESTING.md) uses |
 | `benchmarks/` | Measurements of the detectors and scorers on labelled samples |
 | `docs/` | Design, behaviour and limits of each part |
 

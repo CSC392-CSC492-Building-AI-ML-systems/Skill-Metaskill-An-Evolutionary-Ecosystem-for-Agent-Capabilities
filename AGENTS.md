@@ -13,8 +13,8 @@ folder as a Python package and calls `register(ctx)` in `__init__.py`, which reg
 - the "Metaskill judge" auxiliary task, the model used for LLM judging.
 
 The work is in `metaskill/`: `generalize/`, `personalize/`, `evaluate/` (and `merge/`, not built).
-User-facing docs: [README.md](README.md). Hand-test walkthrough: [GUIDE.md](GUIDE.md). Design and
-behaviour of each part: [docs/](docs/).
+User-facing docs: [README.md](README.md). Quick start: [GUIDE.md](GUIDE.md). Step-by-step hand
+tests: [TESTING.md](TESTING.md). Design and behaviour of each part: [docs/](docs/).
 
 ## Commands
 
@@ -67,8 +67,8 @@ python -m pytest tests/test_personalize.py -q   # one file
   section it implements (`docs/evaluate.md 4.3`). Comments say why, not what.
 - Docs are plain, specific prose: what happens, what the user sees, what is not done. Keep the
   doc that describes a behaviour in step with the code that changes it (the PR template asks).
-- When a user-visible command, message or step changes, update [GUIDE.md](GUIDE.md) and
-  [README.md](README.md) too.
+- When a user-visible command, message or step changes, update [GUIDE.md](GUIDE.md),
+  [TESTING.md](TESTING.md) and [README.md](README.md) too.
 
 ## Commits and pull requests
 

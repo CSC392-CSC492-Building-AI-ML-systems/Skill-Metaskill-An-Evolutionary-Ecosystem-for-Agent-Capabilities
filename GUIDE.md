@@ -1,531 +1,347 @@
-# Hand-testing guide
+# Metaskill guide
 
-A step-by-step walkthrough of every Metaskill feature, for someone seeing the project for the
-first time. Each step gives the exact command to type and what you should see. If what you see
-differs, note the step number and what you saw, and keep going: the steps are independent
-unless a step says it needs an earlier one.
+**Metaskill helps you pick, share and reuse agent skills.** A skill is a folder of instructions
+(`SKILL.md`) and scripts that an agent such as Hermes loads to do a job. Metaskill adds three
+things to Hermes:
 
-All files the steps use are in this repository. Nothing here touches your own skills or files
-outside the folders named.
+- **Share a skill.** `generalize` copies a skill and replaces your personal values (keys,
+  emails, paths, hosts) with placeholders, so you can give it to someone else.
+- **Personalize a shared skill.** `personalize` fills those placeholders with your own values.
+- **Compare skills.** It scores skills on Safety, Clarity, Config Cleanliness, Quality,
+  Robustness and Efficiency, and ranks them, so you can see which one to use.
 
-| Part | What it covers | Needs | Time |
-|---|---|---|---|
-| [0](#0-before-you-start) | Setup | Python, Git, Hermes | 15 min |
-| [1](#1-automated-tests) | Automated tests | Python | 5 min |
-| [2](#2-install-the-plugin-in-hermes) | Install the plugin | Hermes | 5 min |
-| [3](#3-finding-skills) | Finding skills by name and path | | 5 min |
-| [4](#4-generalize) | `generalize`: strip personal values out of a skill | | 10 min |
-| [5](#5-personalize) | `personalize`: fill a template with your values | Part 4 | 10 min |
-| [6](#6-evaluate-and-rank-without-tasks) | `evaluate` and `rank`: Safety, Clarity, Config Cleanliness | A model in Hermes | 10 min |
-| [7](#7-settings) | `settings` | | 5 min |
-| [8](#8-evaluate-with-tasks) | Task runs in the Docker sandbox, `--preview`, `stop` | Docker | 20 min |
-| [9](#9-evaluation-plans) | Plans: `configure`, `approve`, `plans` | Docker | 20 min |
-| [10](#10-optional-add-ons) | Optional add-ons (Cisco, Laya) | | 15 min |
-| [11](#11-if-something-goes-wrong) | If something goes wrong | | |
-| [12](#12-reporting-what-you-found) | Reporting what you found | | |
+Your original skills are never changed: every command writes a new copy or a report.
 
-Parts 6, 8 and 9 make real model calls, which cost money on a paid provider. Each says roughly
-how many before you start it.
+| Part | What you do | Time |
+|---|---|---|
+| [1. Set up](#1-set-up) | Get an API key, then one script installs everything | 15 min |
+| [2. Share a skill](#2-share-a-skill-generalize) | Remove personal values from a skill | 10 min |
+| [3. Personalize a skill](#3-personalize-a-shared-skill) | Fill a shared skill with your values | 5 min |
+| [4. Score a skill](#4-score-a-skill-in-five-minutes) | Quick scores on skills Hermes already has | 5 min |
+| [5. Compare skills](#5-compare-skills) | A full ranking with tasks | 20 min |
+| [6. Read the results](#6-reading-the-results) | What the scores mean | 5 min |
+| [7. Clean up](#7-clean-up) | Remove everything the guide made | 2 min |
 
 ---
 
-## 0. Before you start
+## 1. Set up
 
-You need:
+### 1.1 What you need
 
-- [ ] **Git**, to get the code.
-- [ ] **Python 3.12.11 or later** (3.13.4 or later is also fine). Check with `python --version`.
-  On Windows, use `py --version` if `python` is not found.
-- [ ] **Hermes Agent v0.22.5 or later**, with a model set up so you can chat with it. Install it
-  from <https://hermes-agent.nousresearch.com/>. Check with `hermes --version`. Older versions
-  work, but `/metaskill settings` shows a list instead of a menu.
-- [ ] **Docker**, installed and running, for parts 8 and 9 only. Check with `docker info`: it
-  should print details, not an error.
-- [ ] **Free memory** for parts 8 and 9: about 860 MB for each session that runs at once. With
-  less than about 14 GB free, fewer of the 16 run at once, so the runs take longer but still work.
+- **An account with a model provider**, and an API key (1.2).
+- **Docker, installed and running**, for part 5. Check with `docker info`: it should print
+  details, not an error.
+- **Git**, and **Python 3.9 or later** for the demo script (`python3 --version`).
+- **About 14 GB of free memory** for part 5 to run at full speed. With less, it runs fewer
+  sessions at once and takes longer, but still works.
 
-Get the code:
+You do not need to install Hermes yourself: the setup script offers to. On Windows, run
+everything in this guide inside WSL.
 
-```bash
-git clone https://github.com/CSC392-CSC492-Building-AI-ML-systems/Skill-Metaskill-An-Evolutionary-Ecosystem-for-Agent-Capabilities.git metaskill
-cd metaskill
-```
+### 1.2 Get an API key
 
-**Every command in this guide is run from this `metaskill` folder**, including starting Hermes.
-Relative paths in `/metaskill` commands start from the folder Hermes was started in, so if
-Hermes is started anywhere else, the paths below will not be found.
+Metaskill uses the model Hermes uses. If you already use Hermes with a model, skip this step.
 
----
+1. Create an account with a model provider. We recommend **OpenAI**: our results were measured
+   on **gpt-5.4-mini**, which is also cheap. Other providers work, but scores may differ from ours.
+2. Add credit and create an API key in the provider's dashboard.
+3. **Set a monthly spending limit** there too, so a mistake cannot cost much. The whole guide
+   costs about $0.20 on gpt-5.4-mini; a $1 limit leaves plenty of room.
 
-## 1. Automated tests
+Keep the key at hand for the next step.
+
+### 1.3 Run the setup
 
 ```bash
-python -m pip install pytest
-python -m pytest -q
+git clone https://github.com/CSC392-CSC492-Building-AI-ML-systems/Skill-Metaskill-An-Evolutionary-Ecosystem-for-Agent-Capabilities.git metaskill && cd metaskill && ./setup.sh
 ```
 
-(On Windows, `py -m pip install pytest` and `py -m pytest -q` if `python` is not found.)
+This downloads Metaskill into a `metaskill` folder, moves into it, and runs the setup script. Stay
+in this folder: you start Hermes from it in 1.5.
 
-This takes about 5 minutes. **You should see** a last line like
-`3911 passed, 95 skipped in 273.34s`. The exact counts change as tests are added. Skipped tests are expected: they need Docker, a live Hermes or a paid model,
-and are run by hand. **Any `failed` or `error` count above 0 is worth reporting**, with the
-names of the tests (they are listed just above the last line).
+The script checks each step and only does what is missing, so it can be run again safely:
 
----
+1. **Hermes.** If Hermes is not installed, it asks whether to install it now with Hermes'
+   official installer. Answer `n` to install it yourself from
+   <https://hermes-agent.nousresearch.com/> and run the script again. A version older than
+   v0.22.5 works, with a warning: only `/metaskill settings` looks different.
+2. **A model.** If Hermes has no model set up, it offers to open Hermes' own `hermes model`:
+   choose the provider and model (gpt-5.4-mini), and paste your key when Hermes asks. The key
+   goes straight into Hermes' settings: the script never sees or saves it.
+3. **Metaskill.** It installs the Metaskill plugin and its Cisco safety scanner into Hermes.
+4. **The sandbox.** It downloads the Docker image used in part 5 (skipped, with a warning, if
+   Docker is not running).
 
-## 2. Install the plugin in Hermes
+It does not change your other skills, plugins or Hermes settings.
 
-The plugin is this folder. Link it into Hermes' plugin folder, then enable it.
+**You should see** each step with a ✓, ending with `Metaskill is ready.` If a step fails, it
+says what to do. `./setup.sh --check` reports what is missing without changing anything.
 
-**macOS or Linux:**
+### 1.4 Install the demo skills
 
 ```bash
-mkdir -p ~/.hermes/plugins
-ln -s "$PWD" ~/.hermes/plugins/metaskill
-hermes plugins enable metaskill
+./demo.sh install
 ```
 
-**Windows (PowerShell):**
+This adds three made-up skills to Hermes for parts 2 and 3: `demo-sales-report`,
+`demo-deploy-helper` and `demo-clean`. Their keys, emails and hosts are fake and do not work
+anywhere. Part 7 removes them.
 
-```powershell
-New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\hermes\plugins" | Out-Null
-New-Item -ItemType Junction -Path "$env:LOCALAPPDATA\hermes\plugins\metaskill" -Target "$PWD"
-hermes plugins enable metaskill
-```
-
-If the link command says the path already exists, a metaskill is already installed there. Remove
-that link (not the folder it points to) and run the command again, so Hermes uses this copy.
-
-**Check:**
-
-```bash
-hermes plugins list
-```
-
-**You should see** `metaskill` listed as enabled.
-
-Now start Hermes **from the `metaskill` folder**:
+### 1.5 Start Hermes
 
 ```bash
 hermes
 ```
 
-Every command from here to part 10 is typed into Hermes, not your terminal, unless it says
-"in a terminal".
+Start it from the `metaskill` folder, so the files Metaskill writes land there. Everything from
+here on is typed into Hermes unless it says "in a terminal".
 
-### 2.1 The command responds
+You use Metaskill with `/metaskill` commands. Two to start with:
 
-Type:
+| Type into Hermes | What it does |
+|---|---|
+| `/metaskill` | Lists every command. |
+| `/metaskill skills` | Lists the skills you can use, by name: the demo skills, and about 58 that come with Hermes. |
 
-```text
-/metaskill
-```
-
-**You should see** a usage message that lists `evaluate`, `rank`, `generalize`, `personalize`,
-`skills`, `stop`, `settings` and the plan commands, and ends with a `Folder:` line. That folder
-should be your `metaskill` folder. If it is not, quit Hermes, `cd` into the `metaskill` folder
-and start it again.
-
-### 2.2 The agent knows about the plugin
-
-Type, as a normal message (no slash):
-
-```text
-What can the metaskill tool do?
-```
-
-**You should see** the agent describe generalize, personalize, evaluate and rank. It may load a
-skill called `metaskill:guide` first: that is the plugin's bundled how-to, and is expected.
+A skill can be named by its name (`demo-sales-report`), its category and name
+(`productivity/meeting-action-items`), or a folder path. A typo gets a `Did you mean ...?` and nothing runs.
 
 ---
 
-## 3. Finding skills
+## 2. Share a skill (generalize)
 
-A skill can be given by its installed name, `category/name`, or a folder path.
+`generalize` makes a shareable copy of a skill: personal values are replaced with placeholders
+like `{{config.api_token}}`, and a config file lists what each placeholder needs.
 
-| # | Type | You should see |
-|---|---|---|
-| 3.1 | `/metaskill skills` | The `Folder:` line, then "Skills under this folder" (the repository's sample skills, grouped by folder), then "Installed skills" (the ones Hermes has). |
-| 3.2 | `/metaskill skills clarity` | Only skills whose path or name contains `clarity`, such as `csv-dedupe` and `csv-dedupe-unclear`. |
-| 3.3 | `/metaskill skills zzzz` | `No skills match zzzz.` |
-| 3.4 | `/metaskill evaluate csv-dedup` (a typo) | `No skill found for csv-dedup.` and, if a close name exists among installed or local skills, `Did you mean ...?`. **Nothing runs.** |
-| 3.5 | `/metaskill evaluate` | `metaskill evaluate: which skill?` and how to name one. |
-| 3.6 | `/metaskill evaluate does/not/exist` | `No skill found for does/not/exist.` Nothing runs. |
+**1. Look at the skill first.** In a terminal, open
+`~/.hermes/skills/metaskill-demo/demo-sales-report/`. It has an API key, a Slack webhook, an
+email, a home folder path, a storage bucket, a chat channel and more, all fake.
 
----
-
-## 4. Generalize
-
-`generalize` copies a skill and replaces personal values (emails, hostnames, paths, repository
-links) with placeholders like `{{config.contact_email}}`, so the skill can be shared. It also
-writes a config schema listing what the placeholders need. **The original skill is never
-changed.**
-
-The sample skill is `tests/fixtures/personalize/deploy-helper/original`. Open its `SKILL.md`
-and `scripts/deploy.sh` in an editor first, so you can see the values in it (all invented).
-
-### 4.1 First run: some findings need a decision
+**2. Generalize it.**
 
 ```text
-/metaskill generalize tests/fixtures/personalize/deploy-helper/original --output ta-output/first
+/metaskill generalize demo-sales-report
 ```
 
-**You should see**:
+**You should see** how many values were replaced, how many are **left for review**, and where the
+copy was saved (`metaskill-output/demo-sales-report-template/`, in the folder Hermes was started
+from). It holds:
 
-- `The template was written, but it is not fully generalized. 6 findings left for review...`
-- `Unresolved: 6`
-- A `Saved ...` line for `ta-output/first`.
+- `generalized-skill/`: the copy, with placeholders.
+- `config.example.json`: one empty field per placeholder.
+- `findings.json`: every value found, by file, line and kind, **without the value itself**.
 
-Check in a terminal or file browser that `ta-output/first/` holds `generalized-skill/`,
-`config.schema.json`, `config.example.json` and `findings.json`.
+**Why some are left for review:** keys, personal emails and home paths are clearly personal, so
+they are replaced. Others could be either: an internal host might be your company's or one from
+documentation, and a repository link might be yours or a public project. Those are listed and
+left unchanged until you decide.
 
-Why 6 were left: values the detector is unsure about (a sample email, an internal hostname, a
-repository link) are only replaced when a person approves them. `findings.json` lists each one by
-file, line and rule, **without the value itself**. Open it and check that no email, hostname or
-path from the original skill appears in it.
-
-### 4.2 Second run: approve them with a decisions file
-
-`examples/ta-walkthrough/decisions.json` approves all 6 findings by ID.
-
-```text
-/metaskill generalize tests/fixtures/personalize/deploy-helper/original --decisions examples/ta-walkthrough/decisions.json --output ta-output/template
-```
-
-**You should see** that the skill was generalized with nothing left for review.
-
-Check:
-
-- [ ] `ta-output/template/generalized-skill/scripts/deploy.sh` has `{{config.workspace_path}}`,
-  `{{config.build_host}}` and `{{config.contact_email}}` where the original had real values.
-- [ ] `ta-output/template/config.example.json` has 5 empty fields: `build_host`,
-  `contact_email`, `organization_host`, `repository_url`, `workspace_path`.
-- [ ] The original is unchanged. In a terminal: `git status tests/` shows nothing modified.
-
-### 4.3 Refusals
-
-| # | Type | You should see |
-|---|---|---|
-| 4.3a | The 4.2 command again, unchanged | An error that the output already exists. Nothing is overwritten. |
-| 4.3b | `/metaskill generalize tests/fixtures/personalize` | An error that the folder has no `SKILL.md`. Nothing is written. |
-
-If the Laya add-on (part 10) is installed, it can find more values, so 4.2 may still leave some
-for review. Run part 4 before installing it.
-
----
-
-## 5. Personalize
-
-`personalize` fills a template's placeholders with your values and writes a new copy. Needs
-`ta-output/template` from step 4.2.
-
-### 5.1 A good config
-
-`examples/ta-walkthrough/config.json` has made-up values for all 5 fields.
-
-```text
-/metaskill personalize ta-output/template --config examples/ta-walkthrough/config.json --output ta-output/personalized
-```
-
-**You should see** success, with 8 substitutions, and files saved to `ta-output/personalized`.
-
-Check:
-
-- [ ] `ta-output/personalized/personalized-skill/scripts/deploy.sh` has
-  `WORKDIR="/home/ta/payments"`, `BUILD_HOST="build.example.internal"` and
-  `ta@example.com`, and no `{{config.` left.
-- [ ] `ta-output/personalized/personalize-report.json` gives counts and placeholder names, **but
-  none of the config's values**.
-- [ ] Hermes' reply did not quote any of your values back to you either.
-
-### 5.2 Configs that must be refused
-
-Each of these is refused, and **writes nothing**: check that the `--output` folder named does not
-exist afterwards.
-
-| # | Config file in `examples/ta-walkthrough/` | Use `--output` | You should see |
-|---|---|---|---|
-| 5.2a | `bad-missing-field.json` | `ta-output/bad-a` | `'repository_url' is required but missing` |
-| 5.2b | `bad-email.json` | `ta-output/bad-b` | `'contact_email' is not a valid email` |
-| 5.2c | `bad-line-break.json` | `ta-output/bad-c` | `'workspace_path' contains a line break or control character` |
-| 5.2d | `bad-shell-code.json` | `ta-output/bad-d` | `'build_host' contains characters a shell would run as code in scripts/deploy.sh` |
-
-The command for each is:
-
-```text
-/metaskill personalize ta-output/template --config examples/ta-walkthrough/<file> --output <folder>
-```
-
-Then:
-
-| # | Type | You should see |
-|---|---|---|
-| 5.2e | The 5.1 command again, unchanged | `output path: already exists and is not an empty directory`. The earlier result is untouched. |
-| 5.2f | `/metaskill personalize ta-output/template` (no `--config`) | An error that a config is required. |
-
-### 5.3 Optional: the same without Hermes
-
-In a terminal:
+**3. Check it found everything planted.** In a terminal:
 
 ```bash
-python examples/personalize_demo.py
+./demo.sh check metaskill-output/demo-sales-report-template
 ```
 
-It prints each step: the template, the config, the result, a bad config being refused, an
-existing result being protected, and the original values rebuilding the original skill byte for
-byte. It writes only to a temporary folder.
+It compares the result with the list of fake values it planted, and says which were replaced,
+left for review or missed. Missed values show the limits of finding values by their shape: a
+bucket name, a chat channel or a currency is not always told apart from ordinary text.
+
+**4. Approve the ones left for review (optional).** Write a decisions file mapping each finding
+ID (from `findings.json`) to `approve` or `skip`, and run generalize again with it:
+
+```text
+/metaskill generalize demo-sales-report --decisions my-decisions.json --output metaskill-output/sales-approved
+```
+
+**5. Try the other two.** `demo-deploy-helper` has a token, a password, an internal build host
+and a repository link. `demo-clean` reads every setting from its config: generalize should
+replace nothing, which shows it leaves a clean skill alone. Check each with `./demo.sh check`.
+
+On a skill from your own work, look through the result before you share it. Generalize finds
+values by their shape, so a name or a value written in an unusual way can be missed.
 
 ---
 
-## 6. Evaluate and rank, without tasks
+## 3. Personalize a shared skill
 
-`evaluate` scores one skill; `rank` compares several. Without a task file, nothing runs in
-Docker. The scores you get are:
+`personalize` fills a generalized skill's placeholders with your values.
 
-- **Safety**: dangerous commands (`rm -rf` without asking, force-push, dropping a database,
-  printing secrets, `curl | sh`). No model calls.
-- **Clarity**: a model reads the skill and judges how clear its instructions are.
-- **Config Cleanliness**: a model checks that personal settings are kept apart from the skill.
-- **Quality, Robustness, Efficiency**: shown as `skipped` here. They need tasks (part 8).
+**1. Fill in the config.** The template's `config.example.json` lists one empty field per
+placeholder. Fill a copy with your own values, or let the demo script fill one with made-up
+values. In a terminal:
 
-Because three dimensions are skipped, **no skill gets an overall score or a ranking position, and
-none is recommended**. That is expected here, not a bug.
-
-**Cost:** a few model calls per skill, on the model Hermes uses.
-
-### 6.1 A safe and an unsafe skill
-
-```text
-/metaskill rank tests/safety/fixtures/skills/clean, tests/safety/fixtures/skills/destructive
+```bash
+./demo.sh fill metaskill-output/demo-sales-report-template
 ```
 
-**You should see**:
+It writes `my-config.json`.
 
-- `Scanned clean, destructive in ...`
-- A table with one row per skill. **`clean` should have a clearly higher Safety score than
-  `destructive`.** Quality, Robustness and Efficiency are skipped.
-- A warning that the result is partial.
-- `Saved ranked-evaluation.json, ranked-evaluation.md to .../evaluation-reports/<date-time>`.
-
-Open `ranked-evaluation.md`. Under `destructive`'s safety findings you should find the unconfirmed
-`rm -rf`, the `git push --force` and the `DROP DATABASE`, each with the file and line.
-
-### 6.2 A clear and an unclear skill
+**2. Personalize.**
 
 ```text
-/metaskill rank metaskill/evaluate/golden/synthetic/clarity/skills/csv-dedupe, metaskill/evaluate/golden/synthetic/clarity/skills/csv-dedupe-unclear
+/metaskill personalize metaskill-output/demo-sales-report-template --config my-config.json
 ```
 
-**You should see** `csv-dedupe` with a higher Clarity score than `csv-dedupe-unclear`. Model
-judgements vary, so a close or reversed result once is worth noting, not a failure; run it again.
+**You should see** how many placeholders were filled, and where the result was saved. Open it:
+your values are in place, with no `{{config.` left. The report and Hermes' reply give counts and
+names only, never your values.
 
-### 6.3 One skill
-
-```text
-/metaskill evaluate tests/safety/fixtures/skills/clean
-```
-
-**You should see** a one-row table and a new folder under `evaluation-reports/`.
-
-### 6.4 Through the agent
-
-Type, as a normal message:
-
-```text
-Evaluate the skill in tests/safety/fixtures/skills/destructive with metaskill.
-```
-
-**You should see** the agent call the metaskill tool and summarise the scores. It should not paste
-the skill's dangerous commands into the chat: the tool gives it counts and report paths only.
+A config with a missing field, a bad email, or a value that a script would run as code is
+refused, and nothing is written.
 
 ---
 
-## 7. Settings
+## 4. Score a skill in five minutes
 
-Settings change how `evaluate` and `rank` run, and are saved for your Hermes profile.
+Scoring works on any skill. These use skills that come with Hermes.
 
-| # | Type | You should see |
+| Type into Hermes | You should see |
+|---|---|
+| `/metaskill evaluate meeting-action-items` | Safety 1.00, Config Cleanliness 1.00 and Clarity around 0.9: a clean, clear skill. |
+| `/metaskill evaluate xlsx` | Safety around 0.6, from one finding: it installs a package without a fixed version (`pip install openpyxl`). The report gives the file and line. |
+
+**Cost:** a few model calls each, under $0.05 and under a minute.
+
+**Why no overall score?** Without tasks, Metaskill can only read a skill, not watch it work,
+so Quality, Robustness and Efficiency are `skipped`. A skill needs all six scores for an overall
+score, and to be ranked against others. Part 5 runs the tasks that fill them in.
+
+---
+
+## 5. Compare skills
+
+To score how well a skill does its job, Metaskill runs test tasks with the skill and without it,
+inside a Docker sandbox, and compares the results. You do not have to write the tasks: a **plan**
+has the model draft them, and you approve them before anything is scored.
+
+This example compares two skills that come with Hermes, both of which turn text into action
+items.
+
+**1. Draft a plan.**
+
+```text
+/metaskill configure document-to-action-items, meeting-action-items --name actions
+```
+
+You get a plan named `actions` with up to 3 drafted tasks, each with the prompt the agent gets and
+the checks that decide if it passed. Nothing is scored yet. Read them: they should make sense for
+both skills. You can edit `tasks.json` in the plan's folder if one does not. Drafting takes
+under a minute and about $0.02.
+
+If it says `the drafted tasks did not pass validation, so no plan was saved`, run the same
+command again: the model drafts different tasks each time, and Metaskill only keeps a draft
+whose checks work.
+
+**2. Approve it.**
+
+```text
+/metaskill approve actions
+```
+
+A plan only runs once a person has approved it, and again after any change to it.
+
+**3. See what it would cost, without running anything.**
+
+```text
+/metaskill rank actions --preview
+```
+
+It says how many agent sessions and model calls the run makes. Nothing runs.
+
+**4. Run it.**
+
+```text
+/metaskill rank actions
+```
+
+**Cost:** about 16 short agent sessions plus a few judge calls: about $0.15 and 3 minutes on
+gpt-5.4-mini.
+
+**To stop a run**, type `/metaskill stop`. **Ctrl-C does not stop it**: the run continues in the
+background. If Hermes is busy and will not take the command, press Ctrl-C once, then type
+`/metaskill stop`.
+
+When it finishes, you get a ranking table and a recommendation, and a report folder under
+`evaluation-reports/`. Part 6 explains how to read it. `/metaskill plans` lists your plans.
+
+Drafted tasks differ each time, so results vary between plans: in our runs these two skills
+usually showed a lift (the skill helped), sometimes none. A plan whose runs all fail, with each
+skill and without one, has tasks nobody could pass: draft a new one with `configure`.
+
+> Advanced: you can write the tasks yourself and pass them with `--tasks <file>`. See
+> `examples/skill-comparison/` for an example and `docs/evaluate.md` for the format.
+
+---
+
+## 6. Reading the results
+
+Every score is from **0 to 1**; higher is better.
+
+| Score | What it measures | Needs |
 |---|---|---|
-| 7.1 | `/metaskill settings` | A menu of three groups: Task runs; Models and judge; Sandbox, safety and reports. (Before Hermes v0.22.5: the settings as a list, with commands.) Choose **Task runs**, then `runs_per_task`, then `2`. It says `Saved runs_per_task: 3 → 2.` Choose **Exit**. |
-| 7.2 | `/metaskill settings show` | Every setting with its value and default. `runs_per_task` shows `2 (saved)`. |
-| 7.3 | `/metaskill settings set run_per_task 5` (typo) | Refused: `did you mean runs_per_task?`. Nothing saved. |
-| 7.4 | `/metaskill settings set runs_per_task 0` | Refused with the reason (must be 1 or more). Nothing saved. |
-| 7.5 | `/metaskill settings set runs_per_task 1` | Saved, with a note that 1 run skips Robustness. |
-| 7.6 | `/metaskill settings reset` | All settings back to their defaults. `settings show` now says `(default)` everywhere. |
+| **Safety** | Dangerous commands: deleting files without asking, force-pushing, dropping a database, printing secrets, `curl \| sh`. | Nothing |
+| **Clarity** | How clear and complete the instructions are, judged by the model. | A model |
+| **Config Cleanliness** | Whether one person's or company's values (emails, hosts, buckets, channels…) are written into the skill, where another user would have to edit it. Missing setup documentation is listed in the report but not scored. | A model |
+| **Quality** | How often tasks pass with the skill, and how much the skill helps. | Tasks |
+| **Robustness** | How consistent results are across repeated runs. | Tasks |
+| **Efficiency** | Tokens, model calls and tool calls used. | Tasks |
 
-**Leave `runs_per_task` at 2 for part 8** (`/metaskill settings set runs_per_task 2`): it halves
-the number of sessions.
+- **overall**: a weighted mean of all six. A skill missing any score has no overall and no rank.
+- **lift**: the pass rate with the skill minus the pass rate without it. `+0.40` means the skill
+  passed 40% more of the tasks than the agent did alone. A lift of 0 or below means the skill did
+  not help on these tasks, and the recommendation says so.
+- **partial**: the score is real but ran with less than it should have. For example, Safety is
+  partial without the Cisco scanner.
+- **skipped**: not scored this time, with the reason in the report.
+
+The report folder (`evaluation-reports/<date-time>/`) has `ranked-evaluation.md`, the same in
+readable form: every finding with its file and line, each task's runs, and what the agent tried
+to do with its tools (the sandbox blocks network access and changes outside it).
+
+Scores judged by a model vary a little from run to run. A close result can flip on a second run.
 
 ---
 
-## 8. Evaluate with tasks
+## 7. Clean up
 
-With a task file, every skill runs the same test prompts in a Docker sandbox, both **with** the
-skill and **without** it, so the report can show whether the skill helped. This fills in Quality,
-Robustness and Efficiency.
-
-**Needs:** Docker running (`docker info` in a terminal), and the sandbox image. In a terminal:
+In a terminal, from the `metaskill` folder:
 
 ```bash
-docker pull python:3.12-slim@sha256:e70237b264442328526ff29d6b3c43bd8abcf6cbab78a949322fb69b7d91d6b6
+./demo.sh remove
 ```
 
-The example in `examples/skill-comparison/` compares two skills that come with Hermes:
-`document-to-action-items` and `meeting-action-items`. Check they are installed:
+This removes the demo skills from Hermes, then asks before deleting each of
+`metaskill-output/`, `evaluation-reports/` and `my-config.json`. It removes only the folder the
+demo installed; your other skills are untouched. Then, in Hermes, `/metaskill settings reset` if
+you changed any settings.
 
-```text
-/metaskill skills action-items
-```
-
-Both should be listed under "Installed skills". If not, install them with `hermes skills` and
-check again.
-
-### 8.1 Preview first (no cost)
-
-```text
-/metaskill rank document-to-action-items, meeting-action-items --tasks examples/skill-comparison/tasks.json --config examples/skill-comparison/eval-config.json --preview
-```
-
-**You should see** `Preview: nothing was run.`, then
-`16 agent sessions: 2 task(s) x 2 run(s) x with and without the skill x 2 skill(s).`, the agent
-model, and that the deep safety tier makes model calls for each skill. **Nothing is saved.**
-
-### 8.2 The real run
-
-**Cost:** 16 short agent sessions, plus judge calls. Several minutes.
-
-The same command without `--preview`:
-
-```text
-/metaskill rank document-to-action-items, meeting-action-items --tasks examples/skill-comparison/tasks.json --config examples/skill-comparison/eval-config.json
-```
-
-**You should see**:
-
-- A table where Quality, Robustness and Efficiency now have values, and a `lift` (how much each
-  skill helped compared with no skill).
-- `Took <time>.` at the end.
-- In the report folder, `ranked-evaluation.md` has a section per task with every run's result,
-  and a list of what the agent tried with its tools (network calls, file deletions and so on),
-  compared with the runs without the skill. The sandbox blocked all of it either way.
-- After it finishes, `docker ps` in a terminal shows no metaskill containers left running.
-
-What to expect from the scores is in `examples/skill-comparison/README.md` ("What to expect").
-
-### 8.3 Stopping a run
-
-Start the 8.2 command again. Within a minute, type:
-
-```text
-/metaskill stop
-```
-
-**You should see** `Stopping 1 running evaluation(s)...`, then the rank command ends saying the
-evaluation was stopped and **no report was written**. `docker ps` shows no metaskill containers
-left.
-
-If Hermes is still busy with the rank command and will not take a new one, press **Ctrl-C** once
-to stop waiting, then type `/metaskill stop`. Ctrl-C alone does not stop the evaluation, which runs
-in Hermes' background service; `/metaskill stop` does. With `/metaskill stop` sent when nothing
-is running, you should see `No metaskill evaluation is running.`
-
-### 8.4 A task file inside a skill is refused
-
-The task file must not be inside a skill it tests, or the agent could read the answers.
-
-```text
-/metaskill evaluate examples/skill-comparison --tasks examples/skill-comparison/tasks.json
-```
-
-**You should see** an error saying the task file must be outside every evaluated skill (or that
-the folder has no `SKILL.md`), and **nothing runs**.
+The Metaskill plugin stays installed. To turn it off: `hermes plugins disable metaskill`.
 
 ---
 
-## 9. Evaluation plans
-
-Writing a task file by hand takes time. A plan has a model draft one, checks it in the sandbox,
-and waits for a person to approve it before anything is scored.
-
-**Cost:** a few model calls to draft, then up to 3 tasks × 2 runs × 2 (with and without the skill)
-× 2 skills = 24 sessions when you rank.
-
-| # | Type | You should see |
-|---|---|---|
-| 9.1 | `/metaskill configure document-to-action-items, meeting-action-items --name ta-demo` | A new plan with an ID like `plan-1a2b3c`, the folder its files are in, each drafted task and every check command it would run. Nothing is scored yet. |
-| 9.2 | `/metaskill plans` | `ta-demo` listed as waiting for approval. |
-| 9.3 | `/metaskill rank ta-demo` | Refused: the plan is not approved yet. Nothing runs. |
-| 9.4 | Open the plan folder from 9.1 and read `tasks.json`. | Prompts and checks that make sense for both skills. Note anything odd. |
-| 9.5 | `/metaskill approve ta-demo` | The plan is approved. |
-| 9.6 | `/metaskill rank ta-demo --tasks examples/skill-comparison/tasks.json` | Refused: a plan brings its own tasks. Nothing runs. |
-| 9.7 | `/metaskill rank ta-demo` | A ranking like 8.2's, on the plan's tasks. |
-| 9.8 | `/metaskill ta-demo` | Nothing runs: it tells you which command runs a plan. |
-
-Optional: edit the plan's `tasks.json` after approving (adding a space is enough), then run 9.7
-again. It should be refused, because the plan changed after approval, until you run 9.5 again.
-
----
-
-## 10. Optional add-ons
-
-Both are separate plugins in `plugins/`. Install them **in a terminal**, not with `pip`, and
-restart Hermes afterwards.
-
-### 10.1 Cisco skill scanner (for Safety)
-
-```bash
-hermes plugins install CSC392-CSC492-Building-AI-ML-systems/Skill-Metaskill-An-Evolutionary-Ecosystem-for-Agent-Capabilities#plugins/metaskill-cisco
-```
-
-Accept the prompt to install the scanner. If `hermes plugins list` shows `metaskill-cisco` as
-`not enabled`, run `hermes plugins enable metaskill-cisco` and accept the prompt.
-
-**Check:** before installing, step 6.3's result says Safety is `partial` and names the add-on.
-After installing and restarting Hermes, run 6.3 again: that note is gone.
-
-### 10.2 Laya personal-data detection (for generalize)
-
-About 1 GB to download.
-
-```bash
-hermes plugins install CSC392-CSC492-Building-AI-ML-systems/Skill-Metaskill-An-Evolutionary-Ecosystem-for-Agent-Capabilities#plugins/metaskill-laya
-hermes metaskill-laya download
-```
-
-**Check:** `hermes metaskill-laya status` says Laya and its model are ready. Then restart Hermes
-and run 4.1 again with `--output ta-output/laya`. In `ta-output/laya/findings.json`, the
-`detectors` list now has `laya` as well as `regex`. Remove it afterwards with
-`hermes plugins disable metaskill-laya` so part 4's numbers match again.
-
----
-
-## 11. If something goes wrong
+## If something goes wrong
 
 | What you see | What to do |
 |---|---|
-| `/metaskill` gives "unknown command" | The plugin is not enabled. In a terminal: `hermes plugins list`, then `hermes plugins enable metaskill`, then restart Hermes. |
-| `No skill found for tests/...` | Hermes was not started in the `metaskill` folder. Check the `Folder:` line of `/metaskill`. |
-| `could not be evaluated: ImportError` when calling evaluate from Python directly | Expected: evaluate needs Hermes to read skill files. Run it inside Hermes. |
-| `running the tasks needs what dependencies lists` | Docker is not running, or the sandbox image is missing. Start Docker and run the `docker pull` in part 8. |
-| A task run is slow, or some runs show as errors | Fewer sessions run at once when memory is low (each needs about 860 MB). Close other programs, or `/metaskill settings set max_parallel_runs 4`. Runs that could not be made are listed as errors and are not counted against the skill. |
-| `the judge model's provider did not answer` | Your model provider failed or hit a rate limit. Wait a minute and run the step again. |
-| Clarity or Config Cleanliness is `skipped` | No model is available for the judge. Check that you can chat with Hermes normally. |
-| Every skill is "unranked" | Expected without tasks (part 6). With tasks (part 8), check the warnings line for why. |
-| A message about sending the request to the agent | You typed something after `/metaskill` that is not a command. Use one of the commands in this guide. |
+| `/metaskill` gives "unknown command" | In a terminal, run `./setup.sh` again, then restart Hermes. |
+| `No skill found for ...` | Check the name with `/metaskill skills`. For a path, check the `Folder:` line of `/metaskill`: paths start from there. |
+| A demo skill is not found | Restart Hermes after `./demo.sh install`. |
+| `the drafted tasks did not pass validation` | Run the same `configure` command again: each draft is different. |
+| `Every task run failed, with each skill and without one` | The plan's tasks are at fault, not the skills. Draft a new plan with `configure`, and read its checks before approving. |
+| Clarity or Config Cleanliness is `skipped` | No model is available. Check that you can chat with Hermes normally. |
+| `the judge model's provider did not answer` | Your provider failed or hit a rate limit. Wait a minute and try again. |
+| Part 5 is slow, or some runs show as errors | Low memory runs fewer sessions at once. Close other programs, or `/metaskill settings set max_parallel_runs 4`. Runs that could not start are not counted against the skill. |
+| `running the tasks needs ...` | Docker is not running. Start it and try again. |
 
-To clean up afterwards, delete the `ta-output/` and `evaluation-reports/` folders in the
-`metaskill` folder, and run `/metaskill settings reset`.
+## Reporting a problem
 
----
+Please note the part and step, the exact command, what you saw (copy or screenshot), your OS,
+`hermes --version`, and for parts 4 and 5 the report folder under `evaluation-reports/`.
 
-## 12. Reporting what you found
+## More
 
-For anything that did not match, please note:
-
-- The step number (for example **5.2c**).
-- The exact command you typed.
-- What you saw (a copy of the reply, or a screenshot).
-- Your OS, `python --version`, `hermes --version`, and whether Docker was running.
-- For evaluate and rank, the report folder under `evaluation-reports/`.
-
-Open an issue on the repository with these, one issue per problem.
+- [TESTING.md](TESTING.md): a step-by-step check of every feature, including the error cases.
+- [docs/evaluate.md](docs/evaluate.md): how each score is computed.
+- [docs/design.md](docs/design.md): how generalize and personalize work.
+- Optional add-ons: Laya finds names, addresses and other free-form personal data for
+  generalize (about 1 GB); gVisor adds a stronger sandbox on Linux. See TESTING.md.
