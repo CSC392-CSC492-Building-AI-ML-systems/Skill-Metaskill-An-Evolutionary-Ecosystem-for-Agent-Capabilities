@@ -429,7 +429,7 @@ def test_pipeline_replaces_values_without_changing_source_or_leaking_secret(tmp_
         "all_placeholders_defined": True, "schema_and_example_match": True,
         "example_values_blank": True, "approved_values_replaced": True,
         "residual_detection_ran": True, "residual_count": 0, "unexpected_residual_count": 0,
-        "files_too_large_to_personalize": [], "template_over_personalize_limits": False,
+        "template_over_personalize_limits": False,
     }
     replaced = [row for row in report["findings"] if row["status"] == "replaced"]
     assert {row["placeholder"] for row in replaced} == {
@@ -777,18 +777,18 @@ def test_no_skill_md_is_an_error_and_writes_nothing(tmp_path):
     assert not output.exists()
 
 
-def test_a_file_too_large_for_personalize_makes_the_run_partial(tmp_path, monkeypatch):
+def test_a_file_over_the_file_limit_is_not_partial_because_personalize_fills_it(
+        tmp_path, monkeypatch):
     skill = write_skill(tmp_path / "skill", {"SKILL.md": "Contact user@company.ca\n" * 5})
     monkeypatch.setattr(pipeline, "MAX_FILE_BYTES", 60)
     output = tmp_path / "result"
 
     response = generalize_skill(skill, output)
 
-    assert response["status"] == "partial"
-    assert "1 files with placeholders are over the 60 byte limit personalize can fill" in (
-        response["warnings"])
+    assert response["status"] == "ok"
+    assert not any("byte limit" in w for w in response["warnings"])
     report = read_json(output / "findings.json")
-    assert report["validation"]["files_too_large_to_personalize"] == ["SKILL.md"]
+    assert "files_too_large_to_personalize" not in report["validation"]
 
 
 def test_existing_placeholders_are_kept_out_of_the_schema_without_key_collisions(tmp_path):

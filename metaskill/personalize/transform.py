@@ -66,6 +66,7 @@ def _python_string_spans(text: str) -> list[tuple[int, int, str, str]]:
             if j < end and text[j] in ('"', "'") and prefix in _PY_PREFIXES:
                 quote = text[j]
                 is_raw = "r" in prefix
+                is_f = "f" in prefix
                 i = j
             else:
                 i = j
@@ -73,6 +74,7 @@ def _python_string_spans(text: str) -> list[tuple[int, int, str, str]]:
         elif c in ('"', "'"):
             quote = c
             is_raw = False
+            is_f = False
         else:
             i += 1
             continue
@@ -80,7 +82,10 @@ def _python_string_spans(text: str) -> list[tuple[int, int, str, str]]:
         triple = text.startswith(quote * 3, i)
         start = i + (3 if triple else 1)
         i = start
-        kind = "raw" if is_raw else ("py_triple" if triple else "py")
+        if is_f:
+            kind = "py_fstring_raw" if is_raw else "py_fstring"
+        else:
+            kind = "raw" if is_raw else ("py_triple" if triple else "py")
         while i < end:
             ch = text[i]
             if ch == "\\":
@@ -221,6 +226,11 @@ def _escape_for_span(value: str, kind: str, quote: str) -> str:
         return json.dumps(value, ensure_ascii=False)[1:-1]
     if kind in ("py", "py_triple", "js"):
         return value.replace("\\", "\\\\").replace(quote, "\\" + quote)
+    if kind == "py_fstring_raw":
+        return value.replace("{", "{{").replace("}", "}}")
+    if kind == "py_fstring":
+        return (value.replace("\\", "\\\\").replace(quote, "\\" + quote)
+                .replace("{", "{{").replace("}", "}}"))
     if kind == "js_template":
         return value.replace("\\", "\\\\").replace("`", "\\`").replace("${", "\\${")
     return value

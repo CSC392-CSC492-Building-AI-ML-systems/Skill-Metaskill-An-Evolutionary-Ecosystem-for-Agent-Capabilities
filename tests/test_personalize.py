@@ -403,7 +403,7 @@ def test_generalize_personalize_roundtrip_when_placeholders_push_file_over_max_b
     gen_res = generalize_skill(skill_dir, gen_out)
     gen_skill_bytes = (gen_out / "generalized-skill" / "SKILL.md").read_bytes()
     assert len(gen_skill_bytes) > MAX_FILE_BYTES
-    assert gen_res["status"] == "partial"
+    assert gen_res["status"] == "ok"
 
     cfg = write_json(tmp_path / "config.json", {"contact_email": email})
     pers_out = tmp_path / "personalized"
@@ -631,3 +631,23 @@ def test_unreadable_callback_handles_none_filename(bundle, values, tmp_path, mon
     assert result["errors"] == ["generalized-skill: cannot be read"]
     assert not out.exists()
 
+
+
+@pytest.mark.parametrize("prefix", ["f", "rf", "fr"])
+@pytest.mark.parametrize("value", ["{a}", "{__import__('pathlib').Path('PWNED').touch()}", "}{"])
+def test_a_value_in_a_python_f_string_is_text_not_code(tmp_path, prefix, value):
+    import subprocess
+    import sys
+    script = f'print({prefix}"dir: {{{{config.x}}}}")\n'
+    bundle = make_bundle(tmp_path, {"run.py": script}, {"x": Category.FILE_PATH})
+    work = tmp_path / "work"
+    work.mkdir()
+
+    response, out = run(bundle, tmp_path, {"x": value})
+
+    assert response["status"] == "ok"
+    done = subprocess.run([sys.executable, str(out / SKILL_DIR / "run.py")], cwd=work,
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == f"dir: {value}\n"
+    assert not (work / "PWNED").exists()
