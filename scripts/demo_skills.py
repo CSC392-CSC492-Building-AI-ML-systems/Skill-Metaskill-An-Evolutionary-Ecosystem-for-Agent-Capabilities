@@ -237,8 +237,10 @@ date; if the notes do not give one, write `unresolved`. Never invent either.
 
 ## 3. Check existing tickets
 
-Search Jira at larkspur.atlassian.net for open LRK issues that already cover an action before
+Search Jira at larkspur.atlassian.net for open issues that already cover an action before
 filing a new ticket. How Jira search works: https://support.atlassian.com/jira-software-cloud/.
+
+Our project's tickets are numbered like LRK-1042; put that key in the summary.
 
 ## 4. Share
 
@@ -380,24 +382,28 @@ def _template(folder: Path) -> tuple[Path, str]:
     return skill, folder.name.removesuffix("-template")
 
 
-def _outcomes(skill: Path) -> tuple[dict[str, str], set[tuple[str, int]]]:
+def _outcomes(skill: Path) -> tuple[dict[str, str], set[tuple[str, int, int]]]:
     texts = {p.relative_to(skill).as_posix(): p.read_text(encoding="utf-8", errors="replace")
              for p in skill.rglob("*") if p.is_file()}
     try:
         report = json.loads((skill.parent / "findings.json").read_text(encoding="utf-8"))
-        review = {(f["file"], f["line"]) for f in report.get("findings", [])
+        # Where each finding left for review starts, so a value is credited only with its own.
+        review = {(f["file"], f["line"], f["column"]) for f in report.get("findings", [])
                   if f.get("status") == "review"}
     except (OSError, ValueError):
         review = set()
     return texts, review
 
 
-def _result(value: str, texts: dict[str, str], review: set[tuple[str, int]]) -> str:
-    places = [(path, i + 1) for path, text in texts.items()
+def _result(value: str, texts: dict[str, str], review: set[tuple[str, int, int]]) -> str:
+    places = [(path, i + 1, line.index(value) + 1) for path, text in texts.items()
               for i, line in enumerate(text.splitlines()) if value in line]
     if not places:
         return REPLACED
-    return REVIEW if any(place in review for place in places) else MISSED
+    # A finding may start a character in, as a channel's does after its #.
+    flagged = any((path, line, column + shift) in review
+                  for path, line, column in places for shift in (0, 1))
+    return REVIEW if flagged else MISSED
 
 
 def check(folder: str) -> int:
