@@ -15,8 +15,10 @@ import importlib
 import json
 import os
 import re
+import tempfile
 import time
 import unicodedata
+from pathlib import PurePath
 
 DEFAULT_OUTPUT_DIR = "metaskill-output"
 
@@ -570,6 +572,11 @@ def _review(rest, ctx, cwd, where):
         with open(os.path.join(folder, "findings.json"), encoding="utf-8") as f:
             rows = json.load(f)["findings"]
         items = [r for r in rows if isinstance(r, dict) and r.get("status") == "review"]
+        # Decisions this output already applied (a -reviewed output, or one generalized with
+        # --decisions): kept, since generalize starts again from the original skill.
+        earlier = {r["id"]: r["decision"] for r in rows
+                   if isinstance(r, dict) and isinstance(r.get("id"), str)
+                   and r.get("decision") in _REVIEW_VERBS}
     except (OSError, ValueError, KeyError, TypeError):
         return (f"No generalize output at {folder}. Run /metaskill generalize {skill} first, "
                 f"or name its output with --from.")
@@ -592,23 +599,44 @@ def _review(rest, ctx, cwd, where):
                               "approve replaces the value with a placeholder; skip keeps it."])
         if not decided:
             return "Nothing decided; nothing changed."
-    decisions = {items[n - 1]["id"]: verb for n, verb in decided.items()}
-    decisions_path = os.path.join(folder, "decisions.json")
-    try:
-        with open(decisions_path, "w", encoding="utf-8") as f:
-            json.dump(decisions, f, indent=2)
-    except OSError as exc:
-        return f"metaskill review failed: could not write {decisions_path} ({type(exc).__name__})"
+    new = {items[n - 1]["id"]: verb for n, verb in decided.items()}
+    decisions = {**earlier, **new}
     output = _next_free(os.path.join(os.path.dirname(os.path.normpath(folder)),
                                      f"{_skill_name(skill_path)}-reviewed"))
-    result = run("generalize", skill_path, output_path=output, ctx=ctx,
-                 decisions_path=decisions_path)
-    approved = sum(v == "approve" for v in decisions.values())
-    head = (f"Approved {approved}, skipped {len(decisions) - approved}; "
-            f"{len(items) - len(decisions)} left undecided. Decisions saved in {decisions_path}.")
+    # Written beside the run, then kept in the new output: generalize never writes into an
+    # output that exists, and each output keeps the decisions that made it.
+    try:
+        handle, decisions_path = tempfile.mkstemp(prefix="metaskill-decisions-", suffix=".json")
+        with os.fdopen(handle, "w", encoding="utf-8") as f:
+            json.dump(decisions, f, indent=2)
+    except OSError as exc:
+        return f"metaskill review failed: could not write its decisions ({type(exc).__name__})"
+    saved = os.path.join(output, "decisions.json")
+    try:
+        result = run("generalize", skill_path, output_path=output, ctx=ctx,
+                     decisions_path=decisions_path)
+        if result["status"] != "error" and os.path.isdir(output):
+            os.replace(decisions_path, saved)
+    except OSError:
+        pass  # the output is made; only its record of the decisions is missing
+    finally:
+        if os.path.exists(decisions_path):
+            os.remove(decisions_path)
+    approved = sum(v == "approve" for v in new.values())
+    head = (f"Approved {approved}, skipped {len(new) - approved}; "
+            f"{len(items) - len(new)} left undecided.")
+    if earlier:
+        head += f" Kept the {len(earlier)} earlier decision(s) in {_shown_path(cwd, folder)}."
+    if result["status"] != "error" and os.path.isfile(saved):
+        head += f" Decisions saved in {_shown_path(cwd, saved)}."
     text = f"{head}\n{_summary(result, paths)}"
-    if result["status"] != "error":
-        text += f"\nNext: /metaskill personalize {_shown_path(cwd, output)} --config <your config>"
+    if result["status"] == "error":
+        if "decisions file" in str(result.get("error", "")):
+            text += (f"\nThe skill may have changed since {_shown_path(cwd, folder)} was made: "
+                     f"run /metaskill generalize {skill} again, then review its output.")
+    else:
+        text += (f"\nNext: /metaskill personalize {_arg(cwd, output)} "
+                 "(it writes a config to fill in)")
     return text
 
 
@@ -636,14 +664,25 @@ def _starter_config(template, cwd):
     name = re.sub(r"-(template|reviewed(-\d+)?)$", "", os.path.basename(folder)) or "skill"
     target = os.path.join(cwd or os.getcwd(), f"{name}-config.json")
     shown, run_next = _shown_path(cwd, target), (
-        f"/metaskill personalize {_shown_path(cwd, folder)} --config "
-        f"{_shown_path(cwd, target)}")
+        f"/metaskill personalize {_arg(cwd, folder)} --config {_arg(cwd, target)}")
     if os.path.lexists(target):
+        try:
+            with open(target, encoding="utf-8") as f:
+                have = json.load(f)
+            missing = [key for key in fields if key not in have]
+        except (OSError, ValueError, TypeError):
+            missing = []
+        if missing:  # e.g. more items were approved since it was written
+            return (f"{shown} already exists, but this template also needs: "
+                    f"{', '.join(_printable(str(k)) for k in missing)}. Add each with your "
+                    f"value (or delete {shown} to get a new one), then run:\n  {run_next}")
         return f"{shown} already exists: fill it in, then run:\n  {run_next}"
     if not fields:
         return f"{_shown_path(cwd, folder)} has no placeholders: there is nothing to personalize."
     try:
-        with open(target, "x", encoding="utf-8") as f:
+        # Only the user can read it: it will hold their values, secrets among them.
+        handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(handle, "w", encoding="utf-8") as f:
             json.dump({key: "" for key in fields}, f, indent=2)
             f.write("\n")
     except OSError as exc:
@@ -715,12 +754,19 @@ def _next_free(path):
 
 
 def _shown_path(cwd, path):
-    """A path as the user would type it: relative to their session folder when inside it."""
+    """A path as the user would type it: relative to their session folder when inside it,
+    with / on every system (Windows reads it too)."""
     try:
         relative = os.path.relpath(path, cwd) if cwd else path
     except ValueError:  # another drive on Windows
-        return path
-    return path if relative.startswith("..") else relative
+        relative = path
+    return PurePath(path if relative.startswith("..") else relative).as_posix()
+
+
+def _arg(cwd, path):
+    """_shown_path, quoted when it has a space, so a printed command pastes back whole."""
+    shown = _shown_path(cwd, path)
+    return f'"{shown}"' if any(c.isspace() for c in shown) else shown
 
 
 def _configure(request, ctx, cwd, where):

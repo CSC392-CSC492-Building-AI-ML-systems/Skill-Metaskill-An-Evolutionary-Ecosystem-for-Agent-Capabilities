@@ -1,6 +1,7 @@
 """/metaskill review: decide what generalize left for review, then generalize again."""
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -67,8 +68,10 @@ def test_approve_all_generalizes_again_with_every_item_replaced(session):
     assert left == []
     text = (folder / "generalized-skill" / "SKILL.md").read_text(encoding="utf-8")
     assert "grafana.northwind.internal" not in text and "nwr-releases" not in text
-    decisions = json.loads((session / "metaskill-output/demo-template/decisions.json").read_text())
-    assert set(decisions.values()) == {"approve"}
+    # The decisions are kept with the output they made, not in the one reviewed.
+    decisions = json.loads((folder / "decisions.json").read_text(encoding="utf-8"))
+    assert set(decisions.values()) == {"approve"} and len(decisions) == 2
+    assert not (session / "metaskill-output/demo-template/decisions.json").exists()
 
 
 def test_items_can_be_decided_one_by_one(session):
@@ -90,6 +93,38 @@ def test_a_second_review_does_not_overwrite_the_first(session):
     handler(session)("review skills/demo approve all")
     out = handler(session)("review skills/demo skip all")
     assert "demo-reviewed-2" in out and (session / "metaskill-output" / "demo-reviewed").is_dir()
+
+
+def test_reviewing_a_reviewed_output_keeps_its_decisions(session):
+    generalized(session)
+    handler(session)("review skills/demo approve 1")
+    out = handler(session)("review skills/demo --from metaskill-output/demo-reviewed approve 1")
+    assert out.startswith("Approved 1, skipped 0; 0 left undecided. Kept the 1 earlier decision(s)")
+    folder, left = reviewed(session, "demo-reviewed-2")
+    assert left == []  # the first approval was not undone
+    text = (folder / "generalized-skill" / "SKILL.md").read_text(encoding="utf-8")
+    assert "grafana.northwind.internal" not in text and "nwr-releases" not in text
+    assert len(json.loads((folder / "decisions.json").read_text(encoding="utf-8"))) == 2
+
+
+def test_a_skip_is_kept_too(session):
+    generalized(session)
+    handler(session)("review skills/demo skip 1")
+    handler(session)("review skills/demo --from metaskill-output/demo-reviewed approve 1")
+    folder, left = reviewed(session, "demo-reviewed-2")
+    assert left == []
+    decisions = json.loads((folder / "decisions.json").read_text(encoding="utf-8"))
+    assert sorted(decisions.values()) == ["approve", "skip"]
+
+
+def test_a_skill_changed_since_its_output_says_to_generalize_again(session):
+    generalized(session)
+    handler(session)("review skills/demo approve 1")
+    (session / "skills" / "demo" / "SKILL.md").write_text(
+        SKILL.replace("Check the dashboard on grafana.northwind.internal first.\n", ""),
+        encoding="utf-8")
+    out = handler(session)("review skills/demo --from metaskill-output/demo-reviewed approve all")
+    assert "failed" in out and "run /metaskill generalize skills/demo again" in out
 
 
 def test_hermes_asks_about_each_item_when_it_can(session):
@@ -182,6 +217,34 @@ def test_the_filled_config_personalizes_the_template(session):
     assert "failed" not in out and "jordan.lee" not in out  # the reply never shows a value
     personalized = next((session / "metaskill-output").glob("*personalized*/personalized-skill"))
     assert "jordan.lee@nwr-labs.io" in (personalized / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_an_existing_config_lacking_fields_names_them(session):
+    generalized(session)
+    handler(session)("personalize metaskill-output/demo-template")  # before any review
+    first = set(json.loads((session / "demo-config.json").read_text(encoding="utf-8")))
+    handler(session)("review skills/demo approve all")
+    out = handler(session)("personalize metaskill-output/demo-reviewed")
+    needed = set(json.loads(
+        (session / "metaskill-output/demo-reviewed/config.example.json").read_text()))
+    assert needed - first  # approving more items needs more fields
+    assert "already exists, but this template also needs:" in out
+    assert all(key in out for key in needed - first)
+    assert set(json.loads((session / "demo-config.json").read_text())) == first  # untouched
+
+
+@pytest.mark.skipif(os.name != "posix", reason="file modes")
+def test_the_config_to_fill_in_is_readable_only_by_its_owner(session):
+    generalized(session)
+    handler(session)("personalize metaskill-output/demo-template")
+    assert (session / "demo-config.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_printed_paths_use_slashes_and_are_quoted_with_spaces(tmp_path):
+    inside = tmp_path / "my outputs" / "demo-reviewed"
+    assert tools._shown_path(str(tmp_path), str(inside)) == "my outputs/demo-reviewed"
+    assert tools._arg(str(tmp_path), str(inside)) == '"my outputs/demo-reviewed"'
+    assert tools._arg(str(tmp_path), str(tmp_path / "a" / "b")) == "a/b"
 
 
 def test_an_existing_config_is_never_overwritten(session):
