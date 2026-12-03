@@ -639,6 +639,139 @@ ORGANIZATION_RULES = [
 ]
 
 
+# --- Workspace settings -------------------------------------------------------
+#
+# Values with a recognizable shape that name one team's setup: a storage bucket, a chat
+# channel, a tracker project, a currency or a time zone. The shapes and the line words
+# that must surround them are those Config Cleanliness checks (evaluate/config_separation.py).
+# None is replaced without a decision: a public dataset bucket or a channel every
+# workspace has is shaped the same as a team's own.
+
+# A line that says it shows an example, whose values are the example's.
+_EXAMPLE_LINE = re.compile(
+    r"\be\.g\.|for example|for instance|\bexample\b|\bsample\b|\bplaceholder\b|\bsuch as\b",
+    re.IGNORECASE)
+_EXAMPLE_VALUE = re.compile(
+    r"example|sample|your|acme|foo|\bbar\b|test|dummy|fake|placeholder|xxx|whatever|^my|"
+    r"\bname\b|bucket-?name|\b(?:source|dest|destination|target|input|output|other|some)-bucket\b",
+    re.IGNORECASE)
+_CHANNEL_LINE = re.compile(
+    r"slack|channel|post|notify|announce|alert|teams|discord|note|update|message|ping|"
+    r"escalat|status",
+    re.IGNORECASE)
+_CURRENCY_LINE = re.compile(
+    r"amount|price|cost|currency|figure|budget|invoice|pay|report|total|fee", re.IGNORECASE)
+_PROJECT_LINE = re.compile(r"jira|project|board|issue|ticket|space|queue", re.IGNORECASE)
+# Not USD: it is the default of most APIs and price fields, so it names no one's setup.
+_CURRENCIES = frozenset({
+    "EUR", "GBP", "CHF", "NOK", "SEK", "DKK", "JPY", "CNY", "INR", "CAD", "AUD", "BRL",
+    "SGD", "NZD", "ZAR", "MXN", "PLN", "CZK", "HUF",
+})
+# Keys of the KEY-123 shape that are standards, versions or documentation fillers.
+_NOT_PROJECT_KEYS = frozenset({
+    "PROJ", "ABC", "KEY", "TEST", "DEMO", "ISSUE", "JIRA", "TICKET", "XXX", "FOO", "BAR", "EX",
+    "TASK", "BUG", "PR", "ID", "UTF", "ISO", "RFC", "CVE", "SHA", "MD", "CWE", "PEP", "GPT",
+    "HTTP", "TLS", "SSL", "ES", "AES", "RSA", "WCAG", "IEEE", "ECMA", "ADR", "RFD", "X", "Y",
+    "Z",
+})
+# Words after # that are code or markup, not channels.
+_NOT_CHANNELS = frozenset({
+    "include", "define", "undef", "ifdef", "ifndef", "endif", "elif", "else", "pragma",
+    "region", "endregion", "import", "error", "warning", "line", "noqa", "todo", "fixme",
+    "type", "channel", "channel_id", "channel-name",
+    "general", "random",  # every Slack workspace has them
+})
+
+
+def _line_of(match: re.Match[str]) -> str:
+    text = match.string
+    start = text.rfind("\n", 0, match.start()) + 1
+    end = text.find("\n", match.end())
+    return text[start:end if end != -1 else len(text)]
+
+
+def _in_context(line_words: re.Pattern[str] | None) -> Callable[[re.Match[str]], bool]:
+    """A keep check: the match is not an example, and its line has one of line_words."""
+    def keep(match: re.Match[str]) -> bool:
+        line = _line_of(match)
+        if _EXAMPLE_LINE.search(line):
+            return False
+        return line_words is None or line_words.search(line) is not None
+    return keep
+
+
+def _is_team_bucket(match: re.Match[str]) -> bool:
+    name = match["bucket"]
+    return (_in_context(None)(match) and not _is_placeholder(name)
+            and not _EXAMPLE_VALUE.search(name))
+
+
+def _is_team_channel(match: re.Match[str]) -> bool:
+    name = match["channel"].lower()
+    return (_in_context(_CHANNEL_LINE)(match) and name not in _NOT_CHANNELS
+            and re.fullmatch(r"[0-9a-f]{3,8}", name) is None  # a hex colour such as #fafafa
+            and not _EXAMPLE_VALUE.search(name))
+
+
+def _is_team_project_key(match: re.Match[str]) -> bool:
+    key = match["key"]
+    return (key not in _NOT_PROJECT_KEYS and not key.startswith("MY")
+            and _in_context(_PROJECT_LINE)(match))
+
+
+def _is_currency(match: re.Match[str]) -> bool:
+    return match[0] in _CURRENCIES and _in_context(_CURRENCY_LINE)(match)
+
+
+WORKSPACE_RULES = [
+    PatternRule(
+        "storage_bucket",
+        Category.CONFIGURATION,
+        0.7,
+        re.compile(
+            r"(?<![\w-])(?:s3|gs|az|abfss?|wasbs?)://"
+            r"(?P<bucket>[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)(?![\w-])",
+            re.IGNORECASE),
+        keep=_is_team_bucket,
+    ),
+    PatternRule(
+        "chat_channel",
+        Category.CONFIGURATION,
+        0.7,
+        # Not a fragment (page#part), an entity (&#38;), a Markdown anchor ](#part), a wiki
+        # link [[#part]] or a Slack mention <#C123>.
+        re.compile(r"(?<![\w&/#\[<])(?<!\]\()#(?P<channel>[a-z][a-z0-9_-]{2,}[a-z0-9])(?![\w-])",
+                   re.IGNORECASE),
+        group="channel",
+        keep=_is_team_channel,
+    ),
+    PatternRule(
+        "issue_project_key",
+        Category.CONFIGURATION,
+        0.6,
+        re.compile(r"(?<![\w-])(?P<key>[A-Z][A-Z0-9]{1,9})-\d+(?![\w-])"),
+        group="key",
+        keep=_is_team_project_key,
+    ),
+    PatternRule(
+        "currency",
+        Category.CONFIGURATION,
+        0.6,
+        re.compile(r"(?<![\w-])[A-Z]{3}(?![\w-])"),
+        keep=_is_currency,
+    ),
+    PatternRule(
+        "time_zone",
+        Category.CONFIGURATION,
+        0.7,
+        re.compile(
+            r"(?<![\w/])(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|"
+            r"Pacific)/[A-Z][A-Za-z_]+(?:/[A-Z][A-Za-z_]+)?(?![\w/])"),
+        keep=_in_context(None),
+    ),
+]
+
+
 # A path segment run that does not end in sentence punctuation.
 _UNIX_TAIL = r"(?:/(?:[^\s\"'`<>|;,(){}\[\]]*[^\s\"'`<>|;,(){}\[\].:!?])?)?"
 _WIN_SEP = r"(?:\\{1,2}|/)"
@@ -1000,6 +1133,7 @@ DETECTORS: list[Detector] = [
     PHONE_RULE,
     *FILE_PATH_RULES,
     *ORGANIZATION_RULES,
+    *WORKSPACE_RULES,
     detect_assignments,
     detect_env_references,
 ]

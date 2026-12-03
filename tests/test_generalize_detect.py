@@ -678,6 +678,53 @@ def test_host_takes_the_configuration_name():
     assert (finding.rule, finding.name) == ("internal_host", "db_host")
 
 
+# --- Workspace settings ---------------------------------------------------------
+
+@pytest.mark.parametrize("text, rule, expected", [
+    ("Upload the report to s3://tidewater-reports-prod/daily/.", "storage_bucket",
+     "s3://tidewater-reports-prod"),
+    ("gsutil cp out.csv gs://penrose.analytics", "storage_bucket", "gs://penrose.analytics"),
+    ("Cross-post the summary to #junipe-releases.", "chat_channel", "junipe-releases"),
+    ("Send Slack message to #engineering-alerts:", "chat_channel", "engineering-alerts"),
+    ("Link the Jira ticket as OPS-1304 in the commit.", "issue_project_key", "OPS"),
+    ("Quote every amount in AUD.", "currency", "AUD"),
+    ("Assume the Asia/Tokyo time zone for deadlines.", "time_zone", "Asia/Tokyo"),
+    ('TZ = "America/Argentina/Buenos_Aires"', "time_zone", "America/Argentina/Buenos_Aires"),
+])
+def test_workspace_settings_are_left_for_review(text, rule, expected):
+    [finding] = [f for f in scan("SKILL.md", text) if f.rule == rule]
+    assert (finding.category, finding.action, finding.value) == (
+        Category.CONFIGURATION, Action.REVIEW, expected)
+
+
+@pytest.mark.parametrize("text", [
+    "aws s3 cp s3://source-bucket/file.txt s3://dest-bucket/file.txt",
+    "aws s3 ls s3://my-bucket and s3://your-bucket and s3://example-data",
+    "For example, upload to s3://tidewater-reports-prod.",  # the line says it is an example
+    "Post to #general when the deploy is done.",  # every Slack workspace has it
+    "Link a channel with <#C0123ABC> in the update.",  # a Slack mention, not a name
+    "See [the status notes](#status-updates).",  # a Markdown anchor
+    "Status colour: #fafafa",  # a hex colour
+    "#include <stdio.h> // note",
+    "Post the [[#Modern Meta]] note.",
+    "Reviewers watch #cobalt-releases.",  # nothing on the line says it is a channel
+    "Use UTF-8 for every ticket title.",
+    "Track it as MYPROJ-42 on the board.",
+    "Record it in ADR-010 for the project.",
+    "Use GPT-4 for this project.",
+    "Quote every amount in USD.",  # the default of most APIs
+    "Use CAD drawings for every part.",  # no money on the line
+    "Times are in Europe/Paris, e.g. 09:00.",
+])
+def test_not_workspace_settings(text):
+    assert values("SKILL.md", text, Category.CONFIGURATION) == []
+
+
+def test_workspace_setting_takes_the_configuration_name():
+    [finding] = scan("config.yaml", "report_bucket: s3://tidewater-reports-prod")
+    assert (finding.rule, finding.name) == ("storage_bucket", "report_bucket")
+
+
 # --- Email and repository tiers -------------------------------------------------
 
 @pytest.mark.parametrize("path, text, rule", [

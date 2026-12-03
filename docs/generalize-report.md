@@ -63,8 +63,27 @@ The regex layer was run over the 58 public skills bundled with Hermes (`tests/fi
 | Config assignments | 6 | review | All reusable: public mail servers (`imap.gmail.com`), `X-Team-Id: "engineering"` in an example, `[user's language]` |
 | Environment variable references | 100 | keep | Correctly kept as configuration interfaces |
 | Phones, home paths, internal hosts | 0 | | |
+| Buckets, channels, project keys, currencies, time zones | 0 | | Rules added 3 Dec 2026 (section 2.4) |
 
 On these skills, nothing reusable would be replaced except the 3 emails, and all 40 review findings are reusable content. The review queue is noisy: a user generalizing one of these skills would have to skip every item.
+
+### 2.4 Workspace settings on real skills (3 Dec 2026)
+
+Five rules find values that name one team's setup: storage buckets (`s3://`, `gs://`, `az://` and the like), chat channels (`#name` on a line about Slack, posting or alerts), tracker project keys (`OPS` in `OPS-1304` on a line about Jira, issues or tickets), currencies (`AUD` on a line about amounts or prices) and IANA time zones (`Asia/Tokyo`). Their shapes and line words are those Config Cleanliness checks (`metaskill/evaluate/config_separation.py`). None is replaced automatically: a public dataset bucket or a channel every workspace has looks the same as a team's own, so each is left for review. Config Cleanliness counts only replaced values, so its score is unchanged.
+
+Measured on the skills labelled for Config Cleanliness: 72 real skills holding 93 known setup values, most injected into public skills, and 203 skills labelled clean (public skills, the Hermes set, and personal ones with nothing to move).
+
+| 93 known values | Before | After |
+|---|---|---|
+| Replaced | 14 | 14 |
+| Left for review | 25 | 52 |
+| Missed | 54 | 27 |
+
+| 203 clean skills | Before | After |
+|---|---|---|
+| Skills given a review item by the new rules | | 5 (2.5%) |
+
+The 27 still missed are mostly organization and person names (`Tidewater Grid`, `Rosa Castellanos`), which no shape rule targets, and channels or keys on a line that says nothing about them (`Reviewers watch #cobalt-releases`). The 5 clean skills flagged name real channels, project keys or currencies (`#engineering-alerts`, `PET-42`, `"currency": "EUR"`) that a reviewer would likely keep. Treat these figures as a check, not an accuracy rate: the labels were drafted by Claude and need a second person's check, and the injected values were written for the Config Cleanliness work whose shapes these rules reuse.
 
 ## 3. Edge cases
 
@@ -137,7 +156,7 @@ A clean result means only that no rule matched. The edge cases in section 3 show
 - Files copied without being checked (images, `LICENSE`, over-limit or non-UTF-8 files) can still hold personal values; review them before sharing a template.
 - No reviewed ground truth on real skills, so no real-world accuracy rate.
 - The regex layer finds 7% of free-form personal data (names, addresses, birth dates, ID numbers) on the labeled corpus. Laya covers this, but it is optional, about 1 GB, and slow on CPU.
-- Organization-specific plain strings (team, project, channel, and tenant names without a known host suffix) are not detected.
+- Organization-specific plain strings (team, organization and person names, tenant names without a known host suffix) are not detected. Channels and project keys are found only in their usual shapes (`#name`, `KEY-123`) on a line that says what they are.
 - Shape-based example checks misjudge realistic examples and sample-looking real values.
 - The review queue on public skills is entirely reusable content (40 of 40 on the Hermes set).
 - Files outside the extension allowlist, binary files, non-UTF-8 files, and files over 1 MiB are not scanned.
