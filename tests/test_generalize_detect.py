@@ -31,6 +31,7 @@ from skill_fixtures.secrets import (
 from metaskill.generalize.detect import (
     MASK,
     REDACTED,
+    _TIME_ZONES,
     Action,
     Category,
     Finding,
@@ -678,6 +679,84 @@ def test_host_takes_the_configuration_name():
     assert (finding.rule, finding.name) == ("internal_host", "db_host")
 
 
+# --- Workspace settings ---------------------------------------------------------
+
+@pytest.mark.parametrize("text, rule, expected", [
+    ("Upload the report to s3://tidewater-reports-prod/daily/.", "storage_bucket",
+     "s3://tidewater-reports-prod"),
+    ("gsutil cp out.csv gs://penrose.analytics", "storage_bucket", "gs://penrose.analytics"),
+    ("Cross-post the summary to #junipe-releases.", "chat_channel", "junipe-releases"),
+    ("Send Slack message to #engineering-alerts:", "chat_channel", "engineering-alerts"),
+    ("Link the Jira ticket as OPS-1304 in the commit.", "issue_project_key", "OPS"),
+    ("Quote every amount in AUD.", "currency", "AUD"),
+    ("Assume the Asia/Tokyo time zone for deadlines.", "time_zone", "Asia/Tokyo"),
+    ('TZ = "America/Argentina/Buenos_Aires"', "time_zone", "America/Argentina/Buenos_Aires"),
+    # A hyphen is part of the name: a match cut there would be spliced on approval.
+    ("Use America/Port-au-Prince for reports.", "time_zone", "America/Port-au-Prince"),
+    # A real name with a filler word inside one of its parts.
+    ("Back up to s3://myteam-reports nightly.", "storage_bucket", "s3://myteam-reports"),
+    ("Back up to s3://mysql-backups nightly.", "storage_bucket", "s3://mysql-backups"),
+    ("Back up to s3://MyBucket nightly.", "storage_bucket", "s3://MyBucket"),
+    ("Upload photos to s3://food-images.", "storage_bucket", "s3://food-images"),
+    ("Upload scores to s3://contest-results.", "storage_bucket", "s3://contest-results"),
+    ('channel: "#ops-alerts"', "chat_channel", "ops-alerts"),
+])
+def test_workspace_settings_are_left_for_review(text, rule, expected):
+    [finding] = [f for f in scan("SKILL.md", text) if f.rule == rule]
+    assert (finding.category, finding.action, finding.value) == (
+        Category.CONFIGURATION, Action.REVIEW, expected)
+
+
+@pytest.mark.parametrize("text", [
+    "aws s3 cp s3://source-bucket/file.txt s3://dest-bucket/file.txt",
+    "aws s3 ls s3://my-bucket and s3://your-bucket and s3://example-data",
+    "For example, upload to s3://tidewater-reports-prod.",  # the line says it is an example
+    "Post to #general when the deploy is done.",  # every Slack workspace has it
+    "Link a channel with <#C0123ABC> in the update.",  # a Slack mention, not a name
+    "See [the status notes](#status-updates).",  # a Markdown anchor
+    "Status colour: #fafafa",  # a hex colour
+    "#include <stdio.h> // note",
+    "Post the [[#Modern Meta]] note.",
+    "Reviewers watch #cobalt-releases.",  # nothing on the line says it is a channel
+    "Use UTF-8 for every ticket title.",
+    "Track it as MYPROJ-42 on the board.",
+    "Record it in ADR-010 for the project.",
+    "Use GPT-4 for this project.",
+    "Quote every amount in USD.",  # the default of most APIs
+    "Use CAD drawings for every part.",  # no money on the line
+    "Times are in Europe/Paris, e.g. 09:00.",
+    # Line words are whole words: pay is not in payload, fee not in feedback, ping not
+    # in mapping or helping, space not in namespace or whitespace, board not in keyboard.
+    "The payload includes CAD.",
+    "User feedback mentioned EUR.",
+    "See the mapping for #engineering.",
+    "Keep helping the #oncall-team.",
+    "The namespace is PET-42.",
+    "Strip whitespace in OPS-12.",
+    "Keyboard mapping for OPS-9.",
+    # The match is not its own line word.
+    "Watch #release-notes.",
+    "Watch #cobalt-alerts.",
+    "#update-deps",
+    "BOARD-12",
+    "SPACE-3",
+    "PROJECT-1",
+    "EPIC-123 is the parent ticket.",  # a Jira issue type, not a project
+    # Heading ids and in-page links.
+    "## Releases {#status-updates}",
+    '<a href="#release-notes">Release notes</a>',
+    # Not a time zone, or only part of a longer phrase.
+    "Australia/New Zealand offices",
+])
+def test_not_workspace_settings(text):
+    assert values("SKILL.md", text, Category.CONFIGURATION) == []
+
+
+def test_workspace_setting_takes_the_configuration_name():
+    [finding] = scan("config.yaml", "report_bucket: s3://tidewater-reports-prod")
+    assert (finding.rule, finding.name) == ("storage_bucket", "report_bucket")
+
+
 # --- Email and repository tiers -------------------------------------------------
 
 @pytest.mark.parametrize("path, text, rule", [
@@ -886,3 +965,21 @@ def test_overlap_resolution_matches_a_naive_check_on_many_findings():
     spans = [(f.start, f.end) for f in findings]
     assert spans == sorted(spans)
     assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:]))
+
+
+@pytest.mark.skipif(not _TIME_ZONES, reason="this Python has no time zone data")
+@pytest.mark.parametrize("text", ["Asia/Pacific sales report", "Indian/Ocean trade report"])
+def test_region_names_shaped_like_time_zones_are_not_time_zones(text):
+    assert values("SKILL.md", text, Category.CONFIGURATION) == []
+
+
+def test_time_zones_without_time_zone_data(monkeypatch):
+    # As on Windows without tzdata: only the shape decides, and it must still not cut a
+    # name or a phrase short (approving a cut match would splice the rest).
+    import sys
+    monkeypatch.setattr(sys.modules["metaskill.generalize.detect"], "_TIME_ZONES", frozenset())
+    assert values("SKILL.md", "Australia/New Zealand offices", Category.CONFIGURATION) == []
+    assert values("SKILL.md", "Use America/Port-au-Prince for reports.",
+                  Category.CONFIGURATION) == ["America/Port-au-Prince"]
+    assert values("SKILL.md", "Assume Asia/Tokyo for deadlines.",
+                  Category.CONFIGURATION) == ["Asia/Tokyo"]

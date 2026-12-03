@@ -113,6 +113,7 @@ Example categories and placeholder names:
 | Local environment | Home directory or machine-specific path | `{{config.workspace_path}}` |
 | Organization | Internal host, team name, tenant ID | `{{config.organization_host}}` |
 | Deployment setting | Region, project or account ID | `{{config.region}}` |
+| Workspace setting | Storage bucket, chat channel, tracker project key, currency, time zone | `{{config.storage_bucket}}` |
 
 Not every URL, name, or path is treated as private by default: public documentation links, sample values, and portable relative paths may be reusable content. Replacements are exact and scoped to the detected occurrence rather than broad substitutions, so surrounding instructions and formatting are preserved.
 
