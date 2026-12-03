@@ -453,7 +453,7 @@ def test_pipeline_shares_same_value_and_purpose_placeholder(tmp_path):
 
 
 def test_review_findings_stay_unchanged_and_can_be_approved(tmp_path):
-    skill = write_skill(tmp_path / "skill", {"settings.yaml": "project_id: project-42\n"})
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": "A safe skill.\n", "settings.yaml": "project_id: project-42\n"})
     [finding] = scan_skill(skill).findings
     assert finding.action is Action.REVIEW
 
@@ -476,7 +476,7 @@ def test_review_findings_stay_unchanged_and_can_be_approved(tmp_path):
 
 
 def test_skipped_review_decision_keeps_value_and_is_not_partial(tmp_path):
-    skill = write_skill(tmp_path / "skill", {"settings.yaml": "project_id: project-42\n"})
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": "A safe skill.\n", "settings.yaml": "project_id: project-42\n"})
     [finding] = scan_skill(skill).findings
     decisions = write_decisions(tmp_path / "decisions.json", {finding.id: "skip"})
     output = tmp_path / "result"
@@ -559,6 +559,7 @@ def test_pipeline_applies_exact_spans_and_preserves_environment_interfaces(tmp_p
 
 def test_repeated_values_with_different_purposes_get_distinct_fields(tmp_path):
     skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": "A safe skill.\n",
         "settings.yaml": "project_id: shared-42\naccount_id: shared-42\n"
     })
     output = tmp_path / "result"
@@ -579,6 +580,7 @@ def test_repeated_values_with_different_purposes_get_distinct_fields(tmp_path):
 def test_report_has_safe_review_details_and_residuals(tmp_path):
     source_value = "project-42-private"
     skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": "A safe skill.\n",
         "settings.yaml": f"project_id: {source_value}\n"
     })
     output = tmp_path / "result"
@@ -602,6 +604,7 @@ def test_report_has_safe_review_details_and_residuals(tmp_path):
 
 def test_approved_values_that_remain_are_reported_without_values(tmp_path, monkeypatch):
     skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": "A safe skill.\n",
         "settings.json": '{"api_token": "' + GENERIC_SECRET + '"}\n'
     })
     monkeypatch.setattr(pipeline, "replace_spans", lambda text, replacements: text)
@@ -633,6 +636,7 @@ def test_a_value_detected_in_every_file_leaves_no_copy(tmp_path):
 
 def test_invalid_review_decisions_are_rejected(tmp_path):
     skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": "A safe skill.\n",
         "settings.yaml": "project_id: project-42\n",
         "conf.json": '{"api_token": "' + GENERIC_SECRET + '"}\n',
     })
@@ -830,6 +834,7 @@ def test_output_scan_uses_expanded_limits_for_larger_placeholders(tmp_path):
 
 def test_same_value_in_skipped_finding_does_not_flag_replaced_span(tmp_path):
     skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": "A safe skill.\n",
         "settings.yaml": "project_id: shared-42\naccount_id: shared-42\n"
     })
     findings = scan_skill(skill).findings
@@ -848,7 +853,7 @@ def test_same_value_in_skipped_finding_does_not_flag_replaced_span(tmp_path):
 
 
 def test_skipped_reviews_are_not_double_counted_as_unexpected_residuals(tmp_path):
-    skill = write_skill(tmp_path / "skill", {"settings.yaml": "project_id: project-42\n"})
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": "A safe skill.\n", "settings.yaml": "project_id: project-42\n"})
     [finding] = scan_skill(skill).findings
     decisions = write_decisions(tmp_path / "decisions.json", {finding.id: "skip"})
     output = tmp_path / "result"
@@ -972,6 +977,54 @@ def test_inventory_with_no_readable_supported_sources_is_refused(tmp_path):
     result = generalize_skill(skill, output)
     assert result["status"] == "error" and "no readable supported source files" in result["error"]
     assert not output.exists()
+
+
+def bare_skill(root, files):
+    """A skill with exactly *files*: unlike write_skill, no SKILL.md is added."""
+    for relative, content in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("files", [
+    {"scripts/run.py": "print('hello')\n"},
+    {"docs/SKILL.md": "Instructions in a subfolder.\n", "scripts/run.py": "print('hello')\n"},
+])
+def test_a_skill_without_a_top_level_skill_md_is_refused(tmp_path, files):
+    skill = bare_skill(tmp_path / "skill", files)
+    output = tmp_path / "result"
+    output.mkdir()
+    result = generalize_skill(skill, output)
+    assert result["status"] == "error" and "no SKILL.md at the top" in result["error"]
+    assert list(output.iterdir()) == []
+
+
+def test_a_standalone_file_not_named_skill_md_is_refused(tmp_path):
+    notes = bare_skill(tmp_path / "skill", {"notes.md": "Mail user@company.ca.\n"}) / "notes.md"
+    result = generalize_skill(notes, tmp_path / "result")
+    assert result["status"] == "error" and "no SKILL.md at the top" in result["error"]
+    assert not (tmp_path / "result").exists()
+
+
+def test_a_lowercase_skill_md_is_the_entry_point(tmp_path):
+    skill = bare_skill(tmp_path / "skill", {"skill.md": "A safe skill.\n"})
+    assert [p.name for p in skill.iterdir()] == ["skill.md"]
+    assert generalize_skill(skill, tmp_path / "result")["status"] == "ok"
+
+
+def test_an_unreadable_skill_md_in_a_subfolder_does_not_block_generalization(tmp_path):
+    skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": "A safe skill.\n", "docs/SKILL.md": b"bad\xffencoding",
+    })
+    output = tmp_path / "result"
+    result = generalize_skill(skill, output)
+    assert result["status"] == "ok"
+    assert "skipped files: 1 not_utf8" in result["warnings"]
+    # A supporting file, so it is copied unchanged and listed as unchecked (#42), not refused.
+    assert (output / "generalized-skill/docs/SKILL.md").read_bytes() == b"bad\xffencoding"
+    assert "1 files copied without being checked: 1 not_utf8" in result["warnings"]
 
 
 def test_tool_does_not_report_success_for_an_oversized_skill_md(tmp_path):

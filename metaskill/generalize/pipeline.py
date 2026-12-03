@@ -313,10 +313,12 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
             "no output was written")
     if not inventory.files:
         raise GeneralizeError("no readable supported source files to generalize; no output was written")
+    # Only the top-level SKILL.md is the entry point; one in a subfolder is a supporting file,
+    # and a standalone file must be SKILL.md itself.
     main_file = resolved.name if resolved.is_file() else SKILL_FILE
     if main_file.casefold() != SKILL_FILE.casefold() or not any(
             item.path.casefold() == SKILL_FILE.casefold() for item in inventory.files):
-        raise GeneralizeError(f"{source}: no {SKILL_FILE} to generalize")
+        raise GeneralizeError("no SKILL.md at the top of the skill; no output was written")
 
     findings: list[Finding] = []
     claimed: dict[str, list[Span]] = {}
