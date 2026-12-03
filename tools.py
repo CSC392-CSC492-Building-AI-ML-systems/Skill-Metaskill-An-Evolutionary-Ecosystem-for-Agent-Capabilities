@@ -30,7 +30,8 @@ USAGE = (
     "generalize <skill> [--decisions <file>] [--output <dir>] | "
     "review <skill> [--from <dir>] [approve all | approve 1,3 skip 2] (decide what generalize "
     "left for review) | "
-    "personalize <skill> --config <file> [--output <dir>] | skills [text] | quality-pilot | "
+    "personalize <skill> [--config <file>] [--output <dir>] (without --config, writes one to "
+    "fill in) | skills [text] | quality-pilot | "
     "stop (stops running evaluations; Ctrl-C does not) | "
     "settings [show | set <setting> <value> | reset [<setting>]] (evaluate's settings)\n"
     "Plans: configure <skill>, <skill> [--name <name>] [--note <text>] | approve <plan> | plans | "
@@ -611,6 +612,53 @@ def _review(rest, ctx, cwd, where):
     return text
 
 
+def _starter_config(template, cwd):
+    """`/metaskill personalize <template>` without --config: write a config to fill in, with
+    every field the template needs left empty, and say what each is and what to run next.
+    Never overwrites a file, and never shows a value (they are all empty)."""
+    folder = os.path.normpath(template)
+    if os.path.basename(folder) == "generalized-skill":
+        folder = os.path.dirname(folder)
+    try:
+        with open(os.path.join(folder, "config.example.json"), encoding="utf-8") as f:
+            fields = json.load(f)
+        if not isinstance(fields, dict):
+            raise ValueError("not an object")
+    except (OSError, ValueError):
+        return (f"{_shown_path(cwd, folder)} is not a generalize output (it has no "
+                "config.example.json). Run /metaskill generalize <skill> first, then personalize "
+                "its output.")
+    try:
+        with open(os.path.join(folder, "config.schema.json"), encoding="utf-8") as f:
+            described = json.load(f).get("properties", {})
+    except (OSError, ValueError, AttributeError):
+        described = {}
+    name = re.sub(r"-(template|reviewed(-\d+)?)$", "", os.path.basename(folder)) or "skill"
+    target = os.path.join(cwd or os.getcwd(), f"{name}-config.json")
+    shown, run_next = _shown_path(cwd, target), (
+        f"/metaskill personalize {_shown_path(cwd, folder)} --config "
+        f"{_shown_path(cwd, target)}")
+    if os.path.lexists(target):
+        return f"{shown} already exists: fill it in, then run:\n  {run_next}"
+    if not fields:
+        return f"{_shown_path(cwd, folder)} has no placeholders: there is nothing to personalize."
+    try:
+        with open(target, "x", encoding="utf-8") as f:
+            json.dump({key: "" for key in fields}, f, indent=2)
+            f.write("\n")
+    except OSError as exc:
+        return f"metaskill personalize: could not write {shown} ({type(exc).__name__})"
+    lines = [f"Wrote {shown}, with {len(fields)} field(s) to fill in:"]
+    for key in fields:
+        info = described.get(key) if isinstance(described, dict) else None
+        info = info if isinstance(info, dict) else {}
+        note = _printable(str(info.get("description", "")))
+        secret = " (secret: kept out of every report)" if info.get("sensitive") else ""
+        lines.append(f"  {_printable(str(key))}: {note}{secret}")
+    lines += ["Put your value between each pair of quotes, then run:", f"  {run_next}"]
+    return "\n".join(lines)
+
+
 def _typed_decisions(words, count):
     """{item number: verb} from words like "approve all" or "approve 1,3 skip 2", applied in
     order, so "approve all skip 2" approves all but item 2; or why they cannot be read."""
@@ -1022,6 +1070,8 @@ def make_command_handler(ctx):
                 if problems or not paths:
                     return "\n".join([*problems, SKILL_HELP, where])
                 target = paths if operation == "rank" else paths[0]
+                if operation == "personalize" and not config_path:
+                    return _starter_config(target, cwd)
                 if quality_pilot:
                     if config_path or tasks_path:
                         return "The Quality pilot uses fixed settings; omit --config and --tasks."

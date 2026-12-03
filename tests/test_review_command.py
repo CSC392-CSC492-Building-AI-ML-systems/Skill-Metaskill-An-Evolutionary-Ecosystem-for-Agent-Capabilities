@@ -152,3 +152,52 @@ def test_a_skill_with_nothing_to_review(session):
 
 def test_review_alone_shows_how_to_use_it(session):
     assert handler(session)("review").startswith("Usage: /metaskill review")
+
+
+# --- personalize without --config: a config to fill in ----------------------------------------
+
+
+def test_personalize_without_config_writes_one_to_fill_in(session):
+    generalized(session)
+    handler(session)("review skills/demo approve all")
+    out = handler(session)("personalize metaskill-output/demo-reviewed")
+    written = session / "demo-config.json"
+    fields = json.loads(written.read_text(encoding="utf-8"))
+    assert fields and set(fields.values()) == {""}
+    assert out.startswith(f"Wrote demo-config.json, with {len(fields)} field(s) to fill in:")
+    assert all(f"  {key}: " in out for key in fields)
+    assert out.endswith("/metaskill personalize metaskill-output/demo-reviewed --config demo-config.json")
+
+
+def test_the_filled_config_personalizes_the_template(session):
+    generalized(session)
+    handler(session)("review skills/demo approve all")
+    handler(session)("personalize metaskill-output/demo-reviewed")
+    written = session / "demo-config.json"
+    mine = {"contact_email": "jordan.lee@nwr-labs.io", "organization_host": "build.nwr.internal",
+            "chat_channel": "nwr-standup"}
+    fields = json.loads(written.read_text(encoding="utf-8"))
+    written.write_text(json.dumps({k: mine.get(k, "x") for k in fields}), encoding="utf-8")
+    out = handler(session)("personalize metaskill-output/demo-reviewed --config demo-config.json")
+    assert "failed" not in out and "jordan.lee" not in out  # the reply never shows a value
+    personalized = next((session / "metaskill-output").glob("*personalized*/personalized-skill"))
+    assert "jordan.lee@nwr-labs.io" in (personalized / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_an_existing_config_is_never_overwritten(session):
+    generalized(session)
+    (session / "demo-config.json").write_text('{"contact_email": "mine"}', encoding="utf-8")
+    out = handler(session)("personalize metaskill-output/demo-template")
+    assert out.startswith("demo-config.json already exists")
+    assert json.loads((session / "demo-config.json").read_text()) == {"contact_email": "mine"}
+
+
+def test_the_generalized_skill_folder_works_too(session):
+    generalized(session)
+    out = handler(session)("personalize metaskill-output/demo-template/generalized-skill")
+    assert out.startswith("Wrote demo-config.json") and "demo-template --config" in out
+
+
+def test_personalize_of_something_not_generalized_says_so(session):
+    out = handler(session)("personalize skills/demo")
+    assert "is not a generalize output" in out and not (session / "demo-config.json").exists()

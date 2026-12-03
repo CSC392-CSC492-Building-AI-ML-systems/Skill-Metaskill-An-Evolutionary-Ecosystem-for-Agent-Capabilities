@@ -58,7 +58,7 @@ Type these in a Hermes session. Relative paths start from the folder Hermes was 
 ```text
 /metaskill generalize <skill> [--decisions <file>] [--output <dir>]
 /metaskill review <skill> [--from <dir>] [approve all | approve 1,3 skip 2]
-/metaskill personalize <skill> --config <file> [--output <dir>]
+/metaskill personalize <skill> [--config <file>] [--output <dir>]
 /metaskill evaluate <skill> [--tasks <file>] [--config <file>] [--preview]
 /metaskill rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview]
 /metaskill skills [text]
@@ -99,7 +99,9 @@ holds no personal data; review it before sharing.
 ### personalize
 
 Reads a generalize output and a JSON config with your values, and writes
-`metaskill-output/<skill>-personalized/` (or `--output`). A config with a missing, extra or
+`metaskill-output/<skill>-personalized/` (or `--output`). Without `--config`, it writes
+`<skill>-config.json` in your folder with every field empty, lists what each field is, and says
+the command to run once you have filled it in. A config with a missing, extra or
 malformed field, a line break, or a value that would run as code in a shell script is refused,
 and nothing is written. An existing output is never overwritten. Neither the reply nor the report
 contains your values. Config format, errors and guarantees:
