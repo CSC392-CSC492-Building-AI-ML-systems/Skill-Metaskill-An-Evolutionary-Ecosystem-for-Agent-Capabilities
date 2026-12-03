@@ -1,0 +1,7 @@
+{
+  "build_host": "build.acme.internal",
+  "contact_email": "jane.doe@acme-example.dev",
+  "organization_host": "build.acme.internal",
+  "repository_url": "https://github.com/acme-example/payments-service",
+  "workspace_path": "/Users/janedoe/work/payments"
+}

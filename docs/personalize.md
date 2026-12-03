@@ -200,4 +200,4 @@ An error that names a key prints it only if it is a valid field name, so a value
 - Only string fields and the `email` and `uri` formats are supported; no enums, patterns, or numbers.
 - The shell check uses a small fail-closed lexer rather than a full shell parser: scripts using unmodeled shell syntax fall back to the unquoted (strictest) rule. Strings passed to another program or remote shell that evaluates them (such as `ssh`, `su`, `python -c` or `awk`) are only checked against the outer shell's quoting, and scripts in other languages (Python, JavaScript, ...) are not checked at all.
 - The personalized skill contains your values in clear, as it must to work. Treat it like the config file: do not share it.
-- Personalization does not check that the skill still works with your values. There are no round-trip tests (generalize, personalize, compare) yet.
+- Personalization does not check that the skill still works with your values. Round-trip tests (`tests/test_round_trip.py`) cover two fixtures only, which is evidence for those cases, not for every skill.
