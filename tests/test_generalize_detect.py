@@ -971,3 +971,15 @@ def test_overlap_resolution_matches_a_naive_check_on_many_findings():
 @pytest.mark.parametrize("text", ["Asia/Pacific sales report", "Indian/Ocean trade report"])
 def test_region_names_shaped_like_time_zones_are_not_time_zones(text):
     assert values("SKILL.md", text, Category.CONFIGURATION) == []
+
+
+def test_time_zones_without_time_zone_data(monkeypatch):
+    # As on Windows without tzdata: only the shape decides, and it must still not cut a
+    # name or a phrase short (approving a cut match would splice the rest).
+    import sys
+    monkeypatch.setattr(sys.modules["metaskill.generalize.detect"], "_TIME_ZONES", frozenset())
+    assert values("SKILL.md", "Australia/New Zealand offices", Category.CONFIGURATION) == []
+    assert values("SKILL.md", "Use America/Port-au-Prince for reports.",
+                  Category.CONFIGURATION) == ["America/Port-au-Prince"]
+    assert values("SKILL.md", "Assume Asia/Tokyo for deadlines.",
+                  Category.CONFIGURATION) == ["Asia/Tokyo"]

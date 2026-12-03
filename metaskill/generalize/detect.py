@@ -791,7 +791,10 @@ WORKSPACE_RULES = [
         0.7,
         re.compile(
             r"(?<![\w/])(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|"
-            r"Pacific)/[A-Z][A-Za-z_-]+(?:/[A-Z][A-Za-z_-]+)?(?![\w/-])"),
+            # Not followed by a capitalised word: "Australia/New Zealand" is a phrase,
+            # and approving Australia/New would splice it. Checked here, not only against
+            # zoneinfo, which is empty on Windows without tzdata.
+            r"Pacific)/[A-Z][A-Za-z_-]+(?:/[A-Z][A-Za-z_-]+)?(?![\w/-])(?! [A-Z][a-z])"),
         keep=_is_time_zone,
     ),
 ]
