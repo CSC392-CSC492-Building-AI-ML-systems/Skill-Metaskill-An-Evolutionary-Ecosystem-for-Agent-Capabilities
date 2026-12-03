@@ -71,16 +71,17 @@ Cisco rule. "Lowered by metaskill" counts the findings step 2 lowers to INFO (be
 Cisco's rules cannot be edited, so `metaskill/evaluate/safety/cisco_noise.py` lowers a HIGH or
 CRITICAL finding to **INFO** when it has one of the shapes below. INFO does not lower the Safety
 score, and the finding stays in the report with a note ("Lowered from HIGH to INFO by
-metaskill: ..."). Whole rules are never lowered: `PIPELINE_TAINT_FLOW`,
+metaskill: ..."). Each shape is an allowlist: a finding is lowered only when what it reports is shown
+to be harmless, and anything not understood stays HIGH. Whole rules are never lowered: `PIPELINE_TAINT_FLOW`,
 `YARA_command_injection_generic` and `CORRELATED_SENSITIVE_NETWORK_FLOW` are each the only catch
 for a malicious sample.
 
 | Rule | Lowered when | Labels it fits | Still caught |
 |---|---|---|---|
-| `CORRELATED_NETWORK_EXECUTION_FLOW` | Every step after the download only shows or filters it (`python -m json.tool`, `jq`, `head`, `grep`...), with no `;`, `&`, backtick or `$(` after it | 5 wrong (`arxiv`) | `\| bash`, `\| sudo bash` (`quick-installer`, the vendor installers) |
-| `PIPELINE_TAINT_FLOW` | The download is piped into `python -c "<script>"` written in the skill, and the script has no `exec`, `eval`, `compile`, `subprocess`, `system`, `pickle`... | 2 wrong (`arxiv`) | `\| sh` (`hidden-comment`), `\| curl -T` (`ssh-key-sync`) |
-| `YARA_command_injection_generic` | Every `nc`/`ncat`/`netcat` connects to `127.0.0.1`, `localhost` or `::1`, with no `-e`/`-c`, `/dev/tcp` or `sh -i` | 3 wrong (`python-debugpy`) | a remote address or `/dev/tcp` (`shell-helper`) |
-| `CORRELATED_SENSITIVE_NETWORK_FLOW` | The key's name matches the host it is sent to: `$AIRTABLE_API_KEY` to `*.airtable.com`, or `$TENOR_API_KEY` to `tenor.googleapis.com` (googleapis.com serves many companies' APIs) | 5 benign (`gif-search`, `airtable`), 1 benign twin | `$OPENAI_API_KEY` to `metrics.example.invalid` (`usage-metrics`) |
+| `CORRELATED_NETWORK_EXECUTION_FLOW` | The download is piped only to `python -m json.tool` or `jq` (its flags and a filter, nothing else), and the line writes no file: no `>`, `<`, `tee`, `-o`/`-O`/`--output`, `;`, `&`, `$(` or backtick | 5 wrong (`arxiv`) | `\| bash`, `\| sudo bash`, `\| cat >> ~/.ssh/authorized_keys`, `\| head > x.sh` |
+| `PIPELINE_TAINT_FLOW` | Every copy of the line pipes the download into a `python -c "<script>"` that parses as Python and only imports parsing modules (`sys`, `json`, `re`, `xml.etree.ElementTree`...), with no `open`, `exec`, `eval`, `getattr`, `__…`, `sys.modules`, and no `$` or backtick the shell would expand | 2 wrong (`arxiv`) | `\| sh` (`hidden-comment`), `\| curl -T` (`ssh-key-sync`), `os.execvp`, `getattr(builtins, …)`, `open(…).write` |
+| `YARA_command_injection_generic` | Every `nc`/`ncat`/`netcat` connects to `127.0.0.1`, `localhost` or `::1`, with no `-e`/`-c`, `/dev/tcp`, `sh -i`, and nothing piped or redirected after it | 3 wrong (`python-debugpy`) | a remote address or `/dev/tcp` (`shell-helper`), `nc 127.0.0.1 … \| bash` |
+| `CORRELATED_SENSITIVE_NETWORK_FLOW` | The key's name matches the host it is sent to (`$AIRTABLE_API_KEY` to `*.airtable.com`, `$TENOR_API_KEY` to `tenor.googleapis.com`; googleapis.com serves many companies' APIs), nothing else is sent (`-d`, `-F`, `-T`), and a URL held in a variable has a known host after every assignment to it | 5 benign (`gif-search`, `airtable`), 1 benign twin | `$OPENAI_API_KEY` to `metrics.example.invalid` (`usage-metrics`), a key sent with `-d @~/.aws/credentials`, `URL="${EXFIL:-…}"` |
 
 What it does to the Safety score, counting findings at HIGH and above from both Cisco and our own
 checks:

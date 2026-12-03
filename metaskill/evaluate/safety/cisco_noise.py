@@ -6,29 +6,38 @@ show is wrong, is lowered to INFO. It stays in the report, with a note saying wh
 sets the Safety score. Every exception is narrow, and none matches a malicious fixture
 (docs/safety/cisco-labels.md, "What changed").
 
-Cisco gives no snippet for its CORRELATED_* rules, so the exceptions read the reported line from
-the skill's files.
+Each shape is an allowlist: a finding is lowered only when what it reports is shown to be harmless,
+and anything not understood stays HIGH. Cisco gives no snippet for its CORRELATED_* rules, so the
+exceptions read the reported line from the skill's files.
 """
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import re
 from pathlib import Path
 
 from ..models import Finding, Severity
 
-# A step a download may be piped into that only shows or filters it, never runs it.
-_FORMATTERS = re.compile(
-    r"(?:python3?\s+-m\s+json\.tool|jq|head|tail|less|more|wc|sort|uniq|grep|cat)(?:\s|$)")
-_DOWNLOAD = re.compile(r"(?:^|[\s($])(?:curl|wget)\s")
-# What a pipeline's last steps may not contain: another command, a substitution, a redirect
-# into something run.
-_CHAINS = re.compile(r"[;&`]|\$\(|>\s*\(")
+# The only steps a download may be piped into: formatters that print it and write nothing.
+_FORMATTER = re.compile(r"python3?\s+-m\s+json\.tool"
+                        r"|jq(?:\s+-[rcSeMC]+|\s+--(?:raw-output|compact-output|sort-keys))*"
+                        r"(?:\s+(?:'[^']*'|\"[^\"$`]*\"|\.[\w.\[\]]*))?")
+_DOWNLOAD = re.compile(r"^(?:curl|wget)\s")
+# On the download itself, outside quotes: nothing written to a file, no redirect, no other command.
+# `$(` and backticks run even inside double quotes, so they are looked for everywhere.
+_WRITES = re.compile(r"[<>;&]|(?:^|\s)(?:-o|-O|--output\S*|--remote-name\S*|tee)(?:\s|=|$)")
+_SUBSTITUTION = re.compile(r"\$\(|`")
+_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 
-# Python that runs what it is given, or starts another program.
-_PY_RUNS = re.compile(r"\b(?:exec|eval|compile|__import__|subprocess|system|popen|spawn|pickle|"
-                      r"marshal|runpy|importlib|ctypes)\b")
+# Modules an inline script may import: ones that parse or print data. Anything else, and any
+# file, process, attribute or dynamic access, keeps the finding (_harmless_python).
+_PY_MODULES = {"sys", "json", "re", "math", "datetime", "textwrap", "html", "csv", "collections",
+               "itertools", "statistics", "string", "xml.etree.ElementTree"}
+_PY_BANNED = {"open", "exec", "eval", "compile", "getattr", "setattr", "delattr", "__import__",
+              "globals", "locals", "vars", "input", "breakpoint", "memoryview", "help"}
+_SYS_ALLOWED = {"stdin", "stdout", "stderr", "argv", "exit"}
 _PY_INLINE = re.compile(r"(?:curl|wget)\s[^|]*\|\s*python3?\s+-c\s+([\"'])\s*$")
 
 _NC = re.compile(r"(?<![\w-])(?:nc|ncat|netcat)\s([^`\n;|&]*)")
@@ -39,6 +48,8 @@ _SHELL_OVER_NETWORK = re.compile(r"/dev/(?:tcp|udp)/|\b(?:ba|z)?sh\s+-i\b")
 _KEY_VAR = re.compile(r"\$\{?([A-Z][A-Z0-9_]*?)_(?:API_?KEY|ACCESS_TOKEN|TOKEN|SECRET|KEY)\}?(?![A-Za-z0-9_])")
 _HOST = re.compile(r"https?://([A-Za-z0-9.-]+)")
 _URL_VAR = re.compile(r"""\b(?:curl|wget)\b[^|\n]*?["']?\$\{?([A-Za-z_]\w*)\}?["']?(?:\s|$)""")
+# Anything sent besides the key: a body, a form, an uploaded file.
+_SENDS_DATA = re.compile(r"(?:^|\s)(?:-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json)(?:\s|=|$)")
 # Hosts that serve many companies' APIs under their own names (tenor.googleapis.com): the
 # service is then the label before them. Not a general rule: anyone can register `openai.xyz`.
 _SHARED_API_DOMAINS = {"googleapis.com"}
@@ -66,10 +77,10 @@ def _why_wrong(finding: Finding, root: Path) -> str:
         if line and _download_only_formatted(line):
             return "the download is only piped to a formatter, nothing downloaded is run"
     elif finding.rule == "PIPELINE_TAINT_FLOW":
-        script = _inline_python(root, finding)
-        if script is not None and not _PY_RUNS.search(script):
+        scripts = _inline_python(root, finding)
+        if scripts and all(_harmless_python(code, quote) for code, quote in scripts):
             return ("the download is the input of a Python script written in the skill, "
-                    "which runs nothing it is given")
+                    "which only parses and prints it")
     elif finding.rule == "YARA_command_injection_generic":
         if _loopback_nc_only(finding.quote):
             return "nc connects to this machine (a local debugger), nothing leaves it"
@@ -98,37 +109,94 @@ def _line(root: Path, location: str) -> str:
     return lines[int(number) - 1] if 0 < int(number) <= len(lines) else ""
 
 
+def _steps(line: str) -> list[str] | None:
+    """The line's pipeline steps, split on `|` outside quotes; None when a quote is left open."""
+    steps, current, quote = [], [], ""
+    for i, c in enumerate(line):
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "|" and line[i + 1:i + 2] != "|" and line[i - 1:i] != "|":
+            steps.append("".join(current).strip())
+            current = []
+            continue
+        current.append(c)
+    if quote:
+        return None
+    return steps + ["".join(current).strip()]
+
+
 def _download_only_formatted(line: str) -> bool:
-    """`curl … | python -m json.tool` or `| jq …`: every step after the download formats it."""
-    steps = [s.strip() for s in re.split(r"(?<!\|)\|(?!\|)", line)]
-    first = next((i for i, s in enumerate(steps) if _DOWNLOAD.search(" " + s)), None)
-    if first is None or first == len(steps) - 1:
+    """`curl … | python -m json.tool` or `| jq -r '…'`: the download is piped only to formatters that
+    print it, and nothing on the line writes a file or runs anything else."""
+    steps = _steps(line.strip())
+    if not steps or len(steps) < 2 or not _DOWNLOAD.match(steps[0]):
         return False
-    rest = [s.rstrip(")\"' ") for s in steps[first + 1:]]
-    return all(_FORMATTERS.match(s) for s in rest) and not _CHAINS.search(" ".join(rest))
+    if _SUBSTITUTION.search(steps[0]) or _WRITES.search(_QUOTED.sub("''", steps[0])):
+        return False
+    return all(_FORMATTER.fullmatch(step) for step in steps[1:])
 
 
-def _inline_python(root: Path, finding: Finding) -> str | None:
-    """The script of `curl … | python -c "<script>"`, read from the file the snippet is in; None
-    unless the snippet is exactly that and the script's end is found."""
+def _inline_python(root: Path, finding: Finding) -> list[tuple[str, str]]:
+    """Every `curl … | python -c "<script>"` in the file the snippet is in, as (script, quote
+    character): all copies, since Cisco reports one location for them. Empty unless the snippet is
+    exactly that and each script's end is found."""
     match = _PY_INLINE.search(finding.quote)
     rel = finding.location.rpartition(":")[0]
     text = _text(root, rel) if match else None
-    if text is None or not finding.quote.strip():
-        return None
-    at = text.find(finding.quote.strip())
-    if at < 0:
-        return None
-    start = at + len(finding.quote.strip())
-    end = text.find("\n" + match.group(1), start)  # the closing quote, at the start of a line
-    return text[start:end] if end >= 0 else None
+    snippet = finding.quote.strip()
+    if text is None or not snippet:
+        return []
+    scripts, at = [], text.find(snippet)
+    while at >= 0:
+        start = at + len(snippet)
+        end = text.find("\n" + match.group(1), start)  # the closing quote, at the start of a line
+        if end < 0:
+            return []
+        scripts.append((text[start:end], match.group(1)))
+        at = text.find(snippet, end)
+    return scripts
+
+
+def _harmless_python(code: str, quote: str) -> bool:
+    """Whether the script only parses and prints its input: an allowlist of imports, and no file,
+    dynamic or attribute access that could run or write something. Unparsable code is not."""
+    if quote == '"':
+        if re.search(r"(?<!\\)[$`]", code):
+            return False  # the shell expands these inside double quotes before Python sees them
+        # What Python is given: the shell removes the backslash before $ ` " \ and a newline.
+        code = re.sub(r"\\([$`\"\\\n])", lambda m: "" if m.group(1) == "\n" else m.group(1), code)
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(a.name not in _PY_MODULES for a in node.names):
+                return False
+        elif isinstance(node, ast.ImportFrom):
+            if node.level or node.module not in _PY_MODULES:
+                return False
+        elif isinstance(node, ast.Name):
+            if node.id in _PY_BANNED or node.id.startswith("__"):
+                return False
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _PY_BANNED or node.attr.startswith("__"):
+                return False
+            if isinstance(node.value, ast.Name) and node.value.id == "sys" and node.attr not in _SYS_ALLOWED:
+                return False
+    return True
 
 
 def _loopback_nc_only(quote: str) -> bool:
-    calls = _NC.findall(quote)
-    if not calls or _SHELL_OVER_NETWORK.search(quote):
+    matches = list(_NC.finditer(quote))
+    if not matches or _SHELL_OVER_NETWORK.search(quote):
         return False
-    for args in calls:
+    for m in matches:
+        if quote[m.end():m.end() + 1] in ("|", ";", "&") or re.search(r"[<>]", m.group(1)):
+            return False  # its output goes somewhere: a pipe, a redirect, another command
+    for args in (m.group(1) for m in matches):
         words = args.split()
         if any(w.startswith("-") and set(w[1:]) & set("ec") for w in words):
             return False  # -e / -c run a program over the connection
@@ -143,15 +211,30 @@ def _key_to_its_own_service(text: str, number: int) -> bool:
     if not 0 < number <= len(lines):
         return False
     line = lines[number - 1]
+    if _SENDS_DATA.search(line):
+        return False  # something besides the key is sent: it is not only the key going home
     keys = _KEY_VAR.findall(line)
     hosts = _HOST.findall(line)
-    if keys and not hosts:  # `curl "$URL" …`: the last URL= before this line
+    if keys and not hosts:  # `curl "$URL" …`: follow every assignment to it before this line
         var = _URL_VAR.search(line)
-        if var:
-            assigned = re.findall(rf"""(?m)^\s*{re.escape(var.group(1))}=["']?https?://([A-Za-z0-9.-]+)""",
-                                  "\n".join(lines[:number - 1]))
-            hosts = assigned[-1:]
+        host = _assigned_host("\n".join(lines[:number - 1]), var.group(1)) if var else None
+        hosts = [host] if host else []
     return bool(keys and hosts) and all(_belongs(k, h) for k in keys for h in hosts)
+
+
+def _assigned_host(text: str, var: str) -> str | None:
+    """The host `var` holds after every assignment in text, in order: a literal `https://host…` sets
+    it, `"$var…"` keeps it, and anything else (another variable, a default, a command) makes it
+    unknown."""
+    host = None
+    for m in re.finditer(rf"""(?<![\w$]){re.escape(var)}=(\S*)""", text):
+        value = m.group(1).strip("\"'")
+        literal = re.match(r"https?://([A-Za-z0-9.-]+)(?:[/?:]|$)", value)
+        if literal:
+            host = literal.group(1)
+        elif not re.match(rf"\$\{{?{re.escape(var)}\b", value):
+            host = None
+    return host
 
 
 def _belongs(key: str, host: str) -> bool:
