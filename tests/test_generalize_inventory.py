@@ -29,6 +29,7 @@ def test_reads_eligible_files_in_sorted_order(tmp_path):
         "data.json": "{}",
         ".env": "A=1",
         ".env.local": "A=1",
+        "config/settings.env": "A=1",  # an environment file under any name, as Docker's env_file
         "Dockerfile": "FROM python",
         "Makefile": "all:",
         "bin/deploy": "#!/bin/sh\necho",
@@ -36,7 +37,7 @@ def test_reads_eligible_files_in_sorted_order(tmp_path):
     inventory = load_inventory(tmp_path)
     assert [f.path for f in inventory.files] == [
         ".env", ".env.local", "Dockerfile", "Makefile", "SKILL.md", "bin/deploy",
-        "data.json", "references/api.md", "scripts/client.js", "scripts/run.py",
+        "config/settings.env", "data.json", "references/api.md", "scripts/client.js", "scripts/run.py",
         "scripts/run.sh", "templates/config.yaml", "templates/config.yml",
     ]
     assert inventory.skipped == []
