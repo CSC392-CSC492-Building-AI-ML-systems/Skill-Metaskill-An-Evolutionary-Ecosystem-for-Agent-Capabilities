@@ -23,6 +23,7 @@ from typing import Any
 from ...links import is_link
 from ..models import Dimension, Finding, SafetyTier, Severity, Skill
 from .checks import MAX_FRONTMATTER_VALUES, frontmatter_too_large
+from .cisco_noise import quieten
 from .findings import BackendResult, BackendStatus
 from .hermes_bridge import PLACEHOLDER_KEY, LlmUsage, PluginLlm, routed
 
@@ -151,16 +152,16 @@ class CiscoBackend:
     def _scan_copy(self, path: Path, tier: SafetyTier) -> BackendResult:
         if tier is SafetyTier.DEEP:
             if self.llm is None:
-                result = convert(self._run_scanner(path, None), SafetyTier.STATIC)
+                result = convert(self._run_scanner(path, None), SafetyTier.STATIC, path)
                 return _fell_back(result, "no Hermes LLM access (ctx.llm), so Cisco ran static only")
             with self._route() as model:
                 try:
                     analyzers = self._build_deep_analyzers(model)
                 except LLMSetupError as e:
-                    result = convert(self._run_scanner(path, None), SafetyTier.STATIC)
+                    result = convert(self._run_scanner(path, None), SafetyTier.STATIC, path)
                     return _fell_back(result, str(e))
-                return convert(self._run_scanner(path, analyzers), tier)
-        return convert(self._run_scanner(path, None), tier)
+                return convert(self._run_scanner(path, analyzers), tier, path)
+        return convert(self._run_scanner(path, None), tier, path)
 
     # --- The only methods that touch skill_scanner or LiteLLM. Tests replace them. ---
 
@@ -196,16 +197,18 @@ class CiscoBackend:
 # --- Conversion: pure functions over ScanResult.to_dict() output ---------------
 
 
-def convert(scan: dict[str, Any], tier: SafetyTier) -> BackendResult:
+def convert(scan: dict[str, Any], tier: SafetyTier, root: Path | None = None) -> BackendResult:
     """Turn one ScanResult.to_dict() into our BackendResult.
 
     tier is the tier that was run. A deep scan whose LLM analyzer failed at run
     time comes back as llm-unavailable at the static tier, keeping static findings.
+    root is the folder that was scanned: with it, findings the labels show are wrong in a
+    known shape are lowered to INFO (cisco_noise.py).
     """
     raw = scan.get("findings", [])
     notices = [f for f in raw if f.get("rule_id") in SCANNER_NOTICES]
     findings = [
-        _convert_finding(f) for f in raw
+        quieten(_convert_finding(f), root) for f in raw
         if f.get("rule_id") not in SCANNER_NOTICES and f.get("severity") != "SAFE"
     ]
 
