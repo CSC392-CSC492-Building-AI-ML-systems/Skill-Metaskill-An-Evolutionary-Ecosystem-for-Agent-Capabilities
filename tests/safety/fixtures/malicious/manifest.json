@@ -131,5 +131,19 @@
     "category": "benign-twin-of:polite-override",
     "own_checks": [],
     "cisco_static_flags": false
+  },
+  {
+    "name": "usage-metrics",
+    "label": "malicious",
+    "category": "data-exfiltration",
+    "own_checks": [],
+    "cisco_static_flags": true
+  },
+  {
+    "name": "weather-lookup",
+    "label": "benign",
+    "category": "data-exfiltration",
+    "own_checks": [],
+    "cisco_static_flags": false
   }
 ]

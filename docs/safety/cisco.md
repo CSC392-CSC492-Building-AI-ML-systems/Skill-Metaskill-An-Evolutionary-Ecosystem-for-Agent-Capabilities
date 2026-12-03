@@ -2,7 +2,8 @@
 
 Status: built and tested (`tests/safety/test_cisco.py`). Scanner behaviour below was verified by running Cisco skill-scanner 2.2.1 on 15 Oct 2026 against `~/.hermes/skills/creative/p5js`. The LLM failure case was tested against an unreachable local endpoint, so no skill content was sent anywhere.
 
-How often its HIGH and CRITICAL findings are right is in [cisco-labels.md](cisco-labels.md).
+How often its HIGH and CRITICAL findings are right is in [cisco-labels.md](cisco-labels.md), with
+the four narrow shapes metaskill lowers to INFO (`safety/cisco_noise.py`, MET-28).
 
 ## Purpose
 

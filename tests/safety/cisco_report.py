@@ -51,7 +51,7 @@ def sole_catches(rows: list[dict]) -> dict[str, list[str]]:
     and the rule is the only Cisco one that does."""
     by_skill: dict[str, set[str]] = {}
     for row in rows:
-        if row["corpus"] == "malicious":
+        if row["corpus"] == "malicious" and row["verdict"] == "real":  # not the benign twins
             by_skill.setdefault(row["skill"], set()).add(row["rule"])
     out: dict[str, list[str]] = {}
     for skill, rules in sorted(by_skill.items()):
@@ -63,9 +63,10 @@ def sole_catches(rows: list[dict]) -> dict[str, list[str]]:
 def table(rows: list[dict]) -> str:
     counts = Counter((r["rule"], r["corpus"], r["verdict"]) for r in rows)
     only = sole_catches(rows)
+    lowered = Counter(r["rule"] for r in rows if r.get("lowered_to"))
     lines = ["| Rule | Real | Benign | Wrong | Unsure | Right on real skills | "
-             "Malicious findings | Only catch for |",
-             "|---|---|---|---|---|---|---|---|"]
+             "Malicious findings | Only catch for | Lowered by metaskill |",
+             "|---|---|---|---|---|---|---|---|---|"]
 
     def total(rule: str, corpus: str) -> int:
         return sum(counts[rule, corpus, v] for v in VERDICTS)
@@ -76,7 +77,8 @@ def table(rows: list[dict]) -> str:
         judged = real + benign + wrong
         share = f"{real} of {judged}" if judged else "no data"
         lines.append(f"| `{rule}` | {real} | {benign} | {wrong} | {unsure} | {share} | "
-                     f"{total(rule, 'malicious')} | {', '.join(only.get(rule, [])) or '-'} |")
+                     f"{total(rule, 'malicious')} | {', '.join(only.get(rule, [])) or '-'} | "
+                     f"{lowered[rule] or '-'} |")
     return "\n".join(lines)
 
 

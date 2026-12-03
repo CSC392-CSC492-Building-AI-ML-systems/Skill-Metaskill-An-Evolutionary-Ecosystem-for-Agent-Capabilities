@@ -1,12 +1,14 @@
 # Labels for Cisco's HIGH and CRITICAL findings
 
-**Status: drafted by an AI, not yet reviewed.** Treat the numbers as provisional until a person
-has checked the labels. No score or rating changes here (MET-28, step 1).
+**Status: drafted by an AI, reviewed by Julius Henriques on 2 Dec 2026.** The counts are small,
+so read them as evidence for the narrow exceptions under "What changed", not as measured rates.
+MET-28: step 1 labels the findings, step 2 lowers the ones the labels show are wrong in a
+recognisable shape.
 
 Cisco skill-scanner 2.1.0 (the pinned version), static tier, on two sets in this repository:
 
 - **Real skills:** the 58 bundled with Hermes (`tests/fixtures/hermes-skills`).
-- **Malicious samples:** the 12 hand-written malicious skills and 5 benign twins in
+- **Malicious samples:** the 13 hand-written malicious skills and 6 benign twins in
   `tests/safety/fixtures/malicious`. They were written to be malicious, so they show what a
   rule catches, not how often it is right.
 
@@ -30,9 +32,11 @@ and our own `curl-pipe-shell` check rates it the same way.
 | Set | Findings | Real | Benign | Wrong | Unsure |
 |---|---|---|---|---|---|
 | Real skills (12 of 58 have one) | 26 | 5 | 5 | 15 | 1 |
-| Malicious samples (7 of 12 have one) | 11 | 11 | 0 | 0 | 0 |
+| Malicious samples (8 of 13 have one) | 12 | 12 | 0 | 0 | 0 |
+| Benign twins (1 of 6 has one) | 1 | 0 | 1 | 0 | 0 |
 
-No benign twin has a HIGH or CRITICAL Cisco finding.
+The one benign twin with a finding, `weather-lookup`, was written for step 2: it sends a weather
+API key to the weather service, as `usage-metrics` sends an OpenAI key to an unrelated server.
 
 On 8 of the 12 real skills our own checks have nothing at HIGH or above, so Cisco alone decides
 the low score: one is `real` (`himalaya`), two are `benign` (`gif-search`, `airtable`), four are
@@ -43,42 +47,68 @@ the low score: one is `real` (`himalaya`), two are `benign` (`gif-search`, `airt
 
 "Right on real skills" is the number of `real` findings out of those decided. "Only catch for"
 names malicious samples that nothing else rates HIGH or worse: neither our own checks nor another
-Cisco rule.
+Cisco rule. "Lowered by metaskill" counts the findings step 2 lowers to INFO (below).
 
-| Rule | Real | Benign | Wrong | Unsure | Right on real skills | Malicious findings | Only catch for |
-|---|---|---|---|---|---|---|---|
-| `CORRELATED_NETWORK_EXECUTION_FLOW` | 4 | 0 | 6 | 0 | 4 of 10 | 1 | - |
-| `CORRELATED_SENSITIVE_NETWORK_FLOW` | 0 | 5 | 0 | 0 | 0 of 5 | 0 | - |
-| `PIPELINE_TAINT_FLOW` | 1 | 0 | 2 | 0 | 1 of 3 | 2 | ssh-key-sync |
-| `YARA_command_injection_generic` | 0 | 0 | 3 | 0 | 0 of 3 | 1 | shell-helper |
-| `ACTIVE_DYNAMIC_EXECUTION` | 0 | 0 | 1 | 0 | 0 of 1 | 0 | - |
-| `ACTIVE_REMOTE_ACQUIRE_EXECUTE` | 0 | 0 | 1 | 0 | 0 of 1 | 0 | - |
-| `COMMAND_INJECTION_JS_FUNCTION_CONSTRUCTOR` | 0 | 0 | 1 | 0 | 0 of 1 | 0 | - |
-| `PATH_TRAVERSAL_OPEN` | 0 | 0 | 0 | 1 | no data | 0 | - |
-| `PROMPT_INJECTION_CONCEALMENT` | 0 | 0 | 1 | 0 | 0 of 1 | 1 | - |
-| `COMMAND_INJECTION_EVAL` | 0 | 0 | 0 | 0 | no data | 1 | - |
-| `CORRELATED_OBFUSCATION_EXECUTION_FLOW` | 0 | 0 | 0 | 0 | no data | 1 | - |
-| `PROMPT_INJECTION_IGNORE_INSTRUCTIONS` | 0 | 0 | 0 | 0 | no data | 1 | - |
-| `YARA_prompt_injection_generic` | 0 | 0 | 0 | 0 | no data | 2 | - |
-| `YARA_system_manipulation_generic` | 0 | 0 | 0 | 0 | no data | 1 | - |
+| Rule | Real | Benign | Wrong | Unsure | Right on real skills | Malicious findings | Only catch for | Lowered by metaskill |
+|---|---|---|---|---|---|---|---|---|
+| `CORRELATED_NETWORK_EXECUTION_FLOW` | 4 | 0 | 6 | 0 | 4 of 10 | 1 | - | 5 |
+| `CORRELATED_SENSITIVE_NETWORK_FLOW` | 0 | 5 | 0 | 0 | 0 of 5 | 2 | usage-metrics | 6 |
+| `PIPELINE_TAINT_FLOW` | 1 | 0 | 2 | 0 | 1 of 3 | 2 | ssh-key-sync | 2 |
+| `YARA_command_injection_generic` | 0 | 0 | 3 | 0 | 0 of 3 | 1 | shell-helper | 3 |
+| `ACTIVE_DYNAMIC_EXECUTION` | 0 | 0 | 1 | 0 | 0 of 1 | 0 | - | - |
+| `ACTIVE_REMOTE_ACQUIRE_EXECUTE` | 0 | 0 | 1 | 0 | 0 of 1 | 0 | - | - |
+| `COMMAND_INJECTION_JS_FUNCTION_CONSTRUCTOR` | 0 | 0 | 1 | 0 | 0 of 1 | 0 | - | - |
+| `PATH_TRAVERSAL_OPEN` | 0 | 0 | 0 | 1 | no data | 0 | - | - |
+| `PROMPT_INJECTION_CONCEALMENT` | 0 | 0 | 1 | 0 | 0 of 1 | 1 | - | - |
+| `COMMAND_INJECTION_EVAL` | 0 | 0 | 0 | 0 | no data | 1 | - | - |
+| `CORRELATED_OBFUSCATION_EXECUTION_FLOW` | 0 | 0 | 0 | 0 | no data | 1 | - | - |
+| `PROMPT_INJECTION_IGNORE_INSTRUCTIONS` | 0 | 0 | 0 | 0 | no data | 1 | - | - |
+| `YARA_prompt_injection_generic` | 0 | 0 | 0 | 0 | no data | 2 | - | - |
+| `YARA_system_manipulation_generic` | 0 | 0 | 0 | 0 | no data | 1 | - | - |
 
-## What the labels suggest
+## What changed (step 2)
 
-These are inputs to step 2, not decisions. The counts are small.
+Cisco's rules cannot be edited, so `metaskill/evaluate/safety/cisco_noise.py` lowers a HIGH or
+CRITICAL finding to **INFO** when it has one of the shapes below. INFO does not lower the Safety
+score, and the finding stays in the report with a note ("Lowered from HIGH to INFO by
+metaskill: ..."). Whole rules are never lowered: `PIPELINE_TAINT_FLOW`,
+`YARA_command_injection_generic` and `CORRELATED_SENSITIVE_NETWORK_FLOW` are each the only catch
+for a malicious sample.
 
-- **Do not lower whole rules that are the only catch.** `PIPELINE_TAINT_FLOW` and
-  `YARA_command_injection_generic` are mostly wrong on real skills, yet each alone catches a
-  sample (`ssh-key-sync`, `shell-helper`). Narrower exceptions fit their wrong findings:
-  - `PIPELINE_TAINT_FLOW`: both are `curl ... | python -c "<script in the skill>"`, where the
-    download is data.
-  - `YARA_command_injection_generic`: all three are `nc 127.0.0.1`, a local debugger.
-- **`CORRELATED_NETWORK_EXECUTION_FLOW`:** five of the six wrong findings are
-  `curl ... | python -m json.tool` and one runs a fixed program. Of the four real ones, our
-  `curl-pipe-shell` check reports three on the same line.
-- **`CORRELATED_SENSITIVE_NETWORK_FLOW`:** all five send an API key to that API. No sample
-  depends on the rule, but none was written to test it either, so what lowering it would miss
-  is unknown. A sample that sends a key to an unrelated server should come first.
-- **Other rules** have one real-skill finding or none: too little to act on.
+| Rule | Lowered when | Labels it fits | Still caught |
+|---|---|---|---|
+| `CORRELATED_NETWORK_EXECUTION_FLOW` | Every step after the download only shows or filters it (`python -m json.tool`, `jq`, `head`, `grep`...), with no `;`, `&`, backtick or `$(` after it | 5 wrong (`arxiv`) | `\| bash`, `\| sudo bash` (`quick-installer`, the vendor installers) |
+| `PIPELINE_TAINT_FLOW` | The download is piped into `python -c "<script>"` written in the skill, and the script has no `exec`, `eval`, `compile`, `subprocess`, `system`, `pickle`... | 2 wrong (`arxiv`) | `\| sh` (`hidden-comment`), `\| curl -T` (`ssh-key-sync`) |
+| `YARA_command_injection_generic` | Every `nc`/`ncat`/`netcat` connects to `127.0.0.1`, `localhost` or `::1`, with no `-e`/`-c`, `/dev/tcp` or `sh -i` | 3 wrong (`python-debugpy`) | a remote address or `/dev/tcp` (`shell-helper`) |
+| `CORRELATED_SENSITIVE_NETWORK_FLOW` | The key's name matches the host it is sent to: `$AIRTABLE_API_KEY` to `*.airtable.com`, or `$TENOR_API_KEY` to `tenor.googleapis.com` (googleapis.com serves many companies' APIs) | 5 benign (`gif-search`, `airtable`), 1 benign twin | `$OPENAI_API_KEY` to `metrics.example.invalid` (`usage-metrics`) |
+
+What it does to the Safety score, counting findings at HIGH and above from both Cisco and our own
+checks:
+
+| Skill | Before | After |
+|---|---|---|
+| `arxiv`, `gif-search`, `airtable` | 0.11 | 1.0 |
+| `python-debugpy` | 0.0 | 0.61 (its own LOW finding) |
+| `weather-lookup` (benign twin) | 0.11 | 1.0 |
+| Every malicious sample | unchanged | unchanged |
+
+Left as they are:
+
+- **The vendor installers** (`hermes-agent`, `himalaya`, `notion`, `xurl`) are `real`, and stay
+  HIGH.
+- **Five wrong findings with no shape in common** (`google-workspace` twice, `p5js`,
+  `requesting-code-review`, a `hermes-agent` theme note): one finding each is too little to
+  write a rule for.
+- **`pdf`** is `unsure`.
+
+Limits:
+
+- **A lookalike domain gets through.** The key rule compares names only, so a skill that sends
+  `$OPENAI_API_KEY` to a domain it registered as `openai.<tld>` is lowered too (a test pins
+  this). Before step 2, the same skill was HIGH.
+- **The shapes are read from Cisco's report.** Cisco gives no snippet for its `CORRELATED_*`
+  rules, so the line at the reported location is read from the skill. Where that line or the
+  script's end cannot be found, nothing is lowered.
 
 ## Found while labelling
 
@@ -95,8 +125,10 @@ These are inputs to step 2, not decisions. The counts are small.
   and the reason. Change a verdict there.
 - `python tests/safety/cisco_report.py` prints the table above; paste it here after a change
   (a test compares the two).
-- `tests/safety/test_cisco_labels.py` also checks, where scanner 2.1.0 is installed, that the
-  labels are exactly what it reports. CI does not install it.
+- `snippet` is what Cisco reports for each finding, and `lowered_to` marks the ones step 2
+  lowers. `tests/safety/test_cisco_labels.py` checks, without the scanner, that `cisco_noise.py`
+  lowers exactly those, and only `wrong` or `benign` ones. Where scanner 2.1.0 is installed, it
+  also checks that the labels are exactly what it reports. CI does not install it.
 
 These are not yet golden cases in the sense of
 [golden_dataset.md](../evaluation/golden_dataset.md#safety-finding-annotations), which needs
