@@ -46,7 +46,7 @@ from typing import Any
 
 from ..links import is_link, through_link
 from . import extras
-from .classify import Classifier, classify
+from .classify import Classification, Classifier, classify
 from .config import PLACEHOLDER_PATTERN, assign_config_fields, build_config_template
 from .detect import Action, Finding, ScanResult, detect_file, detect_file_with_claims
 from .inventory import (
@@ -194,7 +194,8 @@ def _read_decisions(path: str | Path | None, findings: list[Finding]) -> dict[st
 
 
 def _row(finding: Finding, action: str, status: str, decision: str | None = None,
-         placeholder: str | None = None) -> dict[str, Any]:
+         placeholder: str | None = None,
+         suggestion: Classification | None = None) -> dict[str, Any]:
     """A finding by location and rule; never its value."""
     row: dict[str, Any] = {
         "id": finding.id,
@@ -214,6 +215,12 @@ def _row(finding: Finding, action: str, status: str, decision: str | None = None
         row["decision"] = decision
     if placeholder:
         row["placeholder"] = f"{{{{config.{placeholder}}}}}"
+    if suggestion is not None:
+        row["classification"] = {
+            "label": suggestion.label.value,
+            "replace": suggestion.replace,
+            "config_key": suggestion.config_key,
+        }
     return row
 
 
@@ -340,10 +347,12 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
         warnings.append("skipped files: " + ", ".join(f"{n} {r}" for r, n in sorted(reasons.items())))
 
     classification: dict = {"used": False}
+    classified_labels: dict[str, Classification] = {}
     if classifier is not None:
         classified = classify(
             ScanResult(inventory.root, inventory.files, inventory.skipped, findings), classifier)
         classification = classified.summary()
+        classified_labels = classified.labels
         if classified.error:
             warnings.append(classified.error)
 
@@ -378,14 +387,15 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
     rows, unresolved = [], []
     for f in findings:
         decision = decisions.get(f.id)
+        suggestion = classified_labels.get(f.id)
         if f.id in keys:
-            row = _row(f, "replace", "replaced", decision, keys[f.id])
+            row = _row(f, "replace", "replaced", decision, keys[f.id], suggestion)
         elif f.action is Action.KEEP:
-            row = _row(f, "keep", "kept")
+            row = _row(f, "keep", "kept", suggestion=suggestion)
         elif decision == "skip":
-            row = _row(f, "keep", "skipped", decision)
+            row = _row(f, "keep", "skipped", decision, suggestion=suggestion)
         else:
-            row = _row(f, "review", "review")
+            row = _row(f, "review", "review", suggestion=suggestion)
             unresolved.append(row)
         rows.append(row)
 

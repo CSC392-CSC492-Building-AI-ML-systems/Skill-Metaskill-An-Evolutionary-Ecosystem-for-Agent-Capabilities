@@ -52,7 +52,11 @@ def personalize_skill(skill_path: Path | str, config_path: Path | str,
     A refused run returns status "error" with every problem found and writes nothing.
     """
     try:
-        return _personalize(Path(skill_path), Path(config_path), Path(output_path))
+        return _personalize(
+            Path(skill_path).expanduser(),
+            Path(config_path).expanduser(),
+            Path(output_path).expanduser(),
+        )
     except PersonalizeError as exc:
         return {"status": "error", "error": str(exc), "errors": exc.errors}
 
@@ -73,12 +77,12 @@ def _personalize(skill_path: Path, config_path: Path, output: Path) -> dict:
     owner_only: list[str] = []
     for file in files:
         data, warning = file.data, None
-        if b"\x00" in data or len(data) > MAX_FILE_BYTES:
+        if b"\x00" in data or (len(data) > MAX_FILE_BYTES and _MARKER not in data):
             warning = "binary or too large to substitute"
         else:
             try:
                 text = data.decode("utf-8")
-                result = substitute(text, values)
+                result = substitute(text, values, path=file.path)
             except UnicodeDecodeError:
                 warning = "not UTF-8"
             else:
@@ -148,6 +152,8 @@ def _shell_problems(path: str, text: str, values: dict[str, str]) -> set[tuple[s
 
 def _locate(path: Path) -> tuple[Path, Path, Path]:
     """Accept the generalize output directory, or the generalized-skill folder inside it."""
+    if is_link(path):  # a Windows junction too
+        raise PersonalizeError(["skill path: refusing to read through a symlink"])
     if (path / TEMPLATE_DIR).is_dir():
         bundle = path
     elif path.name == TEMPLATE_DIR and (path.parent / SCHEMA_FILE).exists():
@@ -155,6 +161,8 @@ def _locate(path: Path) -> tuple[Path, Path, Path]:
     else:
         raise PersonalizeError([f"skill path: expected the output of generalize, a directory "
                                 f"containing {TEMPLATE_DIR}/ and {SCHEMA_FILE}"])
+    if is_link(bundle):  # a Windows junction too
+        raise PersonalizeError(["skill path: refusing to read through a symlink"])
     template, schema = bundle / TEMPLATE_DIR, bundle / SCHEMA_FILE
     if is_link(template):  # a Windows junction too
         raise PersonalizeError([f"skill path: refusing to read {TEMPLATE_DIR} through a symlink"])
@@ -175,7 +183,14 @@ def _read_template(root: Path) -> tuple[list[_TemplateFile], list[str], list[str
         return Path(path).relative_to(root).as_posix()
 
     def unreadable(error: OSError) -> None:
-        errors.append(f"{rel(error.filename)}: cannot be read")
+        if error.filename:
+            try:
+                target = rel(error.filename)
+            except ValueError:
+                target = TEMPLATE_DIR
+        else:
+            target = TEMPLATE_DIR
+        errors.append(f"{target}: cannot be read")
 
     for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable, followlinks=False):
         here = Path(dirpath)

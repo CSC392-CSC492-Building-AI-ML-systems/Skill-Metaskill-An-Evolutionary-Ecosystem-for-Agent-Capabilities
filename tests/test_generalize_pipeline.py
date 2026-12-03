@@ -983,3 +983,38 @@ def test_tool_does_not_report_success_for_an_oversized_skill_md(tmp_path):
                                        "output_path": str(output)}))
     assert result["status"] == "error" and result["success"] is False
     assert not output.exists()
+
+
+def test_classifier_attaches_per_finding_suggestions_without_leaking_values(host_skill, out):
+    fake = FakeClassifier()
+    result = pipeline.generalize_skill(str(host_skill), out, classifier=fake)
+    report = read_json(pipeline.Path(out) / "findings.json")
+
+    assert "grafana.corp" not in json.dumps(report)
+    assert EMAIL not in json.dumps(report)
+
+    [unresolved] = result["unresolved"]
+    assert unresolved["classification"] == {
+        "label": "organization",
+        "replace": True,
+        "config_key": "organization_host",
+    }
+    assert report["unresolved_review_findings"] == result["unresolved"]
+
+    by_action = {row["action"]: row for row in report["findings"]}
+    assert "classification" not in by_action["replace"]
+    assert by_action["review"]["classification"] == {
+        "label": "organization",
+        "replace": True,
+        "config_key": "organization_host",
+    }
+
+
+def test_placeholder_pattern_caps_keys_at_64_characters():
+    from metaskill.generalize.config import PLACEHOLDER_PATTERN
+
+    key64 = "a" + "b" * 63
+    key65 = "a" + "b" * 64
+    assert PLACEHOLDER_PATTERN.fullmatch(f"{{{{config.{key64}}}}}") is not None
+    assert PLACEHOLDER_PATTERN.fullmatch(f"{{{{config.{key65}}}}}") is None
+

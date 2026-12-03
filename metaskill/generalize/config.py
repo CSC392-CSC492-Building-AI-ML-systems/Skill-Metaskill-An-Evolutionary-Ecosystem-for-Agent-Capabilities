@@ -12,7 +12,7 @@ from typing import Iterable
 
 from .detect import Category, Finding
 
-PLACEHOLDER_PATTERN = re.compile(r"\{\{config\.([a-z][a-z0-9_]*)\}\}")
+PLACEHOLDER_PATTERN = re.compile(r"\{\{config\.([a-z][a-z0-9_]{0,63})\}\}")
 _KEY_WORDS = re.compile(r"[^a-zA-Z0-9]+")
 
 
