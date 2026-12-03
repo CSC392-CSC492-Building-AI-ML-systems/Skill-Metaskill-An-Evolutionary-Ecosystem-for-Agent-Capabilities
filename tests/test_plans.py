@@ -140,6 +140,62 @@ def test_the_drafter_is_given_each_skills_instructions(root, skills):
     assert "SECRET STEP" not in told and "names no rule, format" in told
 
 
+def prompt_of(plan):
+    return json.loads((plan.folder / "tasks.json").read_text())["tasks"][0]["prompt"]
+
+
+def test_a_prompt_is_told_the_answer_file_no_skill_names(root, tmp_path):
+    # The plan that failed every run on 3 Dec 2026: the checks read output.txt, which neither
+    # the prompt nor the skills named, so no run, with a skill or without, could pass.
+    folders = []
+    for name in ("a", "b"):
+        folder = tmp_path / "plain" / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"# {name}\n\nAdds up numbers.\n", encoding="utf-8")
+        folders.append(folder)
+    plan, _ = configure(folders, draft(task(prompt="Add up the numbers in data.csv.")))
+    assert prompt_of(plan) == "Add up the numbers in data.csv. Write your answer to total.txt."
+
+
+def test_a_file_every_skill_names_is_left_for_the_skills_to_teach(root, skills):
+    # Both skills say "write the answer to total.txt": a run without them should have to guess.
+    plan, _ = configure(skills, draft(task(prompt="Add up the numbers in data.csv.")))
+    assert prompt_of(plan) == "Add up the numbers in data.csv."
+
+
+def test_a_file_only_one_skill_names_is_told(root, skills):
+    (skills[1] / "SKILL.md").write_text("# summer\n\nAdds up numbers.\n", encoding="utf-8")
+    plan, _ = configure(skills, draft(task(prompt="Add up the numbers in data.csv.")))
+    assert prompt_of(plan).endswith(" Write your answer to total.txt.")
+
+
+LAST_ROW = "python3 -c 'import sys; sys.exit(0 if open(\"data.csv\").read().split()[-1] == \"6\" else 1)'"
+
+
+@pytest.mark.parametrize("prompt", [
+    "Write the sum of the numbers in data.csv to total.txt.",  # named already
+    "Add the sum to data.csv as a last row.",  # the answer is an edited input file
+])
+def test_a_prompt_that_already_says_where_is_unchanged(root, tmp_path, prompt):
+    folder = tmp_path / "plain" / "a"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("# a\n\nAdds up numbers.\n", encoding="utf-8")
+    example = ([{"name": "data.csv", "content": "n\n1\n2\n3\n6\n"}] if "last row" in prompt
+               else [{"name": "total.txt", "content": "6\n"}])
+    plan, _ = configure([folder], draft(task(prompt=prompt, example=example,
+                                             checks=[LAST_ROW] if "last row" in prompt
+                                             else [CHECK])))
+    assert prompt_of(plan) == prompt
+
+
+def test_a_similar_name_is_not_the_answer_file(root, tmp_path):
+    folder = tmp_path / "plain" / "a"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("# a\n\nWrite a subtotal.txt first.\n", encoding="utf-8")
+    plan, _ = configure([folder], draft(task(prompt="Add up the numbers in data.csv.")))
+    assert prompt_of(plan).endswith(" Write your answer to total.txt.")
+
+
 def test_a_description_and_the_text_after_the_frontmatter_are_sent(root, tmp_path, monkeypatch):
     # Stands in for Hermes' YAML loader, which reading frontmatter needs.
     yaml = types.ModuleType("hermes_yaml")

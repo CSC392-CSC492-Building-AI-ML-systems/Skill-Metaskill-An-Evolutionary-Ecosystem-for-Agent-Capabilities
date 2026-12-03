@@ -57,6 +57,14 @@ must be plain file names that every system can write (not `NUL` or one ending in
 span several lines but holds no other control characters, and anything else rejects the draft with
 the reason.
 
+**The answer file.** The model is told to leave out of the prompt the file names a skill's
+instructions supply, so a run without the skill has to guess them. When the example answer writes
+a file that is not an input, not named in the prompt, and not named by every skill, nothing tells
+the agent to write it, and every run fails for the file's name rather than its work. So that
+sentence is added to the prompt: `Write your answer to output.txt.` A file every skill names is
+left out, for the skills to teach. (On 3 Dec 2026 a plan comparing two Hermes action-item skills,
+neither of which names a file, failed all 16 runs on an `output.txt` no prompt mentioned.)
+
 **These are requests to a model, not guarantees.** A draft may still give away the answer, test
 too little, or favour a skill whose instructions it follows closely. Read every prompt and check
 before approving. A run in which skills show no lift suggests the tasks are too easy.

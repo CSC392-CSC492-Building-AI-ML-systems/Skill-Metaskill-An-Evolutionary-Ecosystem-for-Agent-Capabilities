@@ -75,7 +75,8 @@ Rules:
   obvious: which file to write, the format of the result, where settings come from, how edge
   cases are handled.
 - `prompt` asks for the job in plain words, as a user would, and names no rule, format, setting
-  or file name that a skill's instructions supply. An agent without a skill should have to
+  or file name that a skill's instructions supply. If the skills do not all name the file the
+  result goes in, Metaskill adds that file's name to the prompt. An agent without a skill should have to
   guess those. It must not contain the answer.
 - Where the skills agree on a convention, test it. Where they differ, test what serves any user
   of the job (such as values that come from the input files rather than fixed ones), and never
@@ -188,7 +189,7 @@ def configure(skill_paths: list[str | Path], *, ctx: Any = None, sandbox: Any = 
         except OSError as e:
             raise _unwritable(root, e) from e
         try:
-            _write_draft(staging, reply)
+            _write_draft(staging, reply, skills)
             problems = validate(staging, sandbox)
             if not problems:
                 if label:
@@ -401,9 +402,11 @@ def _described(skill: Skill) -> dict[str, str]:
             "instructions": text}
 
 
-def _write_draft(folder: Path, reply: dict[str, Any]) -> None:
+def _write_draft(folder: Path, reply: dict[str, Any], skills: list[Skill] | None = None) -> None:
     """Write the model's tasks as a task file, fixtures and examples. Raises PlanError for
-    anything out of bounds: the reply is untrusted."""
+    anything out of bounds: the reply is untrusted. A prompt is told which file to write
+    when the skills do not all say (_answer_files)."""
+    taught = [_skill_text(s) for s in skills or ()]
     drafted = reply.get("tasks")
     if not isinstance(drafted, list) or not 1 <= len(drafted) <= MAX_TASKS:
         raise PlanError(f"expected 1 to {MAX_TASKS} tasks")
@@ -430,16 +433,42 @@ def _write_draft(folder: Path, reply: dict[str, Any]) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8", newline="\n")
         examples[task_id] = _files(item.get("example"), task_id)
+        prompt = clean(texts[1], MAX_TEXT_CHARS)
+        unnamed = _answer_files(prompt, files, examples[task_id], taught)
+        if unnamed:
+            prompt += f" Write your answer to {' and '.join(unnamed)}."
         tasks.append({
             "task_id": task_id,
             "description": clean(texts[0], MAX_TEXT_CHARS),
-            "prompt": clean(texts[1], MAX_TEXT_CHARS),
+            "prompt": prompt,
             "fixtures": [f"fixtures/{task_id}/{name}" for name in files],
             "checks": [{"judge": "deterministic", "kind": "exit_code", "target": c,
                         "expected": "0"} for c in checks],
         })
     _write_json(folder / "tasks.json", {"tasks": tasks})
     _write_json(folder / "examples.json", examples)
+
+
+def _skill_text(skill: Skill) -> str:
+    """Everything a skill's files say, as the agent running with it could read it."""
+    try:
+        return "\n".join(skill_sources(skill).values())
+    except (JudgeError, OSError):
+        return ""
+
+
+def _answer_files(prompt: str, inputs: dict[str, str], example: dict[str, str],
+                  taught: list[str]) -> list[str]:
+    """The files a task's example answer writes that the agent has no way to know of: not an
+    input, not named in the prompt, and not named by every skill. The checks read them, so
+    without being told, every run, with a skill or without, fails for the file's name
+    rather than for its work. A file every skill names is left for the skills to teach: that
+    is what a run without them should have to guess."""
+    def names(text: str, name: str) -> bool:
+        return re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", text) is not None
+    return [name for name in example
+            if name not in inputs and not names(prompt, name)
+            and not (taught and all(names(text, name) for text in taught))]
 
 
 def _checks_problem(checks: Any) -> str:
