@@ -30,7 +30,10 @@ _BARE_URI = re.compile(r"[\w-]+(?:\.[\w-]+)+/\S+")  # github.com/owner/repo
 def _is_uri(value: str) -> bool:
     if any(c.isspace() for c in value):
         return False
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return False
     if parts.scheme and parts.netloc:
         return True
     return bool(_SCP_URI.fullmatch(value) or _BARE_URI.fullmatch(value))

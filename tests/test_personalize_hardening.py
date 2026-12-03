@@ -123,17 +123,126 @@ def test_env_and_startup_files_are_checked_as_shell(tmp_path, name):
     assert result["errors"] == [shell_error("x", name, UNQUOTED_RULE)]
 
 
-def test_here_documents_follow_their_quoting(tmp_path):
+HEREDOC_END_RULE = "would end the here-document early"
+
+
+def test_here_documents_use_strict_rule_and_keep_following_code_in_sync(tmp_path):
+    # A clean here-document body (including an apostrophe) does not desync following code,
+    # while placeholders inside any here-document (quoted or unquoted) get the strictest rule.
     script = ("cat <<EOF\nDon't stop: {{config.a}}\nEOF\n"
-              "cat <<'EOF'\n$( {{config.b}}\nEOF\n"
-              "echo done {{config.c}}\n")
+              "cat <<'EOF'\n{{config.b}}\nEOF\n"
+              'TEAM="{{config.c}}"\n')
     bundle = make_bundle(tmp_path, {"run.sh": script},
                          {name: Category.CONFIGURATION for name in "abc"})
-    result, _ = run(bundle, tmp_path, {"a": "$(id)", "b": "$(id) `x` 'q'", "c": "ok"})
-    # The apostrophe in the first body is text, so a stays in an expanding here-document.
-    assert result["errors"] == [shell_error(
-        "a", "run.sh", "inside a here-document, \\ ` and a $ other than $NAME or ${NAME} are refused")]
-    result, _ = run(bundle, tmp_path, {"a": "R&D 'core' \"x\"", "b": "$(id)", "c": "ok"})
+    result, _ = run(bundle, tmp_path, {"a": "a; touch PWNED", "b": "a; touch PWNED", "c": "R&D 'core'"})
+    assert result["errors"] == [
+        shell_error("a", "run.sh", UNQUOTED_RULE),
+        shell_error("b", "run.sh", UNQUOTED_RULE),
+    ]
+    result, _ = run(bundle, tmp_path, {"a": "us-east-1", "b": "plain", "c": "R&D 'core'"})
+    assert result["status"] == "ok"
+
+
+@pytest.mark.parametrize("script", [
+    # Thread #8: <<< here-string and arithmetic << must not be misread as here-documents.
+    'cat <<<"hi"\necho {{config.x}}\n',
+    'n=$((1<<2))\necho {{config.x}}\n',
+    'n=$(( 1 << 2 ))\nT="{{config.x}}"\n',
+    '(( n = 1 << 3 ))\necho {{config.x}}\n',
+    '(( a <<= 1 ))\nT="{{config.x}}"\n',
+    # Partially-quoted or unterminated here-document falls back to strict rule.
+    "cat <<'E'OF\nhello\nEOF\nT=\"{{config.x}}\"\n",
+    'cat <<EOF\nhello\nT="{{config.x}}"\n',
+    # Thread #9: case, complex ${...}, and other unmodeled syntax fail closed.
+    'echo "$(case a in a) echo {{config.x}};; esac)"\n',
+    'echo ${y:- #} ; echo {{config.x}}\n',
+    'echo "${y:-"a"}"\nT="{{config.x}}"\n',
+    'if [[ $a =~ x ]]; then T="{{config.x}}"; fi\n',
+    'x=`echo \\\\\'`\necho {{config.x}}\necho "\'"\n',
+    "echo $'foo\\' {{config.x}}'\n",
+    'echo hi >#foo; echo {{config.x}}\n',
+    'echo $(echo hi)#; echo {{config.x}}\n',
+    'echo hi\u00a0#; echo {{config.x}}\n',
+    'cat <\\\n<EOF\nhi\nEOF\nT="{{config.x}}"\n',
+    # Thread #10: contexts that execute strings or here-documents as shell code.
+    "bash <<'EOF'\necho {{config.x}}\nEOF\n",
+    'sh -c "echo {{config.x}}"\n',
+    "bash -c 'echo {{config.x}}'\n",
+    '/bin/sh -eu -c "echo {{config.x}}"\n',
+    'sh -c"echo {{config.x}}"\n',
+    'eval "echo {{config.x}}"\n',
+    'cmd="echo {{config.x}}"; sh -c "$cmd"\n',
+    'echo "{{config.x}}" | sh\n',
+    'echo "{{config.x}}" |\n  bash\n',
+    'echo "{{config.x}}" | sudo sh\n',
+    'bash <<<"echo {{config.x}}"\n',
+    'bash <(echo "echo {{config.x}}")\n',
+    'source <(echo "echo {{config.x}}")\n',
+    'trap "echo {{config.x}}" EXIT\n',
+])
+def test_unmodeled_syntax_and_shell_eval_fail_closed(tmp_path, script):
+    bundle = make_bundle(tmp_path, {"run.sh": script}, {"x": Category.CONFIGURATION})
+    result, out = run(bundle, tmp_path, {"x": "a; touch PWNED"})
+    assert result["status"] == "error" and not out.exists()
+    assert result["errors"] == [shell_error("x", "run.sh", UNQUOTED_RULE)]
+
+
+def test_here_string_keeps_following_double_quoted_placeholder_checked(tmp_path):
+    script = 'cat <<<"hi"\nT="{{config.x}}"\n'
+    bundle = make_bundle(tmp_path, {"run.sh": script}, {"x": Category.CONFIGURATION})
+    bad, out = run(bundle, tmp_path, {"x": '"; touch PWNED; "'})
+    assert bad["status"] == "error" and not out.exists()
+    assert bad["errors"] == [shell_error("x", "run.sh", DOUBLE_RULE)]
+    ok, _ = run(bundle, tmp_path, {"x": "R&D 'core'"})
+    assert ok["status"] == "ok"
+
+
+def test_dollar_immediately_before_placeholder_in_double_quotes_fails_closed(tmp_path):
+    # "${{config.x}}" with x = "(touch PWNED)" would become "$(touch PWNED)".
+    bundle = make_bundle(tmp_path, {"run.sh": 'echo "${{config.x}}"\n'},
+                         {"x": Category.CONFIGURATION})
+    result, out = run(bundle, tmp_path, {"x": "(touch PWNED)"})
+    assert result["status"] == "error" and not out.exists()
+    assert result["errors"] == [shell_error("x", "run.sh", UNQUOTED_RULE)]
+
+
+@pytest.mark.parametrize("script, values, bad_keys", [
+    ("cat <<EOF\n{{config.x}}\ntouch PWNED\nEOF\n", {"x": "EOF"}, ["x"]),
+    ("cat <<'EOF'\n{{config.x}}\ntouch PWNED\nEOF\n", {"x": "EOF"}, ["x"]),
+    ("cat <<-EOF\n\t{{config.x}}\ntouch PWNED\n\tEOF\n", {"x": "EOF"}, ["x"]),
+    ("cat <<EOF\nEO{{config.x}}\ntouch PWNED\nEOF\n", {"x": "F"}, ["x"]),
+    ("cat <<EOF\n{{config.a}}{{config.b}}\ntouch PWNED\nEOF\n",
+     {"a": "E", "b": "OF"}, ["a", "b"]),
+    # Still caught even when an earlier construct triggered strict-mode fallback.
+    ("n=$((1<<2))\ncat <<EOF\n{{config.x}}\ntouch PWNED\nEOF\n", {"x": "EOF"}, ["x"]),
+    ("cat <<E'O'F\n{{config.x}}\ntouch PWNED\nEOF\n", {"x": "EOF"}, ["x"]),
+    ("cat <<'E'OF\n{{config.x}}\ntouch PWNED\nEOF\n", {"x": "EOF"}, ["x"]),
+])
+def test_value_that_ends_a_here_document_early_is_refused(tmp_path, script, values, bad_keys):
+    bundle = make_bundle(tmp_path, {"run.sh": script},
+                         {k: Category.CONFIGURATION for k in values})
+    result, out = run(bundle, tmp_path, values)
+    assert result["status"] == "error" and not out.exists()
+    assert result["errors"] == [shell_error(k, "run.sh", HEREDOC_END_RULE) for k in sorted(bad_keys)]
+
+
+def test_heredoc_value_that_does_not_complete_terminator_line_is_accepted(tmp_path):
+    script = "cat <<EOF\nhello {{config.x}}\nEOF\n"
+    bundle = make_bundle(tmp_path, {"run.sh": script}, {"x": Category.CONFIGURATION})
+    result, _ = run(bundle, tmp_path, {"x": "EOF"})
+    assert result["status"] == "ok"
+
+
+def test_normal_multiline_script_keeps_quoted_context(tmp_path):
+    script = (
+        "#!/bin/sh\nset -eu\n"
+        'DIR="${HOME}/work"\n'
+        "curl \\\n"
+        '  -H "X-Team: {{config.team}}" \\\n'
+        "  https://example.com\n"
+    )
+    bundle = make_bundle(tmp_path, {"run.sh": script}, {"team": Category.CONFIGURATION})
+    result, _ = run(bundle, tmp_path, {"team": "R&D 'core'"})
     assert result["status"] == "ok"
 
 
@@ -164,6 +273,11 @@ def test_every_script_a_value_would_break_is_named(tmp_path):
     ("deploy", b"#!/bin/sh\nset -eu\n", True), ("deploy", b"#!/usr/bin/env bash\n", True),
     ("deploy", b"#!/usr/bin/env -S dash -e\n", True), ("deploy", b"#!/bin/ash\n", True),
     ("deploy", b"#!/bin/mksh\n", True), ("deploy", b"#!/bin/busybox sh\n", True),
+    ("deploy", b"#!/usr/bin/env busybox sh\n", True),
+    ("deploy", b"#!/usr/bin/env -u VAR bash\n", True),
+    ("deploy", b"#!/usr/bin/env --unset VAR zsh\n", True),
+    ("deploy", b"#!/usr/bin/env -C /tmp -u FOO -- /bin/sh\n", True),
+    ("tool", b"#!/usr/bin/env -u VAR python3\n", False),
     ("deploy", b"#!/usr/bin/env FOO=1 bash\n", True), ("deploy", b"#! /bin/bash -e\r\n", True),
     ("tool", b"#!/usr/bin/env python3\n", False), ("x.py", b"#!/bin/sh\n", True),
     ("tool", b"#!/opt/sh-tools/bin/python\n", False), ("tool", b"#!/usr/bin/fish\n", False),
@@ -189,7 +303,7 @@ def test_accepted_values_do_not_run_as_code_in_bash(tmp_path):
     script = ('X="{{config.d}}"\nY=\'{{config.s}}\'\nZ={{config.u}}\n'
               'cat <<EOF\n{{config.h}}\nEOF\nprintf "%s|%s|%s\\n" "$X" "$Y" "$Z"\n')
     values = {"d": "R&D; (core) 'x' ~ *", "s": "pa$$w0rd&1 $(touch PWNED)",
-              "u": "us-east-1", "h": "it's a <b> \"tag\" & more"}
+              "u": "us-east-1", "h": "prod-eu-west-1"}
     bundle = make_bundle(tmp_path, {"run.sh": script},
                          {name: Category.CONFIGURATION for name in values})
     result, out = run(bundle, tmp_path, values)
@@ -248,6 +362,19 @@ def test_a_secret_is_never_readable_by_others_while_it_is_written(tmp_path, monk
 
 
 @posix_only
+def test_restrictive_umask_is_not_widened_on_output_dir(tmp_path):
+    bundle = make_bundle(tmp_path, {"run.sh": 'T="{{config.api_token}}"\n'},
+                         {"api_token": Category.CREDENTIAL})
+    old_umask = os.umask(0o077)
+    try:
+        result, out = run(bundle, tmp_path, {"api_token": "s3cret"})
+    finally:
+        os.umask(old_umask)
+    assert result["status"] == "ok"
+    assert out.stat().st_mode & 0o777 == 0o700
+
+
+@posix_only
 def test_an_owner_only_file_is_left_as_it_is(tmp_path):
     bundle = make_bundle(tmp_path, {"run.sh": "{{config.api_token}}"},
                          {"api_token": Category.CREDENTIAL})
@@ -255,6 +382,14 @@ def test_an_owner_only_file_is_left_as_it_is(tmp_path):
     result, out = run(bundle, tmp_path, {"api_token": "s3cret"})
     assert (out / SKILL_DIR / "run.sh").stat().st_mode & 0o777 == 0o600
     assert not any("readable by you only" in w for w in result["warnings"])
+
+
+def test_malformed_ipv6_uri_is_refused_cleanly(tmp_path):
+    bundle = make_bundle(tmp_path, {"SKILL.md": "Repo: {{config.repo}}\n"},
+                         {"repo": Category.REPOSITORY})
+    result, out = run(bundle, tmp_path, {"repo": "http://[::1"})
+    assert result["status"] == "error" and not out.exists()
+    assert result["errors"] == ["config: 'repo' is not a valid uri"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows")
@@ -275,6 +410,7 @@ def test_windows_permissions_are_not_claimed_to_change(tmp_path):
     (os.path.join("metaskill-output", "gcp-template") + os.sep, "gcp-personalized"),
     (os.path.join("bundles", "gcp"), "gcp-personalized"),
     (os.path.join("bundles", "-template"), "-template-personalized"),
+    ("generalized-skill", "generalized-skill-personalized"),
 ])
 def test_personalize_names_its_output_after_the_skill(skill_path, name):
     sys.path.insert(0, str(Path(__file__).parent.parent))

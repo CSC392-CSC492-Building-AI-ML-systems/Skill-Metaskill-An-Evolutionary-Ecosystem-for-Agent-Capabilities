@@ -108,10 +108,10 @@ What a value may hold depends on the quoting around its placeholder in the scrip
 | In double quotes, `"{{config.x}}"` | `"`, `\`, a backtick, and any `$` other than `$NAME` or `${NAME}`, so `${A:-x}`, `$(...)`, `$1` and an unclosed `${A` are refused |
 | In single quotes, `'{{config.x}}'` | Only `'`. Everything else is literal, so `pa$$w0rd&1` is accepted |
 | In `$'...'` | `'` and `\` |
-| In a here-document (`<<EOF`) | `\`, a backtick, and a `$` other than `$NAME` or `${NAME}`. A quoted one (`<<'EOF'`) takes anything |
+| In a here-document (`<<EOF`, `<<'EOF'`, `<<-EOF`) | The unquoted (strictest) rule — because a here-document may be fed to a shell (`bash <<'EOF'`) — plus any value that would complete the terminator line early (e.g. `EOF`) |
 | In a comment | Nothing beyond the line-break rule |
 
-To allow a value with spaces, quotes or `&`, quote its placeholder in the template. The quoting is found by a small lexer (quotes, `$'...'`, escapes, comments, `$( )`, backticks and here-documents). A place it cannot classify gets the unquoted rule, the strictest.
+To allow a value with spaces, quotes or `&`, quote its placeholder in the template. The quoting is found by a small fail-closed lexer (quotes, `$'...'`, simple `${NAME}`, escapes, comments, `$( )` and clean here-documents). If a script uses syntax the lexer does not fully model (such as `case`, complex `${...}`, arithmetic `$(( ))` / `(( ))`, `[[ ]]`, backticks, unclosed quotes or an unterminated here-document) or evaluates strings as shell code (`eval`, `sh -c`, `bash -c`, piping into a shell), every placeholder in that script falls back to the unquoted (strictest) rule. Strings handed to another program or remote shell that evaluates them (such as `ssh host "..."`, `su -c "..."`, `python -c "..."` or `awk`) are only checked against the outer shell's quoting.
 
 ## 5. Output and response
 
@@ -145,6 +145,7 @@ The response and the report contain counts and field names only, never values:
 | `config: 'x' is not declared in the schema` | Only when the schema allows extra keys; otherwise it is an error |
 | `<file>: copied unchanged, binary or too large to substitute` / `not UTF-8` | The file has a placeholder but could not be substituted safely |
 | `<path>: symlink skipped, not followed` / `skipped, not a regular file` | Not copied into the output |
+| `files holding a sensitive value were made readable by you only: ...` | On Linux and macOS, group and other permission bits were removed from files that received a `sensitive` value |
 
 ## 6. Errors
 
@@ -197,6 +198,6 @@ An error that names a key prints it only if it is a valid field name, so a value
 ## 8. Limitations
 
 - Only string fields and the `email` and `uri` formats are supported; no enums, patterns, or numbers.
-- The shell check is a small lexer, not a full shell parser. Scripts in other languages (Python, JavaScript, ...) are not checked: there a value is inserted as written.
+- The shell check uses a small fail-closed lexer rather than a full shell parser: scripts using unmodeled shell syntax fall back to the unquoted (strictest) rule. Strings passed to another program or remote shell that evaluates them (such as `ssh`, `su`, `python -c` or `awk`) are only checked against the outer shell's quoting, and scripts in other languages (Python, JavaScript, ...) are not checked at all.
 - The personalized skill contains your values in clear, as it must to work. Treat it like the config file: do not share it.
 - Personalization does not check that the skill still works with your values. There are no round-trip tests (generalize, personalize, compare) yet.

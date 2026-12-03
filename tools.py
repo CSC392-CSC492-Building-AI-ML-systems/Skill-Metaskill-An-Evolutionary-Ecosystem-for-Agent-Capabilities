@@ -65,7 +65,9 @@ def default_output_path(operation, skill_path):
     # personalize reads generalize's output, gcp-template or its generalized-skill folder:
     # either is the gcp skill, so the result is gcp-personalized.
     if name == "generalized-skill":
-        name = _skill_name(os.path.dirname(os.path.normpath(skill_path)))
+        parent = os.path.dirname(os.path.normpath(skill_path))
+        if parent:
+            name = _skill_name(parent)
     name = name.removesuffix("-template") or name
     return os.path.join(DEFAULT_OUTPUT_DIR, f"{name}-personalized")
 

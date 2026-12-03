@@ -24,8 +24,7 @@ from .validate import (
     check_output_dir,
     destination,
     is_shell_script,
-    placeholder_contexts,
-    shell_rule_broken,
+    shell_script_problems,
 )
 
 TEMPLATE_DIR = "generalized-skill"
@@ -78,7 +77,8 @@ def _personalize(skill_path: Path, config_path: Path, output: Path) -> dict:
             warning = "binary or too large to substitute"
         else:
             try:
-                result = substitute(data.decode("utf-8"), values)
+                text = data.decode("utf-8")
+                result = substitute(text, values)
             except UnicodeDecodeError:
                 warning = "not UTF-8"
             else:
@@ -87,7 +87,7 @@ def _personalize(skill_path: Path, config_path: Path, output: Path) -> dict:
                 # Literal substitution would make such a value part of the script's code
                 # (design.md section 4: never shell fragments), so it is refused.
                 if is_shell_script(file.path, file.data):
-                    shell_code |= _shell_problems(file.path, file.data.decode("utf-8"), values)
+                    shell_code |= _shell_problems(file.path, text, values)
                 # Not on Windows, where chmod sets only the read-only flag, not who can read.
                 if (os.name != "nt" and sensitive & set(result.resolved)
                         and file.mode & ~_OWNER_ONLY):
@@ -143,14 +143,7 @@ def _shell_problems(path: str, text: str, values: dict[str, str]) -> set[tuple[s
     """(field, file, rule) for each value that would run as code where its placeholder
     stands in a shell script. What is safe depends on the quoting around the placeholder."""
     matches = [m for m in PLACEHOLDER_PATTERN.finditer(text) if m.group(1) in values]
-    contexts = placeholder_contexts(text, [m.start() for m in matches])
-    problems = set()
-    for match, context in zip(matches, contexts):
-        key = match.group(1)
-        rule = shell_rule_broken(values[key], context)
-        if rule:
-            problems.add((key, path, rule))
-    return problems
+    return shell_script_problems(path, text, values, matches)
 
 
 def _locate(path: Path) -> tuple[Path, Path, Path]:
@@ -238,7 +231,8 @@ def _write(output: Path, dirs: list[str], rendered: list[tuple[_TemplateFile, by
                 handle.write(data)
             os.chmod(path, file.mode)  # exactly, whatever the umask removed
         (staging / REPORT_FILE).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        os.chmod(staging, 0o755)
+        if os.name != "nt":
+            os.chmod(staging, skill.stat().st_mode & 0o777)  # match umask, never widen past it
         if output.exists():
             output.rmdir()  # check_output_dir accepted it only when empty
         os.rename(staging, output)
