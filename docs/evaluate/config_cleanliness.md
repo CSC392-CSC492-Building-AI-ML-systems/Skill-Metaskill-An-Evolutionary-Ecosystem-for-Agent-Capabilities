@@ -132,11 +132,11 @@ skill. Values that were counted still lower the score.
 Separation runs on the run's shared judge (`JUDGED`, the `judge_model`
 setting), as Clarity does, so it works with whatever model and provider the
 user's Hermes uses; the model is recorded in the report's `judge_model`. The
-model matters: in the measurement, `gpt-5.4-nano` missed most real values and
-`gpt-5.4-mini` met the agreed bar
+model matters: in the measurement, `gpt-5.4-nano` missed most real values,
+`gpt-5.4-mini` met the agreed bar, and `gpt-6-luna` did better on the same
+blind set, at about a seventh of mini's price
 ([benchmarks/config_separation/RESULTS.md](../../benchmarks/config_separation/RESULTS.md)).
-No other model has been measured, so a judge model at least as capable as
-`gpt-5.4-mini` is recommended. The method's
+Use one of those two, or a model at least as capable. The method's
 version is recorded in each report as `config_cleanliness_version`; scores
 from version 1 (hand-written evidence only) do not compare.
 

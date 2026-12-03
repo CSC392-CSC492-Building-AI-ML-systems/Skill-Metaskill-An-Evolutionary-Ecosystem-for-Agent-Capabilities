@@ -194,13 +194,13 @@ def _separation(skill: Skill, judge: Judge, findings: list[Finding]) -> Dimensio
 
 
 def _ran_on(judge: Any) -> str:
-    """Which model judged, where the score is read: the method has only been measured on gpt-5.4-mini,
-    and a weaker model (gpt-5.4-nano) missed most values."""
+    """Which model judged, where the score is read: the method has been measured on gpt-5.4-mini and
+    gpt-6-luna, and a weaker model (gpt-5.4-nano) missed most values."""
     model = getattr(judge, "judge_model", "")
     if not isinstance(model, str) or not model:
         return ""
-    return (f" Separation ran on {model}; only gpt-5.4-mini has been measured, and a weaker model may "
-            "find fewer values (docs/evaluate/config_cleanliness.md).")
+    return (f" Separation ran on {model}; it has been measured on gpt-5.4-mini and gpt-6-luna, and a "
+            "weaker model may find fewer values (docs/evaluate/config_cleanliness.md).")
 
 
 def _kind(cls: Any) -> str:
