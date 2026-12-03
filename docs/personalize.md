@@ -72,7 +72,7 @@ Written by `generalize`. A JSON object with a `properties` object, one entry per
 | `required` | top-level list of names, or `true` on the field | A required field must have a non-blank value |
 | `format`, or `validation.format` | `"email"`, `"uri"` | Checked against the value. The two must not conflict |
 | `validation` | an object holding only `format` | Other constraints are refused rather than ignored |
-| `sensitive`, or `writeOnly` | `true` or `false` | Recorded; no value is ever reported, so it changes nothing today |
+| `sensitive`, or `writeOnly` | `true` or `false` | On Linux and macOS, a file a sensitive value is written into keeps only its owner's permission bits (section 7) |
 | `additionalProperties` | `true` (the default) or `false` | Whether config keys not in the schema are a warning or an error |
 
 `uri` accepts URLs with a scheme and host (`https://github.com/org/repo`) and the repository forms `generalize` detects: `git@github.com:org/repo` and `github.com/org/repo`. `email` needs one `@` and a dot in the domain.
@@ -94,6 +94,24 @@ A JSON object mapping field names to string values. Start from `config.example.j
 - An optional field left out or blank leaves its placeholders unchanged (listed as unresolved).
 - Values are inserted exactly as written. For a credential, you can write an environment-variable reference such as `${GITHUB_TOKEN}`, which the skill resolves when it runs; personalization never reads the environment.
 - The file is read as UTF-8 (a byte-order mark is allowed), at most 1 MiB, and duplicate keys are refused.
+- No value may hold a line break or a control character. The C1 controls and the Unicode line and paragraph separators (U+2028, U+2029) count too: YAML parsers read them as line breaks in `SKILL.md`'s frontmatter.
+
+### 4.3 Values used in shell scripts
+
+Substitution is literal, so a value becomes part of any shell script it lands in. A value that would run as code or break the script there is refused, naming the field, the script and the rule. Shell scripts are files ending `.sh`, `.bash`, `.zsh`, `.ksh`, `.dash` or `.ash`; `.env`, `.env.*` and `.envrc` (often sourced with `. ./.env`); shell startup files such as `.bashrc` and `.profile`; and files whose `#!` line runs a shell (`sh`, `bash`, `zsh`, `ksh`, `mksh`, `dash`, `ash`, directly or through `env` or `busybox`). Other languages' files are not checked.
+
+What a value may hold depends on the quoting around its placeholder in the script:
+
+| Placeholder stands | Refused in the value |
+|---|---|
+| Unquoted, e.g. `REGION={{config.region}}` | Anything but letters, digits, `. _ - / : @ % + , =` and `$NAME` or `${NAME}` references. A space would split the word and run the rest as a command, and `* ? ~ ( ) # ; & \| < >` and quotes are shell syntax |
+| In double quotes, `"{{config.x}}"` | `"`, `\`, a backtick, and any `$` other than `$NAME` or `${NAME}`, so `${A:-x}`, `$(...)`, `$1` and an unclosed `${A` are refused |
+| In single quotes, `'{{config.x}}'` | Only `'`. Everything else is literal, so `pa$$w0rd&1` is accepted |
+| In `$'...'` | `'` and `\` |
+| In a here-document (`<<EOF`, `<<'EOF'`, `<<-EOF`) | The unquoted (strictest) rule — because a here-document may be fed to a shell (`bash <<'EOF'`) — plus any value that would complete the terminator line early (e.g. `EOF`) |
+| In a comment | Nothing beyond the line-break rule |
+
+To allow a value with spaces, quotes or `&`, quote its placeholder in the template. The quoting is found by a small fail-closed lexer (quotes, `$'...'`, simple `${NAME}`, escapes, comments, `$( )` and clean here-documents). If a script uses syntax the lexer does not fully model (such as `case`, complex `${...}`, arithmetic `$(( ))` / `(( ))`, `[[ ]]`, backticks, unclosed quotes or an unterminated here-document) or evaluates strings as shell code (`eval`, `sh -c`, `bash -c`, piping into a shell), every placeholder in that script falls back to the unquoted (strictest) rule. Strings handed to another program or remote shell that evaluates them (such as `ssh host "..."`, `su -c "..."`, `python -c "..."` or `awk`) are only checked against the outer shell's quoting.
 
 ## 5. Output and response
 
@@ -127,6 +145,7 @@ The response and the report contain counts and field names only, never values:
 | `config: 'x' is not declared in the schema` | Only when the schema allows extra keys; otherwise it is an error |
 | `<file>: copied unchanged, binary or too large to substitute` / `not UTF-8` | The file has a placeholder but could not be substituted safely |
 | `<path>: symlink skipped, not followed` / `skipped, not a regular file` | Not copied into the output |
+| `files holding a sensitive value were made readable by you only: ...` | On Linux and macOS, group and other permission bits were removed from files that received a `sensitive` value |
 
 ## 6. Errors
 
@@ -144,7 +163,8 @@ A refused run writes nothing and lists every problem at once, so you can fix the
 |---|---|---|
 | `config: 'x' is required but missing` | A required field is absent or `""` | Add a value |
 | `config: 'x' must be a string, not a number` | Also `a boolean`, `an array`, `an object` | Quote the value |
-| `config: 'x' contains a line break or control character` | A value with `\n` or similar could break the file it lands in | Put it on one line; tabs are allowed |
+| `config: 'x' contains a line break or control character` | A value with `\n`, a C1 control or U+2028/U+2029 could break the file it lands in | Put it on one line; tabs are allowed |
+| `config: 'x' contains characters a shell would run as code in <script>: <rule>` | The value would run as code or break the script where its placeholder stands (section 4.3) | Change the value, or quote the placeholder in the template |
 | `config: 'x' is not a valid email` / `uri` | The value does not match the field's format | Correct the value |
 | `config: 'x' is not declared in the schema` | An extra key, and the schema has `additionalProperties: false` | Remove it, or check its spelling |
 | `config: expected a JSON object mapping field names to values` | The file is a list, string, or number | Wrap the values in `{...}` |
@@ -166,16 +186,18 @@ An error that names a key prints it only if it is a valid field name, so a value
 - **No values in output the agent sees.** The response, the report, and every error name fields, never values. The agent's context and the report can be shared without exposing your config.
 - **Nothing is executed.** The template, schema, and config are only read as data.
 - **Literal substitution.** A value is inserted exactly as written, never read as a template, regular expression, or shell fragment. The scan is one pass, so a value that itself contains `{{config.other}}` is not expanded.
+- **No code through a value.** A value that would run as code in a shell script, or break it, is refused (section 4.3).
 - **Only declared placeholders are filled.** Placeholder-like text the schema does not declare is left unchanged and listed.
 - **Inputs are never changed,** and the output must be outside the generalized skill, checked on resolved paths so a symlinked parent cannot point it back inside.
 - **An earlier result is never overwritten.** The output must be new or an empty directory.
 - **All or nothing.** The result is built in a temporary folder beside the output and renamed into place, so a refused or failed run leaves nothing behind.
 - **No escape from the output.** Every file is written inside `personalized-skill/`. Symlinks and Windows junctions in the template are skipped and never followed, so nothing outside the template is copied.
-- **Files are preserved.** Line endings, a UTF-8 byte-order mark, folder structure, and file permissions are kept.
+- **Files are preserved.** Line endings, a UTF-8 byte-order mark, folder structure, and file permissions are kept, except that on Linux and macOS a file holding a `sensitive` value keeps only its owner's bits (a warning names it). Windows permissions are ACLs, which this does not change.
+- **A secret is never readable by others, even briefly.** The result stays in a folder only you can open until every file has its final permissions, and each file is created with its final permissions, never a wider mode first.
 
 ## 8. Limitations
 
 - Only string fields and the `email` and `uri` formats are supported; no enums, patterns, or numbers.
-- `sensitive` is recorded but has no effect, because no value is reported in the first place.
+- The shell check uses a small fail-closed lexer rather than a full shell parser: scripts using unmodeled shell syntax fall back to the unquoted (strictest) rule. Strings passed to another program or remote shell that evaluates them (such as `ssh`, `su`, `python -c` or `awk`) are only checked against the outer shell's quoting, and scripts in other languages (Python, JavaScript, ...) are not checked at all.
 - The personalized skill contains your values in clear, as it must to work. Treat it like the config file: do not share it.
 - Personalization does not check that the skill still works with your values. There are no round-trip tests (generalize, personalize, compare) yet.
