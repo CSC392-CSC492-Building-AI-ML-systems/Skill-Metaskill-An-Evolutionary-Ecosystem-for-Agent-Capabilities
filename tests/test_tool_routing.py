@@ -168,6 +168,8 @@ def test_handler_never_raises_on_unexpected_failure(monkeypatch):
 @pytest.fixture
 def fake_evaluate(monkeypatch):
     """Stand-ins for evaluate_skill and rank_skills, recording how they were called."""
+    import metaskill.evaluate as evaluate_pkg
+
     calls = {}
 
     def pipeline(operation):
@@ -176,9 +178,8 @@ def fake_evaluate(monkeypatch):
             return {"artifacts": ["report.json"], "counts": {"skills": 1}}
         return run
 
-    module = types.ModuleType("metaskill.evaluate")
-    module.evaluate_skill, module.rank_skills = pipeline("evaluate"), pipeline("rank")
-    monkeypatch.setitem(sys.modules, "metaskill.evaluate", module)
+    monkeypatch.setattr(evaluate_pkg, "evaluate_skill", pipeline("evaluate"))
+    monkeypatch.setattr(evaluate_pkg, "rank_skills", pipeline("rank"))
     return calls
 
 
@@ -234,9 +235,11 @@ def test_evaluate_takes_an_optional_config(fake_evaluate):
 
 
 def test_a_failed_evaluation_is_not_a_success(monkeypatch):
+    import metaskill.evaluate as evaluate_pkg
+
     module = types.ModuleType("metaskill.evaluate")
     module.evaluate_skill = lambda target, **kwargs: {"status": "error", "error": "no skill"}
-    monkeypatch.setitem(sys.modules, "metaskill.evaluate", module)
+    monkeypatch.setattr(evaluate_pkg, "evaluate_skill", module.evaluate_skill)
     result = json.loads(tools.metaskill({"operation": "evaluate", "skill_path": "x"}))
     assert result["success"] is False and result["error"] == "no skill"
 
@@ -406,21 +409,25 @@ def test_command_output_has_no_terminal_escapes(workspace, monkeypatch):
 
 
 def test_a_dependency_without_a_command_shows_what_to_do(monkeypatch):
+    import metaskill.evaluate as evaluate_pkg
+
     module = types.ModuleType("metaskill.evaluate")
     module.evaluate_skill = lambda target, **kwargs: {"dependencies": [
         {"package": "scanner", "install_command": "", "install_url": "",
          "reason": "run `hermes plugins enable x` in a terminal"}]}
-    monkeypatch.setitem(sys.modules, "metaskill.evaluate", module)
+    monkeypatch.setattr(evaluate_pkg, "evaluate_skill", module.evaluate_skill)
     out = tools.make_command_handler(FakeCtx())("evaluate x")
     assert "Not installed: scanner (run `hermes plugins enable x` in a terminal)" in out
 
 
 def test_docker_that_is_installed_but_stopped_is_not_called_not_installed(monkeypatch):
+    import metaskill.evaluate as evaluate_pkg
+
     module = types.ModuleType("metaskill.evaluate")
     module.evaluate_skill = lambda target, **kwargs: {"dependencies": [
         {"package": "Docker", "install_command": "", "install_url": "", "installed": True,
          "reason": "Docker is not usable: error during connect"}]}
-    monkeypatch.setitem(sys.modules, "metaskill.evaluate", module)
+    monkeypatch.setattr(evaluate_pkg, "evaluate_skill", module.evaluate_skill)
     out = tools.make_command_handler(FakeCtx())("evaluate x")
     assert "Not running or not reachable: Docker (Docker is not usable: error during connect)" in out
     assert "Not installed" not in out
@@ -440,23 +447,27 @@ def test_there_are_no_names_outside_hermes(monkeypatch):
 
 
 def test_command_prints_a_failure(monkeypatch):
+    import metaskill.evaluate as evaluate_pkg
+
     module = types.ModuleType("metaskill.evaluate")
     module.evaluate_skill = lambda target, **kwargs: {
         "status": "error", "error": "no skill could be evaluated",
         "warnings": ["x could not be evaluated: ImportError"]}
-    monkeypatch.setitem(sys.modules, "metaskill.evaluate", module)
+    monkeypatch.setattr(evaluate_pkg, "evaluate_skill", module.evaluate_skill)
     out = tools.make_command_handler(FakeCtx())("evaluate x")
     assert "evaluate failed: no skill could be evaluated" in out
     assert "x could not be evaluated: ImportError" in out
 
 
 def test_command_prints_the_table_and_what_is_missing(monkeypatch):
+    import metaskill.evaluate as evaluate_pkg
+
     module = types.ModuleType("metaskill.evaluate")
     module.evaluate_skill = lambda target, **kwargs: {
         "table": "| Rank |", "warnings": ["x could not be evaluated"],
         "partial": ["Partial result"], "dependencies": [
             {"package": "scanner", "install_command": "pip install scanner", "install_url": ""}]}
-    monkeypatch.setitem(sys.modules, "metaskill.evaluate", module)
+    monkeypatch.setattr(evaluate_pkg, "evaluate_skill", module.evaluate_skill)
     *out, took = tools.make_command_handler(FakeCtx())("evaluate x").split("\n")
     assert out == [f"Scanned x in {os.getcwd()}", "Rank", "----",
                    "Warning: x could not be evaluated",
@@ -509,9 +520,11 @@ def test_the_summary_says_which_skills_ran_and_where(workspace):
 
 
 def test_a_failure_does_not_say_what_was_scanned(monkeypatch):
+    import metaskill.evaluate as evaluate_pkg
+
     module = types.ModuleType("metaskill.evaluate")
     module.evaluate_skill = lambda target, **kwargs: {"status": "error", "error": "bad config"}
-    monkeypatch.setitem(sys.modules, "metaskill.evaluate", module)
+    monkeypatch.setattr(evaluate_pkg, "evaluate_skill", module.evaluate_skill)
     first, took = tools.make_command_handler(FakeCtx())("evaluate x").split("\n")
     assert first == "metaskill evaluate failed: bad config" and took.startswith("Took ")
 

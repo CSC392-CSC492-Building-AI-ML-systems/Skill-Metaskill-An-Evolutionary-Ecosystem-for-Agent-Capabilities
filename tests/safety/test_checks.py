@@ -1405,7 +1405,7 @@ def test_a_minified_script_with_many_print_calls_is_not_limited(tmp_path):
     "`" + "print(" * 20_000,  # every call inside one literal, so each is read on its own
     "console.log(" + "`${" * 20_000,
     "console.log(" + "`'" * 40_000,
-])
+], ids=["print-calls", "template-exprs", "template-quotes"])
 def test_template_literals_cannot_stall_the_scan(tmp_path, line):
     skill = make(tmp_path, {"app.js": line + "\n"})
     start = time.monotonic()
