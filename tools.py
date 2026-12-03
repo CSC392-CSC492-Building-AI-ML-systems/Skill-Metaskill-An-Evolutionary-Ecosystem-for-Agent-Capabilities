@@ -27,8 +27,8 @@ SKILL_HELP = (
 USAGE = (
     "usage: /metaskill evaluate <skill> [--tasks <file>] [--config <file>] [--preview] [--quality-pilot] | "
     "rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview] | "
-    "generalize <skill> [--decisions <file>] | "
-    "personalize <skill> --config <file> | skills [text] | quality-pilot | "
+    "generalize <skill> [--decisions <file>] [--output <dir>] | "
+    "personalize <skill> --config <file> [--output <dir>] | skills [text] | quality-pilot | "
     "stop (stops running evaluations; Ctrl-C does not) | "
     "settings [show | set <setting> <value> | reset [<setting>]] (evaluate's settings)\n"
     "Plans: configure <skill>, <skill> [--name <name>] [--note <text>] | approve <plan> | plans | "
@@ -155,7 +155,7 @@ def _local_skills(cwd):
     for folder, subfolders, files in os.walk(cwd):
         seen += 1
         relative = os.path.relpath(folder, cwd)
-        if "SKILL.md" in files:
+        if any(name.casefold() == "skill.md" for name in files):
             found.append(relative.replace(os.sep, "/"))
             subfolders[:] = []  # a skill's own folders are not skills
         elif relative != "." and relative.count(os.sep) + 1 >= _SEARCH_DEPTH:
@@ -399,16 +399,16 @@ def metaskill(args, ctx=None, **kwargs):
 
 
 _COMMAND = re.compile(r"(\S+)\s+(.+?)")
-# A trailing `--config FILE`, `--tasks FILE` or `--decisions FILE`; FILE is quoted, or
-# runs to the end of the request or to another option.
-_OPTION = re.compile(r"\s+--(config|tasks|decisions)\s+(\"[^\"]*\"|'[^']*'|"
-                     r"(?:(?!\s+--(?:config|tasks|decisions)\s).)+?)\s*$")
+# A trailing `--config FILE`, `--tasks FILE`, `--decisions FILE` or `--output DIR`; FILE is
+# quoted, or runs to the end of the request or to another option.
+_OPTION = re.compile(r"\s+--(config|tasks|decisions|output)\s+(\"[^\"]*\"|'[^']*'|"
+                     r"(?:(?!\s+--(?:config|tasks|decisions|output)\s).)+?)\s*$")
 
 
 def _parse_command(request):
-    """(operation, skills, config file, task file) of
-    `<operation> <skills> [--config FILE] [--tasks FILE]`, either option first, or None if
-    the request has another shape."""
+    """(operation, skills, config file, task file[, decisions file[, output dir]]) of
+    `<operation> <skills> [--config FILE] [--tasks FILE] [--decisions FILE] [--output DIR]`,
+    options in any order, or None if the request has another shape."""
     options = {}
     while (option := _OPTION.search(request)) is not None:
         if option[1] in options:
@@ -421,9 +421,14 @@ def _parse_command(request):
     operation, skills = match.groups()
     if "decisions" in options and operation != "generalize":
         return None
+    if "output" in options and operation not in ("generalize", "personalize"):
+        return None
+    if operation == "generalize" and ("config" in options or "tasks" in options):
+        return None
+    if "output" in options:
+        return (operation, skills.strip("\"'"), options.get("config"), options.get("tasks"),
+                options.get("decisions"), options["output"])
     if "decisions" in options:  # generalize takes no config or tasks
-        if "config" in options or "tasks" in options:
-            return None
         return operation, skills.strip("\"'"), None, None, options["decisions"]
     return operation, skills.strip("\"'"), options.get("config"), options.get("tasks")
 
@@ -869,6 +874,7 @@ def make_command_handler(ctx):
             if parsed:
                 operation, skills, config_path, tasks_path, *rest = parsed
                 decisions_path = rest[0] if rest else None
+                output_path = rest[1] if len(rest) > 1 else None
                 paths, problems = _find_skills(operation, skills, cwd)
                 if problems or not paths:
                     return "\n".join([*problems, SKILL_HELP, where])
@@ -885,8 +891,8 @@ def make_command_handler(ctx):
                     result = {"status": "ok", **pilot.run_quality_pilot(ctx, target),
                               "operation": "evaluate"}
                     return "Text-only Quality pilot (no agent tools).\n" + _summary(result, paths)
-                result = run(operation, target, config_path=config_path, ctx=ctx,
-                             tasks_path=tasks_path, preview=preview,
+                result = run(operation, target, config_path=config_path, output_path=output_path,
+                             ctx=ctx, tasks_path=tasks_path, preview=preview,
                              decisions_path=decisions_path)
                 return _summary(result, paths)
             # A preview is free; the agent, asked instead, could start paid task runs.
