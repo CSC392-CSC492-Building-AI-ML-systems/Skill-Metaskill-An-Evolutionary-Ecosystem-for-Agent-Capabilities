@@ -768,7 +768,7 @@ def test_a_plan_can_be_previewed(command, skills, tmp_path):
 def test_view_plan_shows_a_draft_and_how_to_approve_it(command, skills, root):
     command("configure skills/adder, skills/summer --name my-sums")
     out = command("view-plan my-sums")
-    assert CHECK in out and "Task total" in out and "8 agent sessions" in out
+    assert SHOWN in out and "Task total" in out and "8 agent sessions" in out
     assert out.endswith("A draft, not approved yet. Check every task and command, then: "
                         "/metaskill approve my-sums")
     [plan_id] = saved(root)
