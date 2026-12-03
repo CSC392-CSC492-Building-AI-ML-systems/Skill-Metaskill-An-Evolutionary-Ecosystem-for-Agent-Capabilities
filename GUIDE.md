@@ -80,7 +80,7 @@ The script checks each step and only does what is missing, so it can be run agai
 It does not change your other skills, plugins or Hermes settings.
 
 **You should see** each step with a ✓, ending with `Metaskill is ready.` If a step fails, it
-says what to do. `./setup.sh --check` reports what is missing without changing anything.
+says what to do. `./setup.sh --check` changes nothing and stops at the first step that is missing.
 
 ### 1.4 Install the demo skills
 
@@ -347,9 +347,10 @@ In a terminal, from the `metaskill` folder:
 ./demo.sh remove
 ```
 
-This removes the demo skills from Hermes, then asks before deleting each of
-`metaskill-output/`, `evaluation-reports/` and the demo skills' `*-config.json` files. It removes only the folder the
-demo installed; your other skills are untouched. If `./setup.sh` switched your model to
+This removes the demo skills from Hermes, then asks before deleting each file or folder
+the guide wrote in this folder: `metaskill-output/demo-*`, the `demo-*-config.json` files
+and `my-config.json`. Your other skills and outputs are untouched, and so is
+`evaluation-reports/`: delete the reports you do not need yourself. If `./setup.sh` switched your model to
 gpt-6-luna, it asks whether to switch back to the one you had (unless you have changed it
 since). Then, in Hermes, `/metaskill settings reset` if you changed any settings.
 

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -383,7 +384,8 @@ def _template(folder: Path) -> tuple[Path, str]:
     skill = folder / "generalized-skill"
     if not skill.is_dir():
         raise SystemExit(f"{folder} is not a generalize output: it has no generalized-skill folder.")
-    return skill, folder.name.removesuffix("-template")
+    # Named as /metaskill personalize names it: without -template, -reviewed or -reviewed-N.
+    return skill, re.sub(r"-(template|reviewed(-\d+)?)$", "", folder.name) or "skill"
 
 
 def _outcomes(skill: Path) -> tuple[dict[str, str], set[tuple[str, int, int]]]:

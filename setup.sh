@@ -4,7 +4,7 @@
 # It changes Hermes' settings only through Hermes' own commands and only after asking (the model,
 # step 2); it never sees your API key and never removes anything.
 #   ./setup.sh            set everything up
-#   ./setup.sh --check    only report what is missing
+#   ./setup.sh --check    change nothing; stop at the first step that is missing
 set -u
 
 REPO=$(cd "$(dirname "$0")" && pwd)
@@ -129,7 +129,12 @@ if ! enabled metaskill-cisco; then
             warn "This checkout's commit is not on GitHub, so the Cisco add-on comes from the default branch and may differ."
         fi
         # shellcheck disable=SC2086  # pin is empty or two words
-        hermes plugins install "$CISCO" --enable $pin || fail "Could not install metaskill-cisco. See the messages above."
+        if ! hermes plugins install "$CISCO" --enable $pin; then
+            # A commit on a fork is on a remote but not in $CISCO's repository: try its default branch.
+            [ -n "$pin" ] || fail "Could not install metaskill-cisco. See the messages above."
+            warn "The Cisco add-on at this commit could not be installed; trying its default branch."
+            hermes plugins install "$CISCO" --enable || fail "Could not install metaskill-cisco. See the messages above."
+        fi
     fi
     enabled metaskill-cisco || fail "metaskill-cisco is still not enabled: run 'hermes plugins enable metaskill-cisco'."
 fi

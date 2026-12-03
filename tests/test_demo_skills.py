@@ -84,6 +84,18 @@ def test_fill_and_personalize(home, capsys):
     assert result["status"] == "ok"
 
 
+
+@pytest.mark.parametrize("folder, name", [
+    ("demo-clean-template", "demo-clean"),
+    ("demo-clean-reviewed", "demo-clean"),
+    ("demo-clean-reviewed-2", "demo-clean"),
+    ("demo-clean", "demo-clean"),
+])
+def test_fill_names_the_config_as_personalize_does(tmp_path, folder, name):
+    (tmp_path / folder / "generalized-skill").mkdir(parents=True)
+    assert demo._template(tmp_path / folder)[1] == name
+
+
 def test_the_clean_skill_is_left_alone(home, capsys):
     _, report = generalized(home, "demo-clean", capsys)
     assert "Nothing was replaced, as expected" in report
