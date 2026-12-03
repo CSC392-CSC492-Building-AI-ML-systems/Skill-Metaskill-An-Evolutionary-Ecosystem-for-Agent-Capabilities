@@ -62,7 +62,7 @@ if [ -z "$model" ]; then
     [ -n "$model" ] || fail "Run 'hermes model' to choose a model, then ./setup.sh again."
 fi
 ok "Model: $model (to change it: hermes model)"
-case "$model" in *gpt-5.4-mini*) ;; *) warn "The guide's results and costs were measured on gpt-5.4-mini; other models work but may differ.";; esac
+case "$model" in *gpt-6-luna*|*gpt-5.4-mini*) ;; *) warn "The guide's results and costs were measured on gpt-6-luna and gpt-5.4-mini; other models work but may differ.";; esac
 
 # 3. The Metaskill plugin: a link from Hermes' plugin folder to this folder.
 echo "3. Metaskill plugin"

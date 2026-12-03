@@ -42,11 +42,14 @@ everything in this guide inside WSL.
 
 Metaskill uses the model Hermes uses. If you already use Hermes with a model, skip this step.
 
-1. Create an account with a model provider. We recommend **OpenAI**: our results were measured
-   on **gpt-5.4-mini**, which is also cheap. Other providers work, but scores may differ from ours.
+1. Create an account with a model provider. We recommend **OpenAI** with **gpt-6-luna**: in our
+   measurements it drafted test tasks most reliably and judged Config Cleanliness best, and it is
+   among OpenAI's cheapest models. gpt-5.4-mini also works (it costs about ten times as much and
+   judges Clarity a little better). Other providers work, but scores may differ from ours.
 2. Add credit and create an API key in the provider's dashboard.
 3. **Set a monthly spending limit** there too, so a mistake cannot cost much. The whole guide
-   costs about $0.20 on gpt-5.4-mini; a $1 limit leaves plenty of room.
+   costs about $0.02 on gpt-6-luna (about $0.20 on gpt-5.4-mini); a $1 limit leaves plenty of
+   room.
 
 Keep the key at hand for the next step.
 
@@ -66,7 +69,7 @@ The script checks each step and only does what is missing, so it can be run agai
    <https://hermes-agent.nousresearch.com/> and run the script again. A version older than
    v0.22.5 works, with a warning: only `/metaskill settings` looks different.
 2. **A model.** If Hermes has no model set up, it offers to open Hermes' own `hermes model`:
-   choose the provider and model (gpt-5.4-mini), and paste your key when Hermes asks. The key
+   choose the provider and model (gpt-6-luna), and paste your key when Hermes asks. The key
    goes straight into Hermes' settings: the script never sees or saves it.
 3. **Metaskill.** It installs the Metaskill plugin and its Cisco safety scanner into Hermes.
 4. **The sandbox.** It downloads the Docker image used in part 5 (skipped, with a warning, if
@@ -197,10 +200,10 @@ Scoring works on any skill. These use skills that come with Hermes.
 
 | Type into Hermes | You should see |
 |---|---|
-| `/metaskill evaluate meeting-action-items` | Safety 1.00, Config Cleanliness 1.00 and Clarity around 0.9: a clean, clear skill. |
+| `/metaskill evaluate meeting-action-items` | Safety 1.00, Config Cleanliness 1.00 and a good Clarity score: a clean, clear skill. |
 | `/metaskill evaluate xlsx` | Safety around 0.6, from one finding: it installs a package without a fixed version (`pip install openpyxl`). The report gives the file and line. |
 
-**Cost:** a few model calls each, under $0.05 and under a minute.
+**Cost:** a few model calls each: well under a cent on gpt-6-luna, and under a minute.
 
 **Why no overall score?** Without tasks, Metaskill can only read a skill, not watch it work,
 so Quality, Robustness and Efficiency are `skipped`. A skill needs all six scores for an overall
@@ -254,8 +257,8 @@ It says how many agent sessions and model calls the run makes. Nothing runs.
 /metaskill rank actions
 ```
 
-**Cost:** about 16 short agent sessions plus a few judge calls: about $0.15 and 3 minutes on
-gpt-5.4-mini.
+**Cost:** about 16 short agent sessions plus a few judge calls: about $0.02 and 2 minutes on
+gpt-6-luna (about $0.15 and 3 minutes on gpt-5.4-mini).
 
 **To stop a run**, type `/metaskill stop`. **Ctrl-C does not stop it**: the run continues in the
 background. If Hermes is busy and will not take the command, press Ctrl-C once, then type
@@ -265,7 +268,8 @@ When it finishes, you get a ranking table and a recommendation, and a report fol
 `evaluation-reports/`. Part 6 explains how to read it. `/metaskill plans` lists your plans.
 
 Drafted tasks differ each time, so results vary between plans: in our runs these two skills
-usually showed a lift (the skill helped), sometimes none. A plan whose runs all fail, with each
+sometimes showed a lift (the skill helped), often none, since a capable agent already does much
+of what they teach. A plan whose runs all fail, with each
 skill and without one, has tasks nobody could pass: draft a new one with `configure`.
 
 > Advanced: you can write the tasks yourself and pass them with `--tasks <file>`. See
@@ -298,7 +302,9 @@ The report folder (`evaluation-reports/<date-time>/`) has `ranked-evaluation.md`
 readable form: every finding with its file and line, each task's runs, and what the agent tried
 to do with its tools (the sandbox blocks network access and changes outside it).
 
-Scores judged by a model vary a little from run to run. A close result can flip on a second run.
+Scores judged by a model vary a little from run to run, and between models: gpt-6-luna gives
+lower Clarity scores than gpt-5.4-mini and separates clear from unclear skills less sharply. A
+close result can flip on a second run.
 
 ---
 
