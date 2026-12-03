@@ -63,6 +63,7 @@ from .backoff import BackedOffLlm, Backoff
 from .runner import MEASURE, RunnerResult, report_dir, run_tasks, timestamp
 from .tasks import TaskError, load_tasks
 from .threads import submit
+from .tool_audit import audit as audit_tool_calls
 
 _log = logging.getLogger(__name__)
 
@@ -428,6 +429,14 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
     meta.plan_id = plan_id
     meta.settings = settings.differences(config, sources)
     meta.settings_override = settings_mode == "override"
+    # Which runtime ran the tasks (sandbox.Runtime): gVisor or not changes what a run can
+    # reach and what the tool call audit sees. Only when a task ran, from a sandbox that says.
+    runtime = getattr(sandbox, "runtime", None)
+    if any(r.tests for r in results) and callable(runtime):
+        try:
+            meta.sandbox_runtime = runtime().label
+        except Exception:
+            pass
     # to_meta gives the model asked for; this field says which models actually judged
     # (models.md): the judge of the task runs' LLM checks, of any dimension that built its
     # own judge (the deep safety tier, through DimensionScore.judge_*), and the run's shared
@@ -710,6 +719,8 @@ def _result(skill: Skill, config: EvaluationConfig, llm: Any, tasks: list | None
         findings=[f for score in found.values() for f in score.findings],
         local_warnings=safety.local_warnings(skill),
         retries=runs.retries if runs else [],
+        tool_audit=(audit_tool_calls(runs.actions, runs.actions_cut, runs.syscalls,
+                                     runs.syscalls_cut) if runs else None),
     ), runs, [(s.judge_model, s.judge_usage) for s in found.values() if s.judge_usage]
 
 

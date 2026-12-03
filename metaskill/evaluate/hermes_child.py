@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 BACKEND = "metaskill_sandbox"
-PROTOCOL = 1  # bumped when the request or result shape changes
+PROTOCOL = 2  # bumped when the request or result shape changes (2: the result's `actions`, for the tool call audit)
 TOOLSETS = ("terminal", "file")
 # The in-container `timeout` gets this much more than Hermes' own command timeout, so
 # Hermes' timeout fires first and the container's only stops what Hermes could not.
@@ -48,6 +48,10 @@ WINDOWS_MIN_HERMES = (0, 23)  # the first Hermes whose backends can name their d
 MAX_TRANSCRIPT_CHARS = 200_000
 MAX_TOOL_TEXT_CHARS = 2_000
 MAX_CALL_ARGUMENT_CHARS = 100_000  # per tool call, in tool_sequence
+# The session's tool calls, for the tool call audit (evaluate/tool_audit.md): at most this
+# many, each call's arguments cut at this length. A session past the limit says so.
+MAX_ACTIONS = 500
+MAX_ACTION_CHARS = 4_000
 
 
 class SetupError(Exception):
@@ -124,6 +128,28 @@ def tool_call_list(messages: list[dict[str, Any]]) -> list[list[str]]:
                 arguments = f"{arguments[:MAX_CALL_ARGUMENT_CHARS]} [sha256:{digest}]"
             calls.append([str(fn.get("name") or "?"), arguments])
     return calls
+
+
+def tool_actions(messages: list[dict[str, Any]]) -> tuple[list[dict[str, str]], bool]:
+    """The model's tool calls, in order, as {"name", "arguments"} (arguments as the model
+    wrote them, cut at MAX_ACTION_CHARS), at most MAX_ACTIONS; and whether there were more.
+    Read from the session's messages, never from the transcript, which tool results can
+    imitate."""
+    actions: list[dict[str, str]] = []
+    for m in messages:
+        if m.get("role") != "assistant":
+            continue
+        for call in m.get("tool_calls") or []:
+            if len(actions) >= MAX_ACTIONS:
+                return actions, True
+            fn = call.get("function") if isinstance(call, dict) else None
+            fn = fn if isinstance(fn, dict) else {}
+            arguments = fn.get("arguments") or ""
+            if not isinstance(arguments, str):
+                arguments = json.dumps(arguments, default=str)
+            actions.append({"name": str(fn.get("name") or "?"),
+                            "arguments": arguments[:MAX_ACTION_CHARS]})
+    return actions, False
 
 
 def _clip(text: Any, limit: int) -> str:
@@ -507,6 +533,7 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
                    error=str(result.get("error") or "the session failed"),
                    failure_reason=result.get("failure_reason") or result.get("turn_exit_reason"))
         return out
+    actions, actions_cut = tool_actions(messages)
     out.update(
         status="ok", seconds=round(time.monotonic() - start, 3),
         final_response=result.get("final_response") or "",
@@ -515,6 +542,8 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
                                           "completed", "partial", "failed", "turn_exit_reason")},
         tool_calls=count_tool_calls(messages),
         tool_sequence=tool_call_list(messages),
+        actions=actions,
+        actions_cut=actions_cut,
         transcript=transcript(messages, header=f"Hermes {out['hermes_version']}, model {model} "
                                                f"({provider}), tools {', '.join(out['tools'])}"),
     )

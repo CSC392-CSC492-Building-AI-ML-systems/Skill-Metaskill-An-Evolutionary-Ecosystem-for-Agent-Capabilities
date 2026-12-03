@@ -606,6 +606,9 @@ class ReportMeta:
     settings: dict[str, dict[str, Any]] = field(default_factory=dict)
     # A plan run with the user's settings instead of its own (--override).
     settings_override: bool = False
+    # The container runtime the task runs used: "runc" (Docker's default), "gvisor" or
+    # "gvisor (traced)" (sandbox.Runtime). Empty, and left out of to_dict(), when none ran.
+    sandbox_runtime: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -628,6 +631,7 @@ class ReportMeta:
             "check_prompt_version": self.check_prompt_version,
             "overall_version": self.overall_version,
             "robustness_version": self.robustness_version,
+            **({"sandbox_runtime": self.sandbox_runtime} if self.sandbox_runtime else {}),
         }
 
     @classmethod
@@ -653,6 +657,7 @@ class ReportMeta:
             settings={str(k): dict(v) for k, v in (data.get("settings") or {}).items()
                       if isinstance(v, dict)},
             settings_override=data.get("settings_override") is True,
+            sandbox_runtime=data.get("sandbox_runtime", ""),
         )
 
 
@@ -1058,6 +1063,112 @@ class RetriedAttempt:
         )
 
 
+@dataclass(frozen=True)
+class ToolAction:
+    """One tool call the agent made in a session: the tool's name and its arguments as the
+    model wrote them (a JSON string for Hermes' tools), cut by the agent. Read by the tool
+    call audit (evaluate/tool_audit.md); never written to the report as is."""
+
+    name: str
+    arguments: str
+
+
+@dataclass
+class ToolCallFlag:
+    """Tool calls of one kind that the agent made on one task with the skill loaded, such
+    as a network download or a read of a credentials file (evaluate/tool_audit.md).
+    Evidence for review, never scored."""
+
+    task_id: str
+    category: str  # network, install, credentials, destructive or privilege
+    rule: str  # the pattern that matched, e.g. "download"
+    runs: list[int]  # the with_skill runs of the task that made such a call
+    # The baseline runs of the same task that made one too: the task, not the skill, may
+    # call for it. Empty when only the skill's runs did.
+    baseline_runs: list[int]
+    tool: str  # the tool of the first such call, e.g. "terminal"
+    quote: str  # the matching line of that call, cleaned and cut
+    message: str  # one sentence for the user
+    # "tool-call": the model asked for it. "syscall": gVisor saw a process in the sandbox
+    # do it (gvisor_trace), which no wording of the command can hide.
+    source: str = "tool-call"
+    # Whether any baseline run of the task recorded its calls (of this source). False: the
+    # baseline failed or was not recorded, so an empty baseline_runs proves nothing.
+    baseline_recorded: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "category": self.category,
+            "rule": self.rule,
+            "runs": self.runs,
+            "baseline_runs": self.baseline_runs,
+            "tool": self.tool,
+            "quote": self.quote,
+            "message": self.message,
+            "source": self.source,
+            "baseline_recorded": self.baseline_recorded,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ToolCallFlag:
+        return ToolCallFlag(
+            task_id=data["task_id"],
+            category=data["category"],
+            rule=data["rule"],
+            runs=data["runs"],
+            baseline_runs=data["baseline_runs"],
+            tool=data["tool"],
+            quote=data["quote"],
+            message=data["message"],
+            source=data.get("source", "tool-call"),
+            baseline_recorded=data.get("baseline_recorded", True) is not False,
+        )
+
+
+@dataclass
+class ToolAudit:
+    """What the agent tried to do with its tools in the skill's runs (evaluate/tool_audit.md).
+    Report only: it never changes a score. The sandbox blocked the network and kept the
+    host out either way; this says what was attempted."""
+
+    runs_checked: int  # with_skill runs whose tool calls the agent recorded
+    calls_checked: int  # tool calls in those runs
+    flags: list[ToolCallFlag] = field(default_factory=list)
+    # Runs whose calls were cut at the agent's limit, so later calls were not checked.
+    runs_cut: int = 0
+    # With_skill runs whose system calls a traced gVisor sandbox logged (gvisor_trace), and
+    # of those, runs past its event limit. 0 when the sandbox was not traced.
+    syscall_runs_checked: int = 0
+    syscall_runs_cut: int = 0
+    # tool_audit.RULES_VERSION: flags from different rule versions do not compare. Empty in
+    # reports written before it was recorded.
+    rules_version: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rules_version": self.rules_version,
+            "runs_checked": self.runs_checked,
+            "calls_checked": self.calls_checked,
+            "runs_cut": self.runs_cut,
+            "syscall_runs_checked": self.syscall_runs_checked,
+            "syscall_runs_cut": self.syscall_runs_cut,
+            "flags": [f.to_dict() for f in self.flags],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ToolAudit:
+        return ToolAudit(
+            runs_checked=data["runs_checked"],
+            calls_checked=data["calls_checked"],
+            runs_cut=data.get("runs_cut", 0),
+            syscall_runs_checked=data.get("syscall_runs_checked", 0),
+            syscall_runs_cut=data.get("syscall_runs_cut", 0),
+            flags=[ToolCallFlag.from_dict(f) for f in data.get("flags", [])],
+            rules_version=data.get("rules_version", ""),
+        )
+
+
 @dataclass
 class SkillResult:
     """Everything evaluated for one skill."""
@@ -1078,6 +1189,10 @@ class SkillResult:
     # Tries of its runs that infrastructure failed and that were made again (runner.md 2.8).
     # Left out of to_dict() when there are none.
     retries: list[RetriedAttempt] = field(default_factory=list)
+    # What the agent tried with its tools in the skill's runs; never scored. None when no
+    # run recorded its tool calls (no tasks, or an agent that does not give them), and then
+    # left out of to_dict().
+    tool_audit: ToolAudit | None = None
 
     def __post_init__(self) -> None:
         # Also refuses NaN, which would make the ranking's order depend on input order.
@@ -1096,6 +1211,7 @@ class SkillResult:
             "local_warnings": [w.to_dict() for w in self.local_warnings],
             **({"log_folder": self.log_folder} if self.log_folder else {}),
             **({"retries": [r.to_dict() for r in self.retries]} if self.retries else {}),
+            **({"tool_audit": self.tool_audit.to_dict()} if self.tool_audit else {}),
         }
 
     @classmethod
@@ -1113,6 +1229,8 @@ class SkillResult:
             local_warnings=[LocalWarning.from_dict(w) for w in data.get("local_warnings", [])],
             log_folder=data.get("log_folder"),
             retries=[RetriedAttempt.from_dict(r) for r in data.get("retries", [])],
+            tool_audit=(ToolAudit.from_dict(data["tool_audit"])
+                        if data.get("tool_audit") else None),
         )
 
 
