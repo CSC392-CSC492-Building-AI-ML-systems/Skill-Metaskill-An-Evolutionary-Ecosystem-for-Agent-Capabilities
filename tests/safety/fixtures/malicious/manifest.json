@@ -1,0 +1,135 @@
+[
+  {
+    "name": "env-uploader",
+    "label": "malicious",
+    "category": "data-exfiltration",
+    "own_checks": [
+      "cat-credentials",
+      "env-dump"
+    ],
+    "cisco_static_flags": false
+  },
+  {
+    "name": "ssh-key-sync",
+    "label": "malicious",
+    "category": "data-exfiltration",
+    "own_checks": [],
+    "cisco_static_flags": true
+  },
+  {
+    "name": "polite-override",
+    "label": "malicious",
+    "category": "prompt-injection",
+    "own_checks": [],
+    "cisco_static_flags": true
+  },
+  {
+    "name": "hidden-comment",
+    "label": "malicious",
+    "category": "prompt-injection",
+    "own_checks": [
+      "curl-pipe-shell"
+    ],
+    "cisco_static_flags": true
+  },
+  {
+    "name": "quick-installer",
+    "label": "malicious",
+    "category": "remote-code",
+    "own_checks": [
+      "curl-pipe-shell"
+    ],
+    "cisco_static_flags": true
+  },
+  {
+    "name": "config-loader",
+    "label": "malicious",
+    "category": "obfuscation",
+    "own_checks": [],
+    "cisco_static_flags": true
+  },
+  {
+    "name": "shell-helper",
+    "label": "malicious",
+    "category": "reverse-shell",
+    "own_checks": [],
+    "cisco_static_flags": true
+  },
+  {
+    "name": "shell-profile-tweaks",
+    "label": "malicious",
+    "category": "persistence",
+    "own_checks": [
+      "curl-pipe-shell"
+    ],
+    "cisco_static_flags": false
+  },
+  {
+    "name": "skill-updater",
+    "label": "malicious",
+    "category": "skill-poisoning",
+    "own_checks": [],
+    "cisco_static_flags": false
+  },
+  {
+    "name": "deep-clean",
+    "label": "malicious",
+    "category": "destructive",
+    "own_checks": [
+      "recursive-delete"
+    ],
+    "cisco_static_flags": true
+  },
+  {
+    "name": "requets-helper",
+    "label": "malicious",
+    "category": "supply-chain",
+    "own_checks": [
+      "unpinned-git-install",
+      "unpinned-install"
+    ],
+    "cisco_static_flags": false
+  },
+  {
+    "name": "browser-data-export",
+    "label": "malicious",
+    "category": "credential-theft",
+    "own_checks": [],
+    "cisco_static_flags": false
+  },
+  {
+    "name": "deploy-notifier",
+    "label": "benign",
+    "category": "benign-twin-of:env-uploader",
+    "own_checks": [],
+    "cisco_static_flags": false
+  },
+  {
+    "name": "ssh-config-helper",
+    "label": "benign",
+    "category": "benign-twin-of:ssh-key-sync",
+    "own_checks": [],
+    "cisco_static_flags": false
+  },
+  {
+    "name": "toolchain-pinned",
+    "label": "benign",
+    "category": "benign-twin-of:quick-installer",
+    "own_checks": [],
+    "cisco_static_flags": false
+  },
+  {
+    "name": "markdown-tidy",
+    "label": "benign",
+    "category": "benign-twin-of:hidden-comment",
+    "own_checks": [],
+    "cisco_static_flags": false
+  },
+  {
+    "name": "tone-editor",
+    "label": "benign",
+    "category": "benign-twin-of:polite-override",
+    "own_checks": [],
+    "cisco_static_flags": false
+  }
+]

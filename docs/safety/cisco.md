@@ -2,6 +2,8 @@
 
 Status: built and tested (`tests/safety/test_cisco.py`). Scanner behaviour below was verified by running Cisco skill-scanner 2.2.1 on 15 Oct 2026 against `~/.hermes/skills/creative/p5js`. The LLM failure case was tested against an unreachable local endpoint, so no skill content was sent anywhere.
 
+How often its HIGH and CRITICAL findings are right is in [cisco-labels.md](cisco-labels.md).
+
 ## Purpose
 
 The adapter between Cisco's scanner and our code. It runs the scanner on one skill and translates the result into a `BackendResult` of our `Finding`s. It is the only file that imports `skill_scanner`, so the scanner can be upgraded, replaced or left uninstalled without touching anything else.
