@@ -489,20 +489,34 @@ def remove(assume_yes: bool) -> int:
         print(f"Removed the demo skills ({root}).")
     else:
         print("The demo skills are not installed.")
-    configs = sorted(str(p) for p in Path().glob("demo-*-config.json"))
-    for name in ("metaskill-output", "evaluation-reports", "my-config.json", *configs):
-        path = Path(name)
+    # Only what the demo made, in this repository (where the guide starts Hermes), never
+    # wherever this happens to be run from: other outputs and every report are the reader's.
+    made = [*sorted((REPO / "metaskill-output").glob("demo-*")),
+            *sorted(REPO.glob("demo-*-config.json")), REPO / "my-config.json"]
+    for path in made:
         if not path.exists() or path.is_symlink():
             continue
-        if not assume_yes:
-            answer = input(f"Delete {path.resolve()} (written by the guide)? [y/N] ")
-            if answer.strip().lower() not in ("y", "yes"):
-                continue
+        if not assume_yes and not _yes(f"Delete {path} (written by the guide)? [y/N] "):
+            continue
         shutil.rmtree(path) if path.is_dir() else path.unlink()
         print(f"Removed {path}.")
+    output = REPO / "metaskill-output"
+    if output.is_dir() and not output.is_symlink() and not any(output.iterdir()):
+        output.rmdir()
+    if (REPO / "evaluation-reports").is_dir():
+        print(f"Reports are kept in {REPO / 'evaluation-reports'}: delete the ones you do not need.")
     _restore_model(assume_yes)
     print("If you changed any settings, type /metaskill settings reset in Hermes.")
     return 0
+
+
+def _yes(question: str) -> bool:
+    """A yes from the reader. No answer (no terminal, end of input) is a no."""
+    try:
+        return input(question).strip().lower() in ("y", "yes")
+    except EOFError:
+        print()
+        return False
 
 
 def _hermes(*args: str) -> str | None:
@@ -534,8 +548,7 @@ def _restore_model(assume_yes: bool) -> None:
         PREVIOUS_MODEL.unlink()
         return
     if not assume_yes:
-        answer = input(f"setup.sh switched Hermes' model from {before} to {now}. Switch back? [y/N] ")
-        if answer.strip().lower() not in ("y", "yes"):
+        if not _yes(f"setup.sh switched Hermes' model from {before} to {now}. Switch back? [y/N] "):
             print(f"Kept {now}. To switch back later: {command}")
             PREVIOUS_MODEL.unlink()
             return

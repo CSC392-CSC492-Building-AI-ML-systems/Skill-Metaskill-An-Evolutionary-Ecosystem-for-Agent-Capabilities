@@ -88,7 +88,8 @@ says what to do. `./setup.sh --check` reports what is missing without changing a
 ./demo.sh install
 ```
 
-This adds four demo skills to Hermes for parts 2 and 3, all for an invented company:
+This adds four demo skills to Hermes (in `~/.hermes/skills/metaskill-demo/`, or under
+`$HERMES_HOME` if you set it) for parts 2 and 3, all for an invented company:
 
 - `demo-incident-runbook`: an on-call runbook in several files, with keys, a password, emails,
   hosts and a chat channel, and look-alikes that should be left alone (an example email, public
@@ -98,7 +99,9 @@ This adds four demo skills to Hermes for parts 2 and 3, all for an invented comp
   a time zone, a dashboard host, a currency, a database password), and look-alikes to keep.
 - `demo-clean`: a skill that reads every setting from its config.
 
-Their keys, emails and hosts are fake and do not work anywhere. Part 7 removes them.
+Their keys, emails and hosts are fake and do not work anywhere. They stay installed, and
+Hermes can use them like any skill, until part 7 removes them: do not ask Hermes to run them
+(the runbook has scripts that would try to page, push and roll back).
 
 ### 1.5 Start Hermes
 

@@ -15,6 +15,15 @@ demo = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(demo)
 
 
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    """No test reaches the developer's repository, model record or Hermes: remove would
+    otherwise delete files in the real checkout and run the real `hermes config set`."""
+    monkeypatch.setattr(demo, "REPO", tmp_path)
+    monkeypatch.setattr(demo, "PREVIOUS_MODEL", tmp_path / ".previous-model")
+    monkeypatch.setattr(demo, "_hermes", lambda *args: None)
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     hermes = tmp_path / "home"
@@ -80,15 +89,39 @@ def test_the_clean_skill_is_left_alone(home, capsys):
     assert "Nothing was replaced, as expected" in report
 
 
-def test_remove_deletes_only_its_own_folder(home, tmp_path):
+def test_remove_deletes_only_what_the_demo_made(home, tmp_path):
     other = tmp_path / "home" / "skills" / "mine"
     other.mkdir()
-    Path("metaskill-output").mkdir()
-    Path("demo-clean-config.json").write_text("{}", encoding="utf-8")
-    Path("their-config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "metaskill-output" / "demo-clean-template").mkdir(parents=True)
+    (tmp_path / "metaskill-output" / "their-skill-template").mkdir()
+    (tmp_path / "evaluation-reports" / "2026-12-01-T10-00-00").mkdir(parents=True)
+    (tmp_path / "demo-clean-config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "their-config.json").write_text("{}", encoding="utf-8")
     assert demo.main(["remove", "--yes"]) == 0
-    assert not home.exists() and other.is_dir() and not Path("metaskill-output").exists()
-    assert not Path("demo-clean-config.json").exists() and Path("their-config.json").exists()
+    assert not home.exists() and other.is_dir()
+    assert not (tmp_path / "metaskill-output" / "demo-clean-template").exists()
+    assert (tmp_path / "metaskill-output" / "their-skill-template").is_dir()
+    assert (tmp_path / "evaluation-reports" / "2026-12-01-T10-00-00").is_dir()  # never deleted
+    assert not (tmp_path / "demo-clean-config.json").exists()
+    assert (tmp_path / "their-config.json").exists()
+
+
+def test_remove_works_from_any_folder(home, tmp_path, monkeypatch):
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "metaskill-output" / "demo-clean-template").mkdir(parents=True)
+    monkeypatch.chdir(elsewhere)
+    demo.main(["remove", "--yes"])
+    assert (elsewhere / "metaskill-output" / "demo-clean-template").is_dir()  # not the repo's
+
+
+def test_remove_without_a_terminal_deletes_nothing_it_would_ask_about(home, tmp_path, monkeypatch):
+    (tmp_path / "demo-clean-config.json").write_text("{}", encoding="utf-8")
+
+    def no_terminal(prompt):
+        raise EOFError
+    monkeypatch.setattr("builtins.input", no_terminal)
+    assert demo.main(["remove"]) == 0
+    assert (tmp_path / "demo-clean-config.json").exists()
 
 
 def test_a_folder_it_did_not_make_is_never_touched(tmp_path, monkeypatch):

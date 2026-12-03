@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Sets up Metaskill for GUIDE.md: Hermes, a model, the plugin, the Cisco scanner and the sandbox
 # image. Each step checks first and only does what is missing, so it is safe to run again.
-# It never edits Hermes' settings itself, never sees your API key, and never removes anything.
+# It changes Hermes' settings only through Hermes' own commands and only after asking (the model,
+# step 2); it never sees your API key and never removes anything.
 #   ./setup.sh            set everything up
 #   ./setup.sh --check    only report what is missing
 set -u
@@ -118,7 +119,17 @@ if ! enabled metaskill-cisco; then
         hermes plugins enable metaskill-cisco || fail "Could not enable metaskill-cisco."
     else
         echo "  Installing it: Hermes asks before it installs the scanner."
-        hermes plugins install "$CISCO" --enable || fail "Could not install metaskill-cisco. See the messages above."
+        # The add-on at this checkout's commit when GitHub has it, so both plugins are one version;
+        # otherwise (an unpushed commit) the default branch's, with a warning.
+        commit=$(git -C "$REPO" rev-parse HEAD 2>/dev/null)
+        if [ -n "$commit" ] && git -C "$REPO" branch -r --contains "$commit" 2>/dev/null | grep -q .; then
+            pin="--ref $commit"
+        else
+            pin=""
+            warn "This checkout's commit is not on GitHub, so the Cisco add-on comes from the default branch and may differ."
+        fi
+        # shellcheck disable=SC2086  # pin is empty or two words
+        hermes plugins install "$CISCO" --enable $pin || fail "Could not install metaskill-cisco. See the messages above."
     fi
     enabled metaskill-cisco || fail "metaskill-cisco is still not enabled: run 'hermes plugins enable metaskill-cisco'."
 fi
