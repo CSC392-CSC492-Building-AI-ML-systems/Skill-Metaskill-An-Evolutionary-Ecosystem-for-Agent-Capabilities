@@ -2,7 +2,7 @@
 
     python scripts/demo_skills.py install   # make them in Hermes' skills folder
     python scripts/demo_skills.py check <generalize output folder>
-    python scripts/demo_skills.py fill <generalize output folder> [config file]
+    python scripts/demo_skills.py fill <generalize output folder> [config file]   # <skill>-config.json
     python scripts/demo_skills.py remove [--yes]
 
 Four skills, all for an invented company, Larkspur Outfitters, all written here so every reader
@@ -458,9 +458,11 @@ _FILL = (
 )
 
 
-def fill(folder: str, out: str = "my-config.json") -> int:
-    """Write a config with a made-up value for every field the template needs."""
-    skill, _ = _template(Path(folder))
+def fill(folder: str, out: str = "") -> int:
+    """Write <skill>-config.json, as `/metaskill personalize <template>` names it, with a
+    made-up value for every field the template needs."""
+    skill, name = _template(Path(folder))
+    out = out or f"{name}-config.json"
     schema = json.loads((skill.parent / "config.schema.json").read_text(encoding="utf-8"))
     values = {field: next((v for word, v in _FILL if word in field), f"ta-demo-{field}")
               for field in schema.get("properties", {})}
@@ -487,7 +489,8 @@ def remove(assume_yes: bool) -> int:
         print(f"Removed the demo skills ({root}).")
     else:
         print("The demo skills are not installed.")
-    for name in ("metaskill-output", "evaluation-reports", "my-config.json"):
+    configs = sorted(str(p) for p in Path().glob("demo-*-config.json"))
+    for name in ("metaskill-output", "evaluation-reports", "my-config.json", *configs):
         path = Path(name)
         if not path.exists() or path.is_symlink():
             continue

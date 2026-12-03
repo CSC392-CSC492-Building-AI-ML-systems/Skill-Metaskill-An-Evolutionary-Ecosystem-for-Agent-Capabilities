@@ -261,7 +261,7 @@ Then:
 | # | Type | You should see |
 |---|---|---|
 | 5.2e | The 5.1 command again, unchanged | `output path: already exists and is not an empty directory`. The earlier result is untouched. |
-| 5.2f | `/metaskill personalize ta-output/template` (no `--config`) | An error that a config is required. |
+| 5.2f | `/metaskill personalize ta-output/template` (no `--config`) | It writes `template-config.json` in the folder with every field empty, lists each field, and says which command to run once it is filled in. Run it again: it says the file already exists and does not overwrite it. |
 
 ### 5.3 Optional: the same without Hermes
 

@@ -194,20 +194,23 @@ values by their shape, so a name or a value written in an unusual way can be mis
 
 `personalize` fills a generalized skill's placeholders with your values.
 
-**1. Fill in the config.** The template's `config.example.json` lists one empty field per
-placeholder. Fill a copy with your own values, or let the demo script fill one with made-up
-values. In a terminal:
+**1. Get a config to fill in.** Run personalize without a config:
 
-```bash
-./demo.sh fill metaskill-output/demo-incident-runbook-template
+```text
+/metaskill personalize metaskill-output/demo-incident-runbook-template
 ```
 
-It writes `my-config.json`.
+It writes `demo-incident-runbook-config.json` in your folder, with one empty field per
+placeholder, and lists what each field is. Open it and put your own value between each pair of
+quotes. Use made-up but realistic values (such as `jordan.lee@northwind-robotics.io`):
+generalize ignores `example.com` addresses, so they would not be found if you generalize the
+personalized skill again. Or, instead, let the demo script write the same file with made-up
+values: `./demo.sh fill metaskill-output/demo-incident-runbook-template`.
 
 **2. Personalize.**
 
 ```text
-/metaskill personalize metaskill-output/demo-incident-runbook-template --config my-config.json
+/metaskill personalize metaskill-output/demo-incident-runbook-template --config demo-incident-runbook-config.json
 ```
 
 **You should see** how many placeholders were filled, and where the result was saved. Open it:
@@ -342,7 +345,7 @@ In a terminal, from the `metaskill` folder:
 ```
 
 This removes the demo skills from Hermes, then asks before deleting each of
-`metaskill-output/`, `evaluation-reports/` and `my-config.json`. It removes only the folder the
+`metaskill-output/`, `evaluation-reports/` and the demo skills' `*-config.json` files. It removes only the folder the
 demo installed; your other skills are untouched. If `./setup.sh` switched your model to
 gpt-6-luna, it asks whether to switch back to the one you had (unless you have changed it
 since). Then, in Hermes, `/metaskill settings reset` if you changed any settings.

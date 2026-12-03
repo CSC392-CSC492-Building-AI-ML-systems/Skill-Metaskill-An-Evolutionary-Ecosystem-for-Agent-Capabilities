@@ -9,3 +9,4 @@ evaluation-reports/
 metaskill-output/
 my-config.json
 .previous-model
+/demo-*-config.json

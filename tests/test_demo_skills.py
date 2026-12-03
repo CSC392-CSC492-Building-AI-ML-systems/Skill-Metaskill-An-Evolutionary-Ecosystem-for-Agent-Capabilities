@@ -68,9 +68,10 @@ def test_the_runbook_keeps_its_look_alikes_and_replaces_its_secrets(home, capsys
 def test_fill_and_personalize(home, capsys):
     out, _ = generalized(home, "demo-incident-runbook", capsys)
     assert demo.main(["fill", str(out)]) == 0
-    config = json.loads(Path("my-config.json").read_text(encoding="utf-8"))
+    config = json.loads(Path("demo-incident-runbook-config.json").read_text(encoding="utf-8"))
     assert config and all(config.values())
-    result = personalize_skill(out, "my-config.json", output_path="metaskill-output/personalized")
+    result = personalize_skill(out, "demo-incident-runbook-config.json",
+                               output_path="metaskill-output/personalized")
     assert result["status"] == "ok"
 
 
@@ -83,8 +84,11 @@ def test_remove_deletes_only_its_own_folder(home, tmp_path):
     other = tmp_path / "home" / "skills" / "mine"
     other.mkdir()
     Path("metaskill-output").mkdir()
+    Path("demo-clean-config.json").write_text("{}", encoding="utf-8")
+    Path("their-config.json").write_text("{}", encoding="utf-8")
     assert demo.main(["remove", "--yes"]) == 0
     assert not home.exists() and other.is_dir() and not Path("metaskill-output").exists()
+    assert not Path("demo-clean-config.json").exists() and Path("their-config.json").exists()
 
 
 def test_a_folder_it_did_not_make_is_never_touched(tmp_path, monkeypatch):
