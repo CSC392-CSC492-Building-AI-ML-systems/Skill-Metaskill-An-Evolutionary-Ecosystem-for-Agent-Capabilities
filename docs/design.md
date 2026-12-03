@@ -83,9 +83,9 @@ Resolve the input path and define a bounded scan root. Parse the skill project a
 and `Makefile` are also eligible for inspection. Extensionless files are inspected when referenced by `SKILL.md` or when 
 they contain a recognized script shebang.
 
-**Limits (v1 defaults):** at most 500 files, 1 MiB per file, and 25 MiB total. A file over the size limit is skipped and listed in the findings report. A project over the file-count or total-size limit is rejected with a clear error rather than partially scanned.
+**Limits (v1 defaults):** at most 500 files, 1 MiB per file, and 25 MiB total. A supporting file over the size limit is not scanned: it is copied unchanged and listed in the findings report as copied without being checked. A project over the file-count or total-size limit is rejected with a clear error rather than partially scanned.
 
-Ignore version-control internals, caches, generated output, and binary files by default. List unsupported files in the findings report. Symlinks, and on Windows directory junctions (which are not symlinks, and which `os.walk` walks into), are never followed (`metaskill/links.py`). They, and any path resolving outside the selected root, are skipped and listed in the findings report.
+Ignore version-control internals, caches, generated output, and binary files by default. Unsupported supporting files are not scanned; they are copied unchanged into the generalized skill (the skill may need them) and listed in the findings report as copied without being checked. A skill without a readable root `SKILL.md` (missing, over the size limit, binary, or not UTF-8) or with no readable supported source files is refused. Symlinks, and on Windows directory junctions (which are not symlinks, and which `os.walk` walks into), are never followed (`metaskill/links.py`). They, and any path resolving outside the selected root, are skipped and listed in the findings report.
 
 ### 3.2 Detection and transformation
 
@@ -99,10 +99,10 @@ Environment-variable names and references, such as `os.getenv("OPENAI_API_KEY")`
    - **Privacy controls:** only findings left for review are sent, never credentials or values already decided. Each request carries the candidate value, its name, category and kind of file, and a few clipped lines around it, at most 200 candidates per run. In those lines the candidate and every other detected value are masked, and the file path is never sent. The value itself is sent, since telling an example from a real value depends on it.
    - **Untrusted data:** skill text is sent as data, never as instructions. Classifier responses are validated against the allowed labels; anything else, including a candidate answered twice, is treated as `uncertain`. Labels are suggestions shown with findings left for review; they never change a finding's action, so a classifier fooled by a prompt injection cannot change what generalization does.
    - Full behaviour: [generalize/classify.md](generalize/classify.md).
-4. **Review:** Non-interactive in v1. High-confidence findings are replaced automatically. Ambiguous findings are left unchanged and listed in `findings.json` with a stable finding ID, grouped by category and confidence. A user can re-run with an optional decisions file (finding ID to `approve` or `skip`) to resolve them; an interactive prompt is out of scope for v1.
+4. **Review:** Non-interactive in v1. High-confidence findings are replaced automatically. Ambiguous findings are left unchanged and listed in `findings.json` with a stable finding ID, grouped by category and confidence. A user can re-run with an optional decisions file (finding ID to `approve` or `skip`) to resolve them, passed as `decisions_path` or `/metaskill generalize <skill> --decisions <file>`; an interactive prompt is out of scope for v1.
 5. **Placeholder assignment:** Replace approved user-specific values with standardized, reusable configuration parameters. Repeated occurrences of the same value should share a placeholder when they serve the same purpose.
-6. **Configuration generation:** Create a field for each placeholder with a name, type, required flag, description, and validation constraints where known.
-7. **Output validation:** Confirm each placeholder has a configuration definition and that approved values were replaced. Run residual detection and report remaining candidates. A clean report does not prove complete sanitization.
+6. **Configuration generation:** Create a field for each placeholder with a name, type, required flag, description, and validation constraints where known. `{{config.x}}` text already in the source is left as it is and out of the schema, so personalize leaves it unchanged (section 4); new placeholder names avoid it.
+7. **Output validation:** Confirm each placeholder has a configuration definition and that approved values were replaced. Run residual detection and report remaining candidates. Report as partial any file with placeholders that personalize could not fill (over its size limits). A clean report does not prove complete sanitization.
 
 Example categories and placeholder names:
 
@@ -144,9 +144,11 @@ Output paths that escape the chosen destination are rejected. Secrets are never 
 
 Decisions in v1:
 
-- **Validation:** every problem is reported at once and nothing is written. A blank value counts as missing, values must be strings without line breaks or control characters, and `email` and `uri` are the supported formats. `uri` accepts the repository forms detection finds: URLs, `git@host:owner/repo` and `host/owner/repo`.
+- **Validation:** every problem is reported at once and nothing is written. A blank value counts as missing, values must be strings without line breaks or control characters (the C1 controls and the Unicode line and paragraph separators included, which YAML 1.1 parsers read as line breaks in frontmatter), and `email` and `uri` are the supported formats. `uri` accepts the repository forms detection finds: URLs, `git@host:owner/repo` and `host/owner/repo`.
 - **Placeholders the schema does not declare:** text such as `{{config.x}}` already present in the original skill is indistinguishable from a placeholder, so undeclared ones are left unchanged and listed as unresolved with a warning rather than failing the run.
 - **Existing output:** the output must be a new or empty directory outside the generalized skill. A rerun never overwrites an earlier result. The result is built beside the output and renamed into place, so a failed run leaves nothing behind.
+- **Shell scripts:** substitution stays literal, so a value used in a shell script would become part of its code. Shell scripts are files with a shell extension, dotenv files (`.env`, `.env.*`, `.envrc`), shell startup files (`.bashrc`, `.profile`, ...) and files whose `#!` interpreter is a shell. A value is refused, naming the field, the script and the rule, if it would run as code, break the script, or end a here-document early where its placeholder stands. The rule follows the quoting there only when the whole script uses syntax the lexer fully models: unquoted, in any here-document, or on fallback (unmodeled syntax, `eval`, `sh -c`, piping into a shell), only plain word characters and `$NAME` or `${NAME}` references; in double quotes, no `"`, `\`, backtick or `$` other than those references; in single quotes, no `'`; in a comment, anything. Details and limits (including strings handed to another program or remote shell such as `ssh`): [personalize.md](personalize.md) section 4.3. Other languages' files are not checked.
+- **Sensitive values:** on Linux and macOS, a file a `sensitive` value was written into keeps only its owner's permission bits, not the template's (often readable by everyone), and a warning names it. The result is built in an owner-only folder, and each file is created with its final mode, so the value is never readable by others while it is written. Windows permissions are ACLs, which this does not change.
 - **Environment-variable references:** a value such as `${GITHUB_TOKEN}` is inserted as written and resolved by the skill at run time; personalization never reads the environment itself.
 - **Files:** UTF-8 files are substituted with their line endings and byte-order mark preserved. Binary, non-UTF-8 and over-limit files are copied unchanged, with a warning if they contain placeholders. Permissions are preserved and symlinks and Windows junctions are skipped, so nothing outside the template is copied into the output.
 
@@ -157,6 +159,12 @@ Usage, the config format, and every error: [personalize.md](personalize.md).
 For a skill with known configuration values, generalization should replace those values with declared placeholders; personalization with the matching configuration should restore them in the corresponding locations. Unrelated content, file names, and directory structure should remain intact.
 
 Re-generalizing an unchanged personalized skill should yield a compatible placeholder/configuration template. This is a consistency check, not proof that every type of user-specific value was found. Where safely runnable fixtures exist, compare original and personalized skill outputs on the same inputs; only claim consistency for the tested cases.
+
+Decisions in v1 (`tests/test_round_trip.py`):
+
+- **Compatible means identical:** the re-generalized `config.schema.json`, `config.example.json` and `generalized-skill/` files are byte for byte those of the first run, and the findings have the same locations, rules and placeholders.
+- **Test values are ones the detector recognizes:** a value it misses would not become a placeholder again, failing the test for the wrong reason. Configs are keyed by the field names generalize generates, which depend on context: the same host is `build_host` after `BUILD_HOST=` and `organization_host` in prose. One fixture's values are all replaced automatically; the other's are left for review, and every review is approved with a decisions file.
+- **Runnable fixtures are written for the tests:** a script that only prints, with no network, subprocess or file access, run in isolated mode with an empty environment. Real skill code is never run.
 
 ## 6. Hermes plugin and module layout
 

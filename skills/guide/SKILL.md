@@ -73,7 +73,22 @@ metaskill(operation="rank", skill_path="<dir1>,<dir2>", tasks_path="<task file>"
 ```
 
 `output_path` is optional and defaults to `./metaskill-output/<skill>-template` or
-`./metaskill-output/<skill>-personalized`. The source skill is never modified.
+`./metaskill-output/<skill>-personalized`. The source skill is never modified. The output
+folder must not exist yet (or be empty): to run again, pass a new `output_path`.
+
+**Review decisions (generalize only).** Findings the tool is not sure about are left
+unchanged and listed in `unresolved`, each with an `id`, file, line and category (never
+the value). To act on them, ask the user, item by item, whether to replace it with a
+placeholder (`approve`) or keep it (`skip`). Write their answers to a JSON file mapping
+each `id` to `"approve"` or `"skip"`, then run generalize again into a new output folder:
+
+```
+metaskill(operation="generalize", skill_path="<dir>", decisions_path="<file>",
+          output_path="<new folder>")
+```
+
+Only IDs from that skill's `unresolved` (or `findings.json`) are accepted; never decide
+for the user.
 
 ## 6. Report the result
 
@@ -82,5 +97,10 @@ contains the detected values themselves. Tell the user where the output was writ
 many values were found or substituted, and anything left unresolved. Do not open the
 outputs to quote the user's personal values back to them.
 
-If `status` is `partial`, the job did not finish, and there may be no output. Pass on
-`message` and `warnings`, and do not say the skill was generalized or personalized.
+If `status` is `partial`, the job did not fully finish. Pass on `message` and `warnings`,
+and do not say the skill was generalized or personalized. For generalize, `partial`
+usually means the output **was** written but some findings are still in it unchanged
+(`unresolved`): say where the output is and how many items await the user's decision,
+and offer the review step in section 5. Files listed as copied without being checked
+(images, a LICENSE, very large files) were not scanned: tell the user to look at them
+before sharing the template.
