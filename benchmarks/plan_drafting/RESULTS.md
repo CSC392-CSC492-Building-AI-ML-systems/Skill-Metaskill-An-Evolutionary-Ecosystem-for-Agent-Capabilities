@@ -66,3 +66,47 @@ small sample: read the missing-file column, which is large and consistent, befor
 
 The scripts and logs are not kept in the repository: they drove a live Hermes against the
 user's model account.
+
+## Second round: drafting that fails less (3 Dec 2026, later)
+
+With the fix above, a third to a half of `configure` commands still failed: the model's example
+answer failed its own checks, or a check used a tool the sandbox lacks (`pytest`, `node`). Each
+option below was tried with 15 `configure` commands (5 sets, 3 times each, no second command), and
+one full run of each plan made in the first round.
+
+| Option | Plans made | Pass with skill | Pass without | Sets where every run failed |
+|---|---|---|---|---|
+| E above (gpt-5.4-mini, 2 attempts) | 7/15 | 0/8 | 0/8 | 2 of 2 |
+| Drafting by gpt-5.4 | 13/15 | 3/24 | 2/24 | 2 of 4 |
+| Repair only the failing tasks | 4/15 | 2/12 | 2/12 | 1 of 2 |
+| 4 attempts | 11/15 | 13/24 | 13/24 | 2 of 4 |
+| Drafting by gpt-6-luna | 13/15 | 16/28 | 17/28 | 1 of 4 |
+| **Check templates** (mini everywhere) | 14/15 | 16/22 | 15/22 | 1 of 5 |
+| **Check templates** (luna everywhere) | **15/15** | 13/30 | 11/30 | **0 of 5** |
+| Templates, final code, mini everywhere | 8/10 | 10/18 | 8/18 | 1 of 4 |
+| **Templates, final code, luna everywhere** | **10/10** | 16/24 | 15/24 | **0 of 5** |
+
+**Check templates** (this change): the model picks each check from a fixed list (`facts`,
+`must_not`, `json_keys`, `table_columns`, `headings`, `run_output` and others) and fills in values;
+Metaskill writes the command, states in the prompt what a check needs that the skills do not all
+say, and drops a check that does not hold up instead of the draft. A stronger drafter (gpt-5.4)
+made plans as often but wrote strict tasks almost nothing passed; repairing only the failing task
+made drafting worse. The plans still show little lift on these sets: the tasks are fair, but
+these skills add little an agent does not already do.
+
+## The model for everything (gpt-6-luna against gpt-5.4-mini)
+
+The guide tells the reader to pick one model in `hermes model`, used to draft, run the agent and
+judge, so luna was also measured as the judge:
+
+| | gpt-5.4-mini | gpt-6-luna |
+|---|---|---|
+| Config Cleanliness, blind set 4: injected values caught | 98/116 (84%, 2 Dec) | **113/116 (97%)** |
+| Config Cleanliness, blind set 4: clean skills marked down | 2/130 | **0/130** |
+| Clarity: clear version above its unclear twin (11 pairs) | **11/11** | 10/11 |
+| Judge cost, 28 skills | $0.15 | **$0.03** |
+| A plan on the two action-item skills, drafted and run | about $0.15 | **about $0.014** |
+
+Luna scores Clarity lower and with less spread (0.12 from mini's score on average) and put one
+pair the wrong way round. The safety scanner's default tier does not use a model; in the `deep`
+tier both models' reviews added findings a person would dispute, on different skills.

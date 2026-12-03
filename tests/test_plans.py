@@ -24,16 +24,15 @@ from metaskill.evaluate.sandbox import CommandResult
 from sandbox_helpers import FakeSandbox, FakeWorkspace
 from test_runner import FakeAgent
 
-CHECK = ("python3 -c 'import sys; sys.exit(0 if open(\"total.txt\").read().strip() == "
-         "\"6\" else 1)'")
+SHOWN = "total.txt mentions each of: 6"  # the default task's check, in the review
 
 
 class LocalWorkspace(FakeWorkspace):
     def run_command(self, command, timeout, input=None):
-        program, flag, code = shlex.split(command)
+        program, flag, code, *args = shlex.split(command)
         assert (program, flag) == ("python3", "-c")
-        done = subprocess.run([sys.executable, flag, code], cwd=self.path, capture_output=True,
-                              text=True, timeout=timeout)
+        done = subprocess.run([sys.executable, flag, code, *args], cwd=self.path,
+                              capture_output=True, text=True, timeout=timeout)
         return CommandResult(done.returncode, done.stdout, done.stderr)
 
 
@@ -48,10 +47,16 @@ class LocalSandbox(FakeSandbox):
         return workspace
 
 
+def check(kind="facts", file="total.txt", values=("6",), **fields):
+    """A drafted check: a template and its values (plan_checks.py)."""
+    return {"kind": kind, "file": file, "key": "", "values": list(values), "number": 0,
+            "input": "", **fields}
+
+
 def task(**changes):
     return {"task_id": "total", "description": "Add up a column",
             "prompt": "Write the sum of the numbers in data.csv to total.txt.",
-            "files": [{"name": "data.csv", "content": "n\n1\n2\n3\n"}], "checks": [CHECK],
+            "files": [{"name": "data.csv", "content": "n\n1\n2\n3\n"}], "checks": [check()],
             "example": [{"name": "total.txt", "content": "6\n"}], **changes}
 
 
@@ -120,7 +125,7 @@ def test_configure_saves_a_validated_draft(root, skills):
     assert (plan.folder / "fixtures/total/data.csv").read_text() == "n\n1\n2\n3\n"
     assert len(llm.calls) == 1
     shown = plans.summary(plan)
-    assert CHECK in shown and "8 agent sessions" in shown and "draft" in shown
+    assert SHOWN in shown and "8 agent sessions" in shown and "draft" in shown
 
 
 def sent(llm):
@@ -169,7 +174,7 @@ def test_a_file_only_one_skill_names_is_told(root, skills):
     assert prompt_of(plan).endswith(" Write your answer to total.txt.")
 
 
-LAST_ROW = "python3 -c 'import sys; sys.exit(0 if open(\"data.csv\").read().split()[-1] == \"6\" else 1)'"
+LAST_ROW = check(file="data.csv")  # the answer is in an edited input file
 
 
 @pytest.mark.parametrize("prompt", [
@@ -184,7 +189,7 @@ def test_a_prompt_that_already_says_where_is_unchanged(root, tmp_path, prompt):
                else [{"name": "total.txt", "content": "6\n"}])
     plan, _ = configure([folder], draft(task(prompt=prompt, example=example,
                                              checks=[LAST_ROW] if "last row" in prompt
-                                             else [CHECK])))
+                                             else [check()])))
     assert prompt_of(plan) == prompt
 
 
@@ -230,15 +235,15 @@ def test_a_note_that_is_too_long_is_refused_before_any_call(root, skills):
 
 
 @pytest.mark.parametrize("bad", [
-    task(checks=["python3 -c 'pass'"]),                        # passes with nothing done
+    task(checks=[check(file="data.csv", values=["1"])]),     # passes with nothing done
     task(example=[{"name": "total.txt", "content": "7\n"}]),   # the example does not pass
     task(files=[{"name": "../escape", "content": ""}]),
     task(files=[{"name": "a/b", "content": ""}]),
     task(task_id="../x"),
     task(checks=[]),
-    task(checks=["x" * 3000]),
-    task(checks=[CHECK] * 5),
-    task(checks=["true\r\nfalse"]),
+    task(checks=[check(file="")]),                           # no file to read
+    task(checks=[check(kind="file_changed", file="total.txt")]),  # not an input file
+    task(checks=[check(file="../total.txt")]),
     task(files=[{"name": "big", "content": "x" * 5000}]),
     task(prompt=""),
 ])
@@ -249,20 +254,22 @@ def test_a_bad_draft_is_asked_again_then_refused(root, skills, bad):
     assert not (root.parent / "escape").exists()
 
 
-def test_a_check_may_run_over_several_lines_and_each_line_is_shown(root, skills):
-    command = ("python3 -c '\nimport sys\n"
-               "sys.exit(0 if open(\"total.txt\").read().strip() == \"6\" else 1)\n'")
-    plan, _ = configure(skills, draft(task(checks=[command])))
-    shown = plans.summary(plan).split("\n")
-    assert "    $ python3 -c '" in shown and "    | import sys" in shown
+def test_checks_are_shown_in_words_and_the_dropped_ones_listed(root, skills):
+    kept, broken = check(), check(values=["7"])  # the example says 6
+    plan, _ = configure(skills, draft(task(checks=[kept, broken])))
+    shown = plans.summary(plan)
+    assert "  Passes only if:\n    - total.txt mentions each of: 6\n" in shown
+    assert "Dropped while drafting (1)" in shown and "fails on the example answer" in shown
+    [task_] = json.loads((plan.folder / "tasks.json").read_text())["tasks"]
+    assert len(task_["checks"]) == 1 and task_["checks"][0]["kind"] == "exit_code"
     plans.approve(plan.id, sandbox=LocalSandbox())
 
 
 @pytest.mark.parametrize("bad, why", [
-    (task(checks=[CHECK] * 5), "has 5 checks; at most 4"),
     (task(checks=[]), "at least one check"),
-    (task(checks=["x" * 3000]), "3000 characters; at most 2000"),
-    (task(checks=["a\x1bb"]), "control character"),
+    (task(checks=[check(file="")]), "needs a plain file name"),
+    (task(checks=[check(values=["x" * 300])]), "1 to 200 characters"),
+    (task(checks=[check(values=["a\x1bb"])]), "control character"),
 ])
 def test_the_reason_a_check_is_refused_is_named(root, skills, bad, why):
     with pytest.raises(plans.PlanError, match=why):
@@ -272,7 +279,8 @@ def test_the_reason_a_check_is_refused_is_named(root, skills, bad, why):
 def test_the_drafter_is_told_the_limits(root, skills):
     _, llm = configure(skills)
     sent = llm.calls[0]["instructions"]
-    assert "1 to 4 checks" in sent and "2000 characters" in sent and "4000 characters" in sent
+    assert "1 to 4 checks" in sent and "at most 12 values" in sent and "4000 characters" in sent
+    assert "Checks are not code" in sent
 
 
 def test_the_drafter_is_told_when_skills_are_comparable(root, skills):
@@ -282,9 +290,10 @@ def test_the_drafter_is_told_when_skills_are_comparable(root, skills):
 
 
 def test_the_second_draft_is_told_why_the_first_failed(root, skills):
-    plan, llm = configure(skills, draft(task(checks=["python3 -c 'pass'"])), draft(task()))
+    plan, llm = configure(skills, draft(task(checks=[check(file="data.csv", values=["1"])])),
+                          draft(task()))
     assert plan.status == "draft"
-    assert "pass before any work is done" in llm.calls[1]["instructions"]
+    assert "passes before any work" in llm.calls[1]["instructions"]
 
 
 def test_skills_without_a_common_purpose_make_no_plan(root, skills):
@@ -471,7 +480,7 @@ def test_configure_approve_and_rank(command, skills, root, tmp_path):
     assert "No evaluation plans" in command("plans")
     shown = command("configure skills/adder, skills/summer --name my-sums")
     [plan_id] = saved(root)
-    assert plan_id in shown and CHECK in shown and "not approved yet" in shown
+    assert plan_id in shown and SHOWN in shown and "not approved yet" in shown
     assert "is a draft" in command(f"rank {plan_id}")
     assert "/metaskill rank my-sums" in command(f"approve {plan_id}")
     listed = command("plans")
