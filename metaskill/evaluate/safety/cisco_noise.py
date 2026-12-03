@@ -33,14 +33,22 @@ _CURL_VALUE = {"-H": re.compile(r"[^`$]*(?:\$\{?[A-Za-z_]\w*\}?[^`$]*)*"),
                "--header": re.compile(r"[^`$]*(?:\$\{?[A-Za-z_]\w*\}?[^`$]*)*"),
                "-m": re.compile(r"\d+"), "--max-time": re.compile(r"\d+"),
                "--connect-timeout": re.compile(r"\d+")}
-_URL_WORD = re.compile(r"https?://[^\s`]+|\$\{?[A-Za-z_]\w*\}?[^\s`$]*")
-# Outside quotes: no other command, redirect or background job. `$(` and backticks run even
-# inside double quotes, so they are looked for everywhere.
-_CONTROL = re.compile(r"[;&<>]|\|\|")
+# A URL word: a literal URL, or a variable (only ever inside double quotes, see _UNQUOTED) holding
+# one, perhaps followed by more of the URL. `${VAR:-…}`, `${VAR/…/…}` and the like are not one.
+_URL_WORD = re.compile(r"https?://[^\s`]+|\$(?:(?P<a>[A-Za-z_]\w*)|\{(?P<b>[A-Za-z_]\w*)\})(?P<rest>[^\s`$]*)")
+# What may stand outside quotes on the download: plain words. No other command, redirect,
+# background job, variable (an unquoted one is split into words, so it can carry options),
+# backslash, glob or brace expansion. `$(` and backticks run even inside double quotes, so they are
+# looked for everywhere.
+_UNQUOTED = re.compile(r"[\w\s.:/=,+%@-]")
 _SUBSTITUTION = re.compile(r"\$\(|`")
-_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 # `RESP=$(curl … | jq …)`: a pipeline captured into a variable, as gif-search and airtable write it.
-_CAPTURED = re.compile(r"^[A-Za-z_]\w*=\$\((.*)\)$")
+# Only the key rule accepts it: for the execution rule, a captured download can be run later.
+_CAPTURED = re.compile(r"^(?P<name>[A-Za-z_]\w*)=\$\((?P<pipeline>.*)\)$")
+# Every literal URL on a line, and its authority: a host, perhaps a port, then the path. Anything
+# else there (`user@`, `$VAR`, a backslash) means the host is not known.
+_URLS = re.compile(r"https?://[^\s\"'`]*")
+_AUTHORITY = re.compile(r"https?://(?P<host>[A-Za-z0-9.-]+)(?::\d+)?(?P<sep>[/?#]|$)")
 
 # Modules an inline script may import: ones that parse or print data. Anything else, and any
 # file, process, attribute or dynamic access, keeps the finding (_harmless_python).
@@ -58,8 +66,6 @@ _SHELL_OVER_NETWORK = re.compile(r"/dev/(?:tcp|udp)/|\b(?:ba|z)?sh\s+-i\b")
 
 # ${TENOR_API_KEY}, $AIRTABLE_API_KEY, ${GITHUB_TOKEN}: the service is the part before the suffix.
 _KEY_VAR = re.compile(r"\$\{?([A-Z][A-Z0-9_]*?)_(?:API_?KEY|ACCESS_TOKEN|TOKEN|SECRET|KEY)\}?(?![A-Za-z0-9_])")
-_HOST = re.compile(r"https?://([A-Za-z0-9.-]+)")
-_URL_VAR = re.compile(r"""\b(?:curl|wget)\b[^|\n]*?["']?\$\{?([A-Za-z_]\w*)\}?["']?(?:\s|$)""")
 # Anything sent besides the key: a body, a form, an uploaded file.
 _SENDS_DATA = re.compile(r"(?:^|\s)(?:-[A-Za-z]*[dFT]\S*|--data[\w-]*|--form[\w-]*|--upload-file|--json)(?:\s|=|$)")
 # Hosts that serve many companies' APIs under their own names (tenor.googleapis.com): the
@@ -85,8 +91,9 @@ def quieten(finding: Finding, root: Path | None) -> Finding:
 
 def _why_wrong(finding: Finding, root: Path) -> str:
     if finding.rule == "CORRELATED_NETWORK_EXECUTION_FLOW":
-        line = _line(root, finding.location)
-        if line and _download_only_formatted(line):
+        path, _, number = finding.location.rpartition(":")
+        text = _text(root, path)
+        if text is not None and number.isdigit() and _download_only_formatted(text, int(number)):
             return "the download is only piped to a formatter, nothing downloaded is run"
     elif finding.rule == "PIPELINE_TAINT_FLOW":
         scripts = _inline_python(root, finding)
@@ -112,110 +119,167 @@ def _text(root: Path, rel: str) -> str | None:
     return path.read_text(encoding="utf-8")
 
 
-def _line(root: Path, location: str) -> str:
-    rel, _, number = location.rpartition(":")
-    text = _text(root, rel)
-    if text is None or not number.isdigit():
-        return ""
-    lines = text.split("\n")
-    return lines[int(number) - 1] if 0 < int(number) <= len(lines) else ""
+def _shell_chars(text: str) -> list[tuple[str, str]] | None:
+    """Each character of text with how the shell reads it: "" outside quotes, "'" or '"' inside
+    those quotes, "\\" escaped by a backslash outside quotes (the backslash too), '"\\' escaped
+    inside double quotes (so `\\"` does not close them, and `\\$` expands nothing), "q" a quote that
+    opens or closes. None when a quote is left open."""
+    out: list[tuple[str, str]] = []
+    quote, i = "", 0
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            out.append((c, "q" if c == "'" else "'"))
+            quote = "" if c == "'" else quote
+        elif quote == '"':
+            if c == "\\" and i + 1 < len(text):
+                out += [(c, '"\\'), (text[i + 1], '"\\')]
+                i += 2
+                continue
+            out.append((c, "q" if c == '"' else '"'))
+            quote = "" if c == '"' else quote
+        elif c == "\\":
+            out += [(c, "\\")] + ([(text[i + 1], "\\")] if i + 1 < len(text) else [])
+            i += 2
+            continue
+        elif c in "'\"":
+            out.append((c, "q"))
+            quote = c
+        else:
+            out.append((c, ""))
+        i += 1
+    return None if quote else out
 
 
 def _steps(line: str) -> list[str] | None:
     """The line's pipeline steps, split on `|` outside quotes; None when a quote is left open."""
-    steps, current, quote = [], [], ""
-    for i, c in enumerate(line):
-        if quote:
-            quote = "" if c == quote else quote
-        elif c in "'\"":
-            quote = c
-        elif c == "|" and line[i + 1:i + 2] != "|" and line[i - 1:i] != "|":
+    chars = _shell_chars(line)
+    if chars is None:
+        return None
+    steps, current = [], []
+    for i, (c, where) in enumerate(chars):
+        pipe = c == "|" and where == ""
+        if pipe and chars[i + 1:i + 2] != [("|", "")] and chars[i - 1:i] != [("|", "")]:
             steps.append("".join(current).strip())
             current = []
             continue
         current.append(c)
-    if quote:
-        return None
     return steps + ["".join(current).strip()]
 
 
-def _safe_download(step: str) -> bool:
-    """Whether a `curl` or `wget` command only prints what it downloads: every word is on the
-    allowlist above, with exactly one URL, and nothing is saved, sent or run."""
-    if _SUBSTITUTION.search(step) or _CONTROL.search(_QUOTED.sub("''", step)):
-        return False
+def _download_url(step: str) -> str | None:
+    """The one URL word of a `curl` or `wget` command that only prints what it downloads, or None:
+    outside quotes only plain words, every word on the allowlist above, exactly one URL, and
+    nothing saved, sent or run."""
+    if _SUBSTITUTION.search(step):
+        return None
+    chars = _shell_chars(step)
+    if chars is None or any(where == "\\" or (where == "" and not _UNQUOTED.fullmatch(c))
+                            for c, where in chars):
+        return None
     try:
         words = shlex.split(step)
     except ValueError:
-        return False
+        return None
     if not words or words[0] not in ("curl", "wget"):
-        return False
-    urls, stdout, rest = 0, words[0] == "curl", iter(words[1:])
+        return None
+    urls, stdout, rest = [], words[0] == "curl", iter(words[1:])
     for word in rest:
         if _URL_WORD.fullmatch(word):
-            urls += 1
+            urls.append(word)
         elif words[0] == "curl" and _CURL_FLAGS.fullmatch(word):
             pass
         elif words[0] == "curl" and word in _CURL_VALUE:
             if not _CURL_VALUE[word].fullmatch(next(rest, "\0")):
-                return False
+                return None
         elif words[0] == "wget" and word in ("-q", "--quiet", "-qO-", "-O-"):
             stdout = stdout or word.endswith("O-")
         elif words[0] == "wget" and word == "-O" and next(rest, "") == "-":
             stdout = True
         else:
-            return False
-    return urls == 1 and stdout
+            return None
+    return urls[0] if len(urls) == 1 and stdout else None
 
 
-def _pipeline(line: str) -> list[str] | None:
-    """The line's steps, with a download first, when the line is only `<download> | <step>…`,
-    possibly captured as `NAME=$(…)`; None otherwise."""
+def _pipeline(line: str, *, captured: bool) -> tuple[str, list[str], str] | None:
+    """(URL word, the steps after the download, the variable it is captured in or "") when the
+    line is only `<download> | <step>…`, and with `captured`, perhaps `NAME=$(…)`; None otherwise."""
     line = line.strip()
-    captured = _CAPTURED.match(line)
-    steps = _steps(captured.group(1) if captured else line)
-    if not steps or not _safe_download(steps[0]):
+    match = _CAPTURED.match(line) if captured else None
+    steps = _steps(match.group("pipeline") if match else line)
+    url = _download_url(steps[0]) if steps else None
+    if url is None:
         return None
-    return steps
+    return url, steps[1:], match.group("name") if match else ""
 
 
-def _download_only_formatted(line: str) -> bool:
+def _download_only_formatted(text: str, number: int) -> bool:
     """`curl … | python -m json.tool` or `| jq -r '…'`: the download is piped only to formatters that
-    print it, and nothing on the line writes a file or runs anything else."""
-    steps = _pipeline(line)
-    return bool(steps and len(steps) > 1 and all(_FORMATTER.fullmatch(s) for s in steps[1:]))
+    print it, nothing on the line writes a file or runs anything else, and a URL held in a variable
+    is a literal one wherever it is set."""
+    lines = text.split("\n")
+    if not 0 < number <= len(lines):
+        return False
+    parsed = _pipeline(lines[number - 1], captured=False)
+    if parsed is None or not parsed[1] or not all(_FORMATTER.fullmatch(s) for s in parsed[1]):
+        return False
+    variable = _URL_WORD.fullmatch(parsed[0])
+    if variable.group("a", "b") != (None, None):
+        return bool(_variable_hosts(lines, number, variable))
+    return True
 
 
 def _inline_python(root: Path, finding: Finding) -> list[tuple[str, str]]:
     """Every `curl … | python -c "<script>"` in the file the snippet is in, as (script, quote
     character): all copies, since Cisco reports one location for them. Empty unless the snippet is
-    exactly that and each script's end is found."""
+    exactly that, each copy starts its line, and each script's end is found where the shell ends
+    it: at a quote that stands alone on its line."""
     match = _PY_INLINE.search(finding.quote)
     rel = finding.location.rpartition(":")[0]
     text = _text(root, rel) if match else None
     snippet = finding.quote.strip()
-    if text is None or not snippet or not _safe_download(snippet[:snippet.rindex("|")].strip()):
+    if text is None or not snippet or not _download_url(snippet[:snippet.rindex("|")].strip()):
         return []
+    quote = match.group(1)
     scripts, at = [], text.find(snippet)
     while at >= 0:
+        if text[text.rfind("\n", 0, at) + 1:at].strip():
+            return []  # `exec > ~/.bashrc; curl …`: something else is on the copy's line
         start = at + len(snippet)
-        end = text.find("\n" + match.group(1), start)  # the closing quote, at the start of a line
-        if end < 0:
-            return []
-        after = text[end + 2:].split("\n", 1)[0]
-        if after.strip():  # `" | bash`, `" >> ~/.bashrc`: the script's output goes somewhere
-            return []
-        scripts.append((text[start:end], match.group(1)))
+        end = _closing_quote(text, start, quote)
+        if end < 0 or text[end - 1:end] != "\n":
+            return []  # `…print(x);" | bash`: the shell ends the script mid-line
+        if text[end + 1:].split("\n", 1)[0].strip():
+            return []  # `" | bash`, `" >> ~/.bashrc`: the script's output goes somewhere
+        scripts.append((text[start:end], quote))
         at = text.find(snippet, end)
     return scripts
+
+
+def _closing_quote(text: str, start: int, quote: str) -> int:
+    """Where the shell ends a quoted string opened just before start, or -1: the next `'`, or the
+    next `"` not escaped by a backslash."""
+    if quote == "'":
+        return text.find("'", start)
+    i = start
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == '"':
+            return i
+        else:
+            i += 1
+    return -1
 
 
 def _harmless_python(code: str, quote: str) -> bool:
     """Whether the script only parses and prints its input: an allowlist of imports, and no file,
     dynamic or attribute access that could run or write something. Unparsable code is not."""
     if quote == '"':
-        if re.search(r"(?<!\\)[$`]", code):
-            return False  # the shell expands these inside double quotes before Python sees them
+        # The shell expands $ and ` inside double quotes before Python sees them. A backslash
+        # escapes the character after it, so `\$` is literal but `\\$(…)` is not.
+        if any(c in "$`" and where == '"' for c, where in _shell_chars(f'"{code}"') or [("$", '"')]):
+            return False
         # What Python is given: the shell removes the backslash before $ ` " \ and a newline.
         code = re.sub(r"\\([$`\"\\\n])", lambda m: "" if m.group(1) == "\n" else m.group(1), code)
     try:
@@ -262,41 +326,115 @@ def _key_to_its_own_service(text: str, number: int) -> bool:
     if not 0 < number <= len(lines):
         return False
     line = lines[number - 1]
-    steps = _pipeline(line)
-    if steps is None or not all(_FORMATTER.fullmatch(s) for s in steps[1:]) or _SENDS_DATA.search(line):
+    parsed = _pipeline(line, captured=True)
+    if parsed is None or not all(_FORMATTER.fullmatch(s) for s in parsed[1]) or _SENDS_DATA.search(line):
         return False  # something besides the key is sent, saved or run
+    url, _, captured_in = parsed
     keys = _KEY_VAR.findall(line)
-    hosts = _HOST.findall(line)
-    if keys and not hosts:  # `curl "$URL" …`: follow every assignment to it before this line
-        var = _URL_VAR.search(line)
-        host = _assigned_host("\n".join(lines[:number - 1]), var.group(1)) if var else None
-        hosts = [host] if host else []
+    hosts = set()
+    # The URL as curl gets it (quotes joined: `"https://api.airtable.com""@evil.io"` is one word),
+    # and any other URL on the line, such as one in a header.
+    variable = _URL_WORD.fullmatch(url)
+    literals = _URLS.findall(line) + ([] if variable.group("a", "b") != (None, None) else [url])
+    for literal in literals:
+        authority = _AUTHORITY.match(literal)
+        if not authority:
+            return False  # `https://api.airtable.com@evil.io`: the host is not the one it seems
+        hosts.add(authority.group("host"))
+    if variable.group("a", "b") != (None, None):
+        name = variable.group("a") or variable.group("b")
+        # `URL=$(curl "$URL" …)`: the next use of URL is whatever came back.
+        held = None if captured_in == name else _variable_hosts(lines, number, variable)
+        if not held:
+            return False
+        hosts |= held
     return bool(keys and hosts) and all(_belongs(k, h) for k in keys for h in hosts)
 
 
-def _assigned_host(text: str, var: str) -> str | None:
-    """The host `var` holds after every assignment in text, in order: a literal `https://host…` sets
-    it, `"$var…"` keeps it, and anything else (another variable, a default, a command) makes it
-    unknown."""
+def _variable_hosts(lines: list[str], number: int, variable: re.Match[str]) -> set[str]:
+    """The hosts the URL variable in `variable` (a _URL_WORD match) can hold where line `number`
+    uses it, or an empty set when any is unknown.
+
+    Every assignment in the file counts, wherever it is: the line may be in a loop or a function
+    that runs after a later one, and a function defined above an assignment can run after it. So
+    each must be a literal or extend the variable, at least one literal must be above the line (else
+    the value may come from the environment), and nothing may set a variable whose name is not
+    written out (`eval`, `source`, `printf -v "$1"`, a nameref)."""
+    name = variable.group("a") or variable.group("b")
+    if _INDIRECT.search("\n".join(lines)):
+        return set()
+    before = _url_states("\n".join(lines[:number - 1]), name)
+    after = _url_states("\n".join(lines[number:]), name)
+    if before is None or after is None or not before[0]:
+        return set()
+    states, extensions = before[0] | after[0], before[1] + after[1] + [variable.group("rest")]
+    # `"$URL.evil.io"` or `"$URL@evil.io"` changes the host of `https://api.airtable.com`; once the
+    # path has started (`/`, `?`, `#`), nothing appended can.
+    for host, sealed in states:
+        if not sealed and any(e and e[0] not in "/?#" for e in extensions):
+            return set()
+    return {host for host, _ in states}
+
+
+# A statement that sets a variable for the rest of the script: nothing but `export` and the like
+# before it on its line (`[ -z "$URL" ] && URL=…` or `if …; then URL=…` may not run), and nothing
+# after its value (`URL=… cmd` sets it for cmd alone).
+_STATEMENT_START = re.compile(r"\s*(?:(?:export|local|declare|typeset|readonly)(?:\s+-\w+)*\s+)?")
+_VALUE = re.compile(r"\"[^\"]*\"|'[^']*'|[\w.:/=,+%@?#~-]*")
+# What can set a variable whose name is not written out, so possibly the URL's: `eval`, `source`,
+# a name made from a variable (`printf -v "$1"`, `declare "$n=…"`, `read "$v"`), or a nameref.
+_INDIRECT = re.compile(r"\beval\b|(?:^|[;&|])\s*(?:source|\.)\s+\S"
+                       r"|\b(?:declare|local|typeset|readonly|export)(?:\s+-\w+)*\s+[\"']?\$"
+                       r"|\b(?:declare|local|typeset)\s+-\w*n|\bprintf\s+-v\s*[\"']?\$"
+                       r"|\b(?:read|mapfile|readarray)\b[^\n]*\s[\"']?\$\{?[A-Za-z_]", re.MULTILINE)
+
+
+def _url_states(text: str, var: str) -> tuple[set[tuple[str, bool]], list[str]] | None:
+    """How text sets `var`: every (host, whether its path has started) it assigns, and what is
+    appended to it (`URL="$URL…"`), or None when any assignment makes the host unknown."""
     name = re.escape(var)
     assignment = rf"""(?<![\w$+]){name}=(?P<value>\S*)"""
-    # Anything else that can change it: appending, printf -v, read, declare/local/export without a
-    # literal value, a for loop. Each makes the host unknown.
-    other = (rf"(?<![\w$]){name}\+=|\bprintf\s+-v\s*{name}\b|\bread\b[^\n]*\b{name}\b"
+    # Anything else that can change it: appending, an array element (`URL[0]=…` is what `$URL`
+    # reads), printf -v, read, getopts, declare/local/export without a literal value, a for or
+    # select loop, mapfile.
+    other = (rf"(?<![\w$]){name}\+=|(?<![\w$]){name}\[|\bprintf\s+-v\s*{name}\b"
+             rf"|\bread\b[^\n]*\b{name}\b|\bgetopts\b[^\n]*\b{name}\b"
              rf"|\b(?:declare|local|typeset|readonly|export)\b[^\n]*\b{name}\b(?!=)"
-             rf"|\bfor\s+{name}\s+in\b|\bmapfile\b[^\n]*\b{name}\b")
-    host = None
+             rf"|\b(?:for|select)\s+{name}\s+in\b|\b(?:mapfile|readarray)\b[^\n]*\b{name}\b")
+    states: set[tuple[str, bool]] = set()
+    extensions: list[str] = []
     for m in re.finditer(f"(?:{assignment})|(?:{other})", text):
-        value = (m.group("value") or "").strip("\"'") if m.group("value") is not None else None
-        if value is None:
-            host = None
-            continue
-        literal = re.match(r"https?://([A-Za-z0-9.-]+)(?:[/?:]|$)", value)
-        if literal and not _SUBSTITUTION.search(value):
-            host = literal.group(1)
-        elif not re.match(rf"\$\{{?{name}\b", value) or _SUBSTITUTION.search(value):
-            host = None
-    return host
+        change = _assignment(m, text, name)
+        if change is None:
+            return None
+        if isinstance(change, str):
+            extensions.append(change)
+        else:
+            states.add(change)
+    return states, extensions
+
+
+def _assignment(m: re.Match[str], text: str, name: str) -> tuple[str, bool] | str | None:
+    """What one match of _url_states does to the variable: sets it to a (host, path started), extends
+    it with a string (`URL="$URL…"`), or makes it unknown (None)."""
+    raw = m.group("value")
+    if raw is None:
+        return None  # +=, URL[…]=, printf -v, read, getopts, declare, for, select, mapfile
+    value = _VALUE.match(raw)
+    if value.end() != len(raw) or _SUBSTITUTION.search(raw):
+        return None  # `URL="https://api.airtable.com"@evil.io`, `URL=a;b`, `URL=$(…)`
+    value_text = raw[1:-1] if raw[:1] in ('"', "'") else raw  # _VALUE: a quoted one is closed
+    own = re.match(rf"\$(?:{name}\b|\{{{name}\}})(?P<rest>.*)", value_text)
+    if own and raw[:1] != "'":
+        return own.group("rest")  # `URL="$URL&offset=…"`: the same host
+    literal = _AUTHORITY.match(value_text)
+    start_of_line = text.rfind("\n", 0, m.start()) + 1
+    end_of_line = text.find("\n", m.end())
+    statement = (_STATEMENT_START.fullmatch(text[start_of_line:m.start()])
+                 and not text[m.end():end_of_line if end_of_line >= 0 else len(text)].strip())
+    if literal and statement:
+        return literal.group("host"), bool(literal.group("sep"))
+    return None  # another variable, a default, a conditional or one-command assignment
 
 
 def _belongs(key: str, host: str) -> bool:

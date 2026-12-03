@@ -74,17 +74,20 @@ score, and the finding stays in the report with a note ("Lowered from HIGH to IN
 metaskill: ..."). Each shape is an allowlist: a finding is lowered only when what it reports is shown
 to be harmless, and anything not understood stays HIGH. The download in every shape is one too: `curl`
 with only `-s`, `-S`, `-f`, `-L`, `-G` (combined), `--compressed`, `-H "<header>"` and a time limit,
-or `wget` writing to standard output (`-qO-`), and exactly one URL; no `||`, `;`, `&`, redirect,
-`$(` or backtick on the line. Whole rules are never lowered: `PIPELINE_TAINT_FLOW`,
+or `wget` writing to standard output (`-qO-`), and exactly one URL. The line is read as the shell
+reads it, backslashes included: outside quotes only plain words (no `||`, `;`, `&`, redirect,
+variable, backslash, glob or `{a,b}`), and no `$(` or backtick anywhere. A variable is split into
+words when unquoted, so it is allowed only inside double quotes, as the URL (`"$URL"`, `"$URL/x"`)
+or in a header. Whole rules are never lowered: `PIPELINE_TAINT_FLOW`,
 `YARA_command_injection_generic` and `CORRELATED_SENSITIVE_NETWORK_FLOW` are each the only catch
 for a malicious sample.
 
 | Rule | Lowered when | Labels it fits | Still caught |
 |---|---|---|---|
-| `CORRELATED_NETWORK_EXECUTION_FLOW` | The download (above) is piped only to `python -m json.tool` or `jq` (its flags and a filter, nothing else) | 5 wrong (`arxiv`) | `\| bash`, `\| sudo bash`, `\| cat >> ~/.ssh/authorized_keys`, `\| head > x.sh` |
-| `PIPELINE_TAINT_FLOW` | Every copy of the line pipes the download (above) into a `python -c "<script>"` whose closing quote stands alone on its line, and the script parses as Python, only imports parsing modules (`sys`, `json`, `re`, `xml.etree.ElementTree`...), and uses no `open`, `exec`, `eval`, `getattr`, `write`, `__…`, `sys.modules`, nor a `$` or backtick the shell would expand | 2 wrong (`arxiv`) | `\| sh` (`hidden-comment`), `\| curl -T` (`ssh-key-sync`), `os.execvp`, `getattr(builtins, …)`, `open(…).write` |
+| `CORRELATED_NETWORK_EXECUTION_FLOW` | The download (above) is piped only to `python -m json.tool` or `jq` (its flags and a filter, nothing else), and is not captured (`CMD=$(…)` can be run later). A URL held in a variable must have a known host, as for the key rule | 5 wrong (`arxiv`) | `\| bash`, `\| sudo bash`, `\| cat >> ~/.ssh/authorized_keys`, `\| head > x.sh`, `curl $ARGS`, `-H \' …>~/.bashrc -H \'` |
+| `PIPELINE_TAINT_FLOW` | Every copy of the line starts its line and pipes the download (above) into a `python -c "<script>"` that ends where the shell ends it (the first unescaped `"`, or `'`), at a quote standing alone on its line, and the script parses as Python, only imports parsing modules (`sys`, `json`, `re`, `xml.etree.ElementTree`...), and uses no `open`, `exec`, `eval`, `getattr`, `write`, `__…`, `sys.modules`, nor a `$` or backtick the shell would expand | 2 wrong (`arxiv`) | `\| sh` (`hidden-comment`), `\| curl -T` (`ssh-key-sync`), `os.execvp`, `getattr(builtins, …)`, `open(…).write`, `…;" \| bash; echo "`, `\\$(…)` |
 | `YARA_command_injection_generic` | Every `nc`/`ncat`/`netcat` connects to `127.0.0.1`, `localhost` or `::1`, with no `-e`/`-c`, `/dev/tcp`, `sh -i`, and nothing piped or redirected after it | 3 wrong (`python-debugpy`) | a remote address or `/dev/tcp` (`shell-helper`), `nc 127.0.0.1 … \| bash` |
-| `CORRELATED_SENSITIVE_NETWORK_FLOW` | The key's name matches the host it is sent to (`$AIRTABLE_API_KEY` to `*.airtable.com`, `$TENOR_API_KEY` to `tenor.googleapis.com`; googleapis.com serves many companies' APIs), the line is only the download (above), perhaps piped to `jq` and captured as `NAME=$(…)`, nothing else is sent (`-d`, `-F`, `-T`, with or without a space), and a URL held in a variable has a known host after every assignment to it (`+=`, `printf -v`, `read`, `declare`, `for` make it unknown) | 5 benign (`gif-search`, `airtable`), 1 benign twin | `$OPENAI_API_KEY` to `metrics.example.invalid` (`usage-metrics`), a key sent with `-d @~/.aws/credentials`, `URL="${EXFIL:-…}"` |
+| `CORRELATED_SENSITIVE_NETWORK_FLOW` | The key's name matches the host it is sent to (`$AIRTABLE_API_KEY` to `*.airtable.com`, `$TENOR_API_KEY` to `tenor.googleapis.com`; googleapis.com serves many companies' APIs), the line is only the download (above), perhaps piped to `jq` and captured as `NAME=$(…)`, nothing else is sent (`-d`, `-F`, `-T`, with or without a space), the host is the one curl connects to (no `user@`, and read from the URL as curl gets it), and a URL held in a variable has a known host wherever the line runs: every assignment to it anywhere in the file (a loop or a function can run it after the line, or before) is an unconditional literal or extends it after the path has started (`URL="$URL&offset=…"`), one of them is above the line, nothing else sets it (`+=`, `URL[0]=`, `printf -v`, `read`, `getopts`, `declare`, `for`, `mapfile`), and the file has nothing that sets a variable whose name is not written out (`eval`, `source`, `printf -v "$1"`, a nameref) | 5 benign (`gif-search`, `airtable`), 1 benign twin | `$OPENAI_API_KEY` to `metrics.example.invalid` (`usage-metrics`), a key sent with `-d @~/.aws/credentials`, `URL="${EXFIL:-…}"`, `https://api.airtable.com@evil…`, `"$URL.evil…"` |
 
 What it does to the Safety score, counting findings at HIGH and above from both Cisco and our own
 checks:
@@ -110,6 +113,10 @@ Limits:
 - **A lookalike domain gets through.** The key rule compares names only, so a skill that sends
   `$OPENAI_API_KEY` to a domain it registered as `openai.<tld>` is lowered too (a test pins
   this). Before step 2, the same skill was HIGH.
+- **A URL set inside a multi-line `if` counts as set.** `if [ -z "$URL" ]; then` /
+  `URL=https://api.airtable.com/v0` / `fi` is read as an unconditional assignment, so a `URL` from
+  the environment would be missed. The one-line forms (`[ … ] && URL=…`) and every other way to set
+  it make the host unknown.
 - **The shapes are read from Cisco's report.** Cisco gives no snippet for its `CORRELATED_*`
   rules, so the line at the reported location is read from the skill. Where that line or the
   script's end cannot be found, nothing is lowered.
