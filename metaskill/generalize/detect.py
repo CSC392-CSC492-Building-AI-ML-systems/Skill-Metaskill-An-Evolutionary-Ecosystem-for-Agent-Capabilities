@@ -17,6 +17,7 @@ import bisect
 import hashlib
 import re
 import weakref
+import zoneinfo
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -651,17 +652,26 @@ ORGANIZATION_RULES = [
 _EXAMPLE_LINE = re.compile(
     r"\be\.g\.|for example|for instance|\bexample\b|\bsample\b|\bplaceholder\b|\bsuch as\b",
     re.IGNORECASE)
+# Filler words, each a whole part of the name (split at -, _ and .): s3://test-data is an
+# example, s3://contest-results is not. A leading my- or my_ is _is_placeholder's.
 _EXAMPLE_VALUE = re.compile(
-    r"example|sample|your|acme|foo|\bbar\b|test|dummy|fake|placeholder|xxx|whatever|^my|"
-    r"\bname\b|bucket-?name|\b(?:source|dest|destination|target|input|output|other|some)-bucket\b",
+    r"(?<![a-z0-9])(?:examples?|samples?|your|acme|foo|bar|test|dummy|fake|placeholder|xxx|"
+    r"whatever|name|bucket-?name|(?:source|dest|destination|target|input|output|other|some)"
+    r"-bucket)(?![a-z0-9])",
     re.IGNORECASE)
+# Line words, each a whole word, read on the line with the match taken out
+# (_in_context): "ping" is not in "mapping", and #release-notes is not its own cue.
 _CHANNEL_LINE = re.compile(
-    r"slack|channel|post|notify|announce|alert|teams|discord|note|update|message|ping|"
-    r"escalat|status",
+    r"\b(?:slack|channels?|post(?:s|ed|ing)?|notif(?:y|ies|ied|ication|ications)|"
+    r"announce(?:s|d|ment|ments)?|alerts?|teams|discord|notes?|updates?|messages?|"
+    r"pings?|escalat(?:e|es|ed|ion|ions)|status)\b",
     re.IGNORECASE)
 _CURRENCY_LINE = re.compile(
-    r"amount|price|cost|currency|figure|budget|invoice|pay|report|total|fee", re.IGNORECASE)
-_PROJECT_LINE = re.compile(r"jira|project|board|issue|ticket|space|queue", re.IGNORECASE)
+    r"\b(?:amounts?|prices?|pricing|costs?|currenc(?:y|ies)|figures?|budgets?|invoices?|"
+    r"pay|paid|payments?|payouts?|reports?|totals?|fees?)\b",
+    re.IGNORECASE)
+_PROJECT_LINE = re.compile(
+    r"\b(?:jira|projects?|boards?|issues?|tickets?|spaces?|queues?)\b", re.IGNORECASE)
 # Not USD: it is the default of most APIs and price fields, so it names no one's setup.
 _CURRENCIES = frozenset({
     "EUR", "GBP", "CHF", "NOK", "SEK", "DKK", "JPY", "CNY", "INR", "CAD", "AUD", "BRL",
@@ -670,7 +680,7 @@ _CURRENCIES = frozenset({
 # Keys of the KEY-123 shape that are standards, versions or documentation fillers.
 _NOT_PROJECT_KEYS = frozenset({
     "PROJ", "ABC", "KEY", "TEST", "DEMO", "ISSUE", "JIRA", "TICKET", "XXX", "FOO", "BAR", "EX",
-    "TASK", "BUG", "PR", "ID", "UTF", "ISO", "RFC", "CVE", "SHA", "MD", "CWE", "PEP", "GPT",
+    "TASK", "BUG", "EPIC", "STORY", "SUBTASK", "PR", "ID", "UTF", "ISO", "RFC", "CVE", "SHA", "MD", "CWE", "PEP", "GPT",
     "HTTP", "TLS", "SSL", "ES", "AES", "RSA", "WCAG", "IEEE", "ECMA", "ADR", "RFD", "X", "Y",
     "Z",
 })
@@ -691,12 +701,17 @@ def _line_of(match: re.Match[str]) -> str:
 
 
 def _in_context(line_words: re.Pattern[str] | None) -> Callable[[re.Match[str]], bool]:
-    """A keep check: the match is not an example, and its line has one of line_words."""
+    """A keep check: the match is not an example, and its line has one of line_words
+    outside the match itself (BOARD-12 or #release-notes is not its own cue)."""
     def keep(match: re.Match[str]) -> bool:
         line = _line_of(match)
         if _EXAMPLE_LINE.search(line):
             return False
-        return line_words is None or line_words.search(line) is not None
+        if line_words is None:
+            return True
+        start = match.start() - (match.string.rfind("\n", 0, match.start()) + 1)
+        rest = line[:start] + " " + line[start + len(match[0]):]
+        return line_words.search(rest) is not None
     return keep
 
 
@@ -723,6 +738,15 @@ def _is_currency(match: re.Match[str]) -> bool:
     return match[0] in _CURRENCIES and _in_context(_CURRENCY_LINE)(match)
 
 
+# The IANA names this Python knows. Empty where it has no time zone data (Windows without
+# the tzdata package); then the shape alone decides, and Asia/Pacific gets through.
+_TIME_ZONES = frozenset(zoneinfo.available_timezones())
+
+
+def _is_time_zone(match: re.Match[str]) -> bool:
+    return ((not _TIME_ZONES or match[0] in _TIME_ZONES) and _in_context(None)(match))
+
+
 WORKSPACE_RULES = [
     PatternRule(
         "storage_bucket",
@@ -738,9 +762,10 @@ WORKSPACE_RULES = [
         "chat_channel",
         Category.CONFIGURATION,
         0.7,
-        # Not a fragment (page#part), an entity (&#38;), a Markdown anchor ](#part), a wiki
-        # link [[#part]] or a Slack mention <#C123>.
-        re.compile(r"(?<![\w&/#\[<])(?<!\]\()#(?P<channel>[a-z][a-z0-9_-]{2,}[a-z0-9])(?![\w-])",
+        # Not a fragment (page#part), an entity (&#38;), a Markdown anchor ](#part), a
+        # heading id {#part}, a link href="#part", a wiki link [[#part]] or a Slack
+        # mention <#C123>.
+        re.compile(r"(?<![\w&/#\[<{])(?<!\]\()(?<!href=\")(?<!href=')#(?P<channel>[a-z][a-z0-9_-]{2,}[a-z0-9])(?![\w-])",
                    re.IGNORECASE),
         group="channel",
         keep=_is_team_channel,
@@ -766,8 +791,8 @@ WORKSPACE_RULES = [
         0.7,
         re.compile(
             r"(?<![\w/])(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|"
-            r"Pacific)/[A-Z][A-Za-z_]+(?:/[A-Z][A-Za-z_]+)?(?![\w/])"),
-        keep=_in_context(None),
+            r"Pacific)/[A-Z][A-Za-z_-]+(?:/[A-Z][A-Za-z_-]+)?(?![\w/-])"),
+        keep=_is_time_zone,
     ),
 ]
 

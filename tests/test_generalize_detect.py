@@ -31,6 +31,7 @@ from skill_fixtures.secrets import (
 from metaskill.generalize.detect import (
     MASK,
     REDACTED,
+    _TIME_ZONES,
     Action,
     Category,
     Finding,
@@ -690,6 +691,15 @@ def test_host_takes_the_configuration_name():
     ("Quote every amount in AUD.", "currency", "AUD"),
     ("Assume the Asia/Tokyo time zone for deadlines.", "time_zone", "Asia/Tokyo"),
     ('TZ = "America/Argentina/Buenos_Aires"', "time_zone", "America/Argentina/Buenos_Aires"),
+    # A hyphen is part of the name: a match cut there would be spliced on approval.
+    ("Use America/Port-au-Prince for reports.", "time_zone", "America/Port-au-Prince"),
+    # A real name with a filler word inside one of its parts.
+    ("Back up to s3://myteam-reports nightly.", "storage_bucket", "s3://myteam-reports"),
+    ("Back up to s3://mysql-backups nightly.", "storage_bucket", "s3://mysql-backups"),
+    ("Back up to s3://MyBucket nightly.", "storage_bucket", "s3://MyBucket"),
+    ("Upload photos to s3://food-images.", "storage_bucket", "s3://food-images"),
+    ("Upload scores to s3://contest-results.", "storage_bucket", "s3://contest-results"),
+    ('channel: "#ops-alerts"', "chat_channel", "ops-alerts"),
 ])
 def test_workspace_settings_are_left_for_review(text, rule, expected):
     [finding] = [f for f in scan("SKILL.md", text) if f.rule == rule]
@@ -715,6 +725,28 @@ def test_workspace_settings_are_left_for_review(text, rule, expected):
     "Quote every amount in USD.",  # the default of most APIs
     "Use CAD drawings for every part.",  # no money on the line
     "Times are in Europe/Paris, e.g. 09:00.",
+    # Line words are whole words: pay is not in payload, fee not in feedback, ping not
+    # in mapping or helping, space not in namespace or whitespace, board not in keyboard.
+    "The payload includes CAD.",
+    "User feedback mentioned EUR.",
+    "See the mapping for #engineering.",
+    "Keep helping the #oncall-team.",
+    "The namespace is PET-42.",
+    "Strip whitespace in OPS-12.",
+    "Keyboard mapping for OPS-9.",
+    # The match is not its own line word.
+    "Watch #release-notes.",
+    "Watch #cobalt-alerts.",
+    "#update-deps",
+    "BOARD-12",
+    "SPACE-3",
+    "PROJECT-1",
+    "EPIC-123 is the parent ticket.",  # a Jira issue type, not a project
+    # Heading ids and in-page links.
+    "## Releases {#status-updates}",
+    '<a href="#release-notes">Release notes</a>',
+    # Not a time zone, or only part of a longer phrase.
+    "Australia/New Zealand offices",
 ])
 def test_not_workspace_settings(text):
     assert values("SKILL.md", text, Category.CONFIGURATION) == []
@@ -933,3 +965,9 @@ def test_overlap_resolution_matches_a_naive_check_on_many_findings():
     spans = [(f.start, f.end) for f in findings]
     assert spans == sorted(spans)
     assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:]))
+
+
+@pytest.mark.skipif(not _TIME_ZONES, reason="this Python has no time zone data")
+@pytest.mark.parametrize("text", ["Asia/Pacific sales report", "Indian/Ocean trade report"])
+def test_region_names_shaped_like_time_zones_are_not_time_zones(text):
+    assert values("SKILL.md", text, Category.CONFIGURATION) == []
