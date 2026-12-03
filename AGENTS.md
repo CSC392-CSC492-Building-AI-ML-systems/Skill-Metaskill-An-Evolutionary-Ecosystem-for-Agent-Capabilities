@@ -1,8 +1,6 @@
 # AGENTS.md
 
-Instructions for coding agents (and people) working in this repository. Folders have their own
-`AGENTS.md` with what is specific to them; read the one in the folder you are changing, and its
-parents, before editing.
+Instructions for coding agents (and people) working in this repository.
 
 ## What this is
 
