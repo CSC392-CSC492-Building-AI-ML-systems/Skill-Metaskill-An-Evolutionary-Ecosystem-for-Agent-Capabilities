@@ -27,7 +27,7 @@ SKILL_HELP = (
 USAGE = (
     "usage: /metaskill evaluate <skill> [--tasks <file>] [--config <file>] [--preview] [--quality-pilot] | "
     "rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview] | "
-    "generalize <skill> | "
+    "generalize <skill> [--decisions <file>] | "
     "personalize <skill> --config <file> | skills [text] | quality-pilot | "
     "stop (stops running evaluations; Ctrl-C does not) | "
     "settings [show | set <setting> <value> | reset [<setting>]] (evaluate's settings)\n"
@@ -238,7 +238,7 @@ def _list_skills(text, cwd):
 
 
 def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tasks_path=None,
-        plan_id=None, settings_mode=None, preview=False):
+        plan_id=None, settings_mode=None, preview=False, decisions_path=None):
     """Validate arguments, route to the pipeline, and return a response dict."""
     if operation not in _ENTRY_POINTS:
         return _error(operation, f"unknown operation; expected one of {', '.join(_ENTRY_POINTS)}")
@@ -246,6 +246,7 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
     config_path = config_path and _in_session(cwd, config_path)
     output_path = output_path and _in_session(cwd, output_path)
     tasks_path = tasks_path and _in_session(cwd, tasks_path)
+    decisions_path = decisions_path and _in_session(cwd, decisions_path)
     names = skill_path if isinstance(skill_path, list) else (
         _skill_names(operation, skill_path, cwd) if skill_path else [])
     paths = [_in_session(cwd, name) for name in names]
@@ -271,6 +272,10 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
         return _error(operation, "tasks_path is only for evaluate and rank")
     if tasks_path and not os.path.isfile(tasks_path):
         return _error(operation, "tasks_path does not exist or is not a file")
+    if decisions_path and operation != "generalize":
+        return _error(operation, "decisions_path is only for generalize")
+    if decisions_path and not os.path.isfile(decisions_path):
+        return _error(operation, "decisions_path does not exist or is not a file")
 
     entry_point = _load_entry_point(operation)
     if entry_point is None:
@@ -293,6 +298,8 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
         kwargs = {"output_path": output_path or default}
         if operation == "personalize":
             kwargs["config_path"] = config_path
+        if decisions_path:
+            kwargs["decisions_path"] = decisions_path
     started = time.monotonic()
     try:
         result = entry_point(target, **kwargs)
@@ -371,6 +378,7 @@ def metaskill(args, ctx=None, **kwargs):
             output_path=args.get("output_path"),
             ctx=ctx,
             tasks_path=args.get("tasks_path"),
+            decisions_path=args.get("decisions_path"),
         )
         result["success"] = result["status"] == "ok"
         return json.dumps(result)
@@ -382,9 +390,10 @@ def metaskill(args, ctx=None, **kwargs):
 
 
 _COMMAND = re.compile(r"(\S+)\s+(.+?)")
-# A trailing `--config FILE` or `--tasks FILE`; FILE is quoted, or runs to the end of the
-# request or to the other option.
-_OPTION = re.compile(r"\s+--(config|tasks)\s+(\"[^\"]*\"|'[^']*'|(?:(?!\s+--(?:config|tasks)\s).)+?)\s*$")
+# A trailing `--config FILE`, `--tasks FILE` or `--decisions FILE`; FILE is quoted, or
+# runs to the end of the request or to another option.
+_OPTION = re.compile(r"\s+--(config|tasks|decisions)\s+(\"[^\"]*\"|'[^']*'|"
+                     r"(?:(?!\s+--(?:config|tasks|decisions)\s).)+?)\s*$")
 
 
 def _parse_command(request):
@@ -401,6 +410,12 @@ def _parse_command(request):
     if match is None or match[1] not in _ENTRY_POINTS:
         return None
     operation, skills = match.groups()
+    if "decisions" in options and operation != "generalize":
+        return None
+    if "decisions" in options:  # generalize takes no config or tasks
+        if "config" in options or "tasks" in options:
+            return None
+        return operation, skills.strip("\"'"), None, None, options["decisions"]
     return operation, skills.strip("\"'"), options.get("config"), options.get("tasks")
 
 
@@ -708,7 +723,7 @@ def _summary(result, paths=()):
     else:
         lines = [_scanned(paths)] if paths else []
         lines.append(_plain(result["table"]) if result.get("table")
-                     else f"metaskill {result['operation']} finished.")
+                     else result.get("message") or f"metaskill {result['operation']} finished.")
     lines += [f"Warning: {warning}" for warning in result.get("warnings", [])]
     for missing in result.get("dependencies", []):
         how = missing["install_command"] or missing["install_url"] or missing.get("reason")
@@ -843,7 +858,8 @@ def make_command_handler(ctx):
             else:
                 parsed = _parse_command(request)
             if parsed:
-                operation, skills, config_path, tasks_path = parsed
+                operation, skills, config_path, tasks_path, *rest = parsed
+                decisions_path = rest[0] if rest else None
                 paths, problems = _find_skills(operation, skills, cwd)
                 if problems or not paths:
                     return "\n".join([*problems, SKILL_HELP, where])
@@ -861,7 +877,8 @@ def make_command_handler(ctx):
                               "operation": "evaluate"}
                     return "Text-only Quality pilot (no agent tools).\n" + _summary(result, paths)
                 result = run(operation, target, config_path=config_path, ctx=ctx,
-                             tasks_path=tasks_path, preview=preview)
+                             tasks_path=tasks_path, preview=preview,
+                             decisions_path=decisions_path)
                 return _summary(result, paths)
             # A preview is free; the agent, asked instead, could start paid task runs.
             if preview_meant:

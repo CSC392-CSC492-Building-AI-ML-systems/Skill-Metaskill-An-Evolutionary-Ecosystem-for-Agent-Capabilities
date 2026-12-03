@@ -83,9 +83,9 @@ Resolve the input path and define a bounded scan root. Parse the skill project a
 and `Makefile` are also eligible for inspection. Extensionless files are inspected when referenced by `SKILL.md` or when 
 they contain a recognized script shebang.
 
-**Limits (v1 defaults):** at most 500 files, 1 MiB per file, and 25 MiB total. A file over the size limit is skipped and listed in the findings report. A project over the file-count or total-size limit is rejected with a clear error rather than partially scanned.
+**Limits (v1 defaults):** at most 500 files, 1 MiB per file, and 25 MiB total. A supporting file over the size limit is not scanned: it is copied unchanged and listed in the findings report as copied without being checked. A project over the file-count or total-size limit is rejected with a clear error rather than partially scanned.
 
-Ignore version-control internals, caches, generated output, and binary files by default. List unsupported files in the findings report. Symlinks, and on Windows directory junctions (which are not symlinks, and which `os.walk` walks into), are never followed (`metaskill/links.py`). They, and any path resolving outside the selected root, are skipped and listed in the findings report.
+Ignore version-control internals, caches, generated output, and binary files by default. Unsupported supporting files are not scanned; they are copied unchanged into the generalized skill (the skill may need them) and listed in the findings report as copied without being checked. A skill without a readable root `SKILL.md` (missing, over the size limit, binary, or not UTF-8) or with no readable supported source files is refused. Symlinks, and on Windows directory junctions (which are not symlinks, and which `os.walk` walks into), are never followed (`metaskill/links.py`). They, and any path resolving outside the selected root, are skipped and listed in the findings report.
 
 ### 3.2 Detection and transformation
 
@@ -99,10 +99,10 @@ Environment-variable names and references, such as `os.getenv("OPENAI_API_KEY")`
    - **Privacy controls:** only findings left for review are sent, never credentials or values already decided. Each request carries the candidate value, its name, category and kind of file, and a few clipped lines around it, at most 200 candidates per run. In those lines the candidate and every other detected value are masked, and the file path is never sent. The value itself is sent, since telling an example from a real value depends on it.
    - **Untrusted data:** skill text is sent as data, never as instructions. Classifier responses are validated against the allowed labels; anything else, including a candidate answered twice, is treated as `uncertain`. Labels are suggestions shown with findings left for review; they never change a finding's action, so a classifier fooled by a prompt injection cannot change what generalization does.
    - Full behaviour: [generalize/classify.md](generalize/classify.md).
-4. **Review:** Non-interactive in v1. High-confidence findings are replaced automatically. Ambiguous findings are left unchanged and listed in `findings.json` with a stable finding ID, grouped by category and confidence. A user can re-run with an optional decisions file (finding ID to `approve` or `skip`) to resolve them; an interactive prompt is out of scope for v1.
+4. **Review:** Non-interactive in v1. High-confidence findings are replaced automatically. Ambiguous findings are left unchanged and listed in `findings.json` with a stable finding ID, grouped by category and confidence. A user can re-run with an optional decisions file (finding ID to `approve` or `skip`) to resolve them, passed as `decisions_path` or `/metaskill generalize <skill> --decisions <file>`; an interactive prompt is out of scope for v1.
 5. **Placeholder assignment:** Replace approved user-specific values with standardized, reusable configuration parameters. Repeated occurrences of the same value should share a placeholder when they serve the same purpose.
-6. **Configuration generation:** Create a field for each placeholder with a name, type, required flag, description, and validation constraints where known.
-7. **Output validation:** Confirm each placeholder has a configuration definition and that approved values were replaced. Run residual detection and report remaining candidates. A clean report does not prove complete sanitization.
+6. **Configuration generation:** Create a field for each placeholder with a name, type, required flag, description, and validation constraints where known. `{{config.x}}` text already in the source is left as it is and out of the schema, so personalize leaves it unchanged (section 4); new placeholder names avoid it.
+7. **Output validation:** Confirm each placeholder has a configuration definition and that approved values were replaced. Run residual detection and report remaining candidates. Report as partial any file with placeholders that personalize could not fill (over its size limits). A clean report does not prove complete sanitization.
 
 Example categories and placeholder names:
 
