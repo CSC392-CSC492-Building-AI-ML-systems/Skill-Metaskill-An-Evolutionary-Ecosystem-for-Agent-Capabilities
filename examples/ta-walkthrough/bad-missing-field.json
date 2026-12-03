@@ -1,0 +1,6 @@
+{
+  "build_host": "build.example.internal",
+  "contact_email": "ta@example.com",
+  "organization_host": "git.example.internal",
+  "workspace_path": "/home/ta/payments"
+}

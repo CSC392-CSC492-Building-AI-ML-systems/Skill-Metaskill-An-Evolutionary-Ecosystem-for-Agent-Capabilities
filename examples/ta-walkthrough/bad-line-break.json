@@ -1,0 +1,7 @@
+{
+  "build_host": "build.example.internal",
+  "contact_email": "ta@example.com",
+  "organization_host": "git.example.internal",
+  "repository_url": "https://github.com/example-org/payments-service",
+  "workspace_path": "/home/ta/payments\nname: injected"
+}
