@@ -51,6 +51,8 @@ def out(tmp_path):
 
 
 def write_skill(root, files):
+    """A skill with *files*, plus a plain SKILL.md unless one is given (generalize needs one)."""
+    files = {"SKILL.md": "# Skill\n", **files}
     for relative, content in files.items():
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -225,7 +227,52 @@ def test_skipped_files_are_summarized(skill, out):
     (skill / "logo.png").write_bytes(b"\x89PNG")
     result = pipeline.generalize_skill(str(skill), out)
     assert result["counts"]["files_skipped"] == 1
-    assert result["warnings"] == ["skipped files: 1 unsupported"]
+    assert result["counts"]["files_copied_unchecked"] == 1
+    assert result["warnings"] == ["skipped files: 1 unsupported",
+                                  "1 files copied without being checked: 1 unsupported"]
+
+
+def test_tool_passes_review_decisions_to_generalize(tmp_path, clean_registry):
+    skill = write_skill(tmp_path / "skill", {"settings.yaml": "project_id: project-42\n"})
+    [finding] = [f for f in scan_skill(skill).findings if f.action is Action.REVIEW]
+    decisions = write_decisions(tmp_path / "decisions.json", {finding.id: "approve"})
+    output = tmp_path / "tool-out"
+    result = json.loads(tools.metaskill({
+        "operation": "generalize", "skill_path": str(skill), "output_path": str(output),
+        "decisions_path": str(decisions)}))
+    assert result["status"] == "ok", result
+    assert "{{config.project_id}}" in (output / "generalized-skill/settings.yaml").read_text()
+
+
+@pytest.mark.parametrize("operation, decisions, expected", [
+    ("generalize", "missing.json", "decisions_path does not exist or is not a file"),
+    ("personalize", "decisions.json", "decisions_path is only for generalize"),
+])
+def test_tool_checks_decisions_path(tmp_path, operation, decisions, expected):
+    skill = write_skill(tmp_path / "skill", {})
+    (tmp_path / "decisions.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    result = json.loads(tools.metaskill({
+        "operation": operation, "skill_path": str(skill),
+        "config_path": str(tmp_path / "config.json"),
+        "decisions_path": str(tmp_path / decisions)}))
+    assert result["status"] == "error" and result["error"] == expected
+
+
+def test_command_parses_decisions_for_generalize_only():
+    assert tools._parse_command('generalize my-skill --decisions "d.json"') == (
+        "generalize", "my-skill", None, None, "d.json")
+    assert tools._parse_command("personalize my-skill --decisions d.json") is None
+    assert tools._parse_command("generalize s --config c.json --decisions d.json") is None
+
+
+def test_command_summary_prints_generalize_partial_message(tmp_path):
+    skill = write_skill(tmp_path / "skill", {"settings.yaml": "project_id: project-42\n"})
+    result = tools.run("generalize", str(skill), output_path=str(tmp_path / "out"))
+    assert result["status"] == "partial"
+    text = tools._summary(result, [str(skill)])
+    assert result["message"] in text
+    assert "metaskill generalize finished." not in text
 
 
 def test_claims_cover_findings_and_rejected_example_values():
@@ -382,6 +429,7 @@ def test_pipeline_replaces_values_without_changing_source_or_leaking_secret(tmp_
         "all_placeholders_defined": True, "schema_and_example_match": True,
         "example_values_blank": True, "approved_values_replaced": True,
         "residual_detection_ran": True, "residual_count": 0, "unexpected_residual_count": 0,
+        "files_too_large_to_personalize": [], "template_over_personalize_limits": False,
     }
     replaced = [row for row in report["findings"] if row["status"] == "replaced"]
     assert {row["placeholder"] for row in replaced} == {
@@ -655,28 +703,91 @@ def test_regex_finding_wins_when_an_extra_reports_the_same_span(tmp_path, clean_
     assert row["category"] == "email"
 
 
-def test_unscanned_files_are_reported_but_never_copied(tmp_path):
+def test_unscanned_files_are_copied_unchanged_and_reported(tmp_path):
+    png = b"\x89PNG\x00not text"
     skill = write_skill(tmp_path / "skill", {
         "SKILL.md": "A safe skill.\n",
-        "assets/private.png": b"\x89PNG\x00not text",
+        "assets/private.png": png,
         "LICENSE": "MIT\n",
     })
     output = tmp_path / "result"
 
-    generalize_skill(skill, output)
+    response = generalize_skill(skill, output)
 
+    assert response["status"] == "ok"
     generated = output / "generalized-skill"
     assert sorted(item.relative_to(generated).as_posix()
-                  for item in generated.rglob("*") if item.is_file()) == ["SKILL.md"]
+                  for item in generated.rglob("*") if item.is_file()) == [
+        "LICENSE", "SKILL.md", "assets/private.png"]
+    assert (generated / "assets/private.png").read_bytes() == png
     report = read_json(output / "findings.json")
     assert report["scanned_files"] == ["SKILL.md"]
-    assert report["skipped_files"] == [
-        {"path": "LICENSE", "reason": "unsupported"},
-        {"path": "assets/private.png", "reason": "unsupported"},
-    ]
+    skipped = [{"path": "LICENSE", "reason": "unsupported"},
+               {"path": "assets/private.png", "reason": "unsupported"}]
+    assert report["skipped_files"] == skipped
+    assert report["copied_unchecked"] == skipped
+    assert "2 files copied without being checked: 2 unsupported" in response["warnings"]
 
 
-def test_existing_placeholders_are_preserved_and_defined_without_key_collisions(tmp_path):
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="needs POSIX symlinks")
+def test_symlinks_are_never_copied(tmp_path):
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"\x89PNG\x00secret")
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": "A safe skill.\n"})
+    (skill / "logo.png").symlink_to(outside)
+    output = tmp_path / "result"
+
+    response = generalize_skill(skill, output)
+
+    assert not (output / "generalized-skill/logo.png").exists()
+    assert response["counts"]["files_copied_unchecked"] == 0
+
+
+def test_too_large_supporting_file_is_copied_unchanged_even_when_output_grows(tmp_path):
+    skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": "contact: a@b.co\n",
+        "references/big.md": "x" * 20 + "\n",
+    })
+    output = tmp_path / "result"
+
+    response = generalize_skill(skill, output, max_file_bytes=18)
+
+    assert response["status"] == "ok"
+    assert (output / "generalized-skill/references/big.md").read_text(encoding="utf-8") == (
+        "x" * 20 + "\n")
+    report = read_json(output / "findings.json")
+    assert report["copied_unchecked"] == [{"path": "references/big.md", "reason": "too_large"}]
+    assert "1 files copied without being checked: 1 too_large" in response["warnings"]
+
+
+def test_no_skill_md_is_an_error_and_writes_nothing(tmp_path):
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "notes.md").write_text("Contact user@company.ca\n", encoding="utf-8")
+    output = tmp_path / "result"
+
+    response = generalize_skill(skill, output)
+
+    assert response["status"] == "error"
+    assert "no SKILL.md" in response["error"]
+    assert not output.exists()
+
+
+def test_a_file_too_large_for_personalize_makes_the_run_partial(tmp_path, monkeypatch):
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": "Contact user@company.ca\n" * 5})
+    monkeypatch.setattr(pipeline, "MAX_FILE_BYTES", 60)
+    output = tmp_path / "result"
+
+    response = generalize_skill(skill, output)
+
+    assert response["status"] == "partial"
+    assert "1 files with placeholders are over the 60 byte limit personalize can fill" in (
+        response["warnings"])
+    report = read_json(output / "findings.json")
+    assert report["validation"]["files_too_large_to_personalize"] == ["SKILL.md"]
+
+
+def test_existing_placeholders_are_kept_out_of_the_schema_without_key_collisions(tmp_path):
     skill = write_skill(tmp_path / "skill", {
         "SKILL.md": "Use {{config.contact_email}} and contact user@company.ca.\n"
     })
@@ -684,20 +795,23 @@ def test_existing_placeholders_are_preserved_and_defined_without_key_collisions(
 
     response = generalize_skill(skill, output)
     assert response["status"] == "ok"
+    assert ("1 placeholders already in the source were left as they are and are not in "
+            "the config schema") in response["warnings"]
 
     generalized = (output / "generalized-skill/SKILL.md").read_text(encoding="utf-8")
-    assert "{{config.contact_email}}" in generalized
-    assert "{{config.contact_email_2}}" in generalized
+    assert generalized == "Use {{config.contact_email}} and contact {{config.contact_email_2}}.\n"
     schema = read_json(output / "config.schema.json")
     example = read_json(output / "config.example.json")
-    assert set(schema["properties"]) == {"contact_email", "contact_email_2"}
-    assert example == {"contact_email": "", "contact_email_2": ""}
+    assert set(schema["properties"]) == {"contact_email_2"}  # the new one only
+    assert example == {"contact_email_2": ""}
+    assert read_json(output / "findings.json")["existing_placeholders"] == ["contact_email"]
 
+    # A rerun on its own output finds nothing new and declares nothing.
     rerun_output = tmp_path / "rerun"
     rerun = generalize_skill(output / "generalized-skill", rerun_output)
     assert rerun["status"] == "ok"
-    rerun_schema = read_json(rerun_output / "config.schema.json")
-    assert set(rerun_schema["properties"]) == {"contact_email", "contact_email_2"}
+    assert read_json(rerun_output / "config.schema.json")["properties"] == {}
+    assert (rerun_output / "generalized-skill/SKILL.md").read_text(encoding="utf-8") == generalized
 
 
 def test_output_scan_uses_expanded_limits_for_larger_placeholders(tmp_path):
@@ -822,3 +936,50 @@ def test_pipeline_rejects_symlink_output_and_skill_paths(tmp_path):
     result = generalize_skill(link_skill, tmp_path / "out")
     assert result["status"] == "error" and "symlink" in result["error"]
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_oversized_skill_md_is_refused_without_creating_output(tmp_path, standalone):
+    from metaskill.generalize.inventory import MAX_FILE_BYTES
+
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": "x" * (MAX_FILE_BYTES + 1)})
+    source = skill / "SKILL.md" if standalone else skill
+    output = tmp_path / "new-parent" / "result"
+    result = generalize_skill(source, output)
+    assert result["status"] == "error"
+    assert "SKILL.md" in result["error"] and "too_large" in result["error"]
+    assert not output.parent.exists()
+    assert (skill / "SKILL.md").stat().st_size == MAX_FILE_BYTES + 1
+
+
+@pytest.mark.parametrize("body", [b"bad\xffencoding", b"binary\x00content", b"x" * 33])
+def test_skipped_root_skill_md_is_refused_even_with_readable_supporting_files(tmp_path, body):
+    skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": body, "scripts/run.py": "print('hello')\n",
+    })
+    output = tmp_path / "result"
+    output.mkdir()  # refusal must leave an existing empty destination alone
+    result = generalize_skill(skill, output, max_file_bytes=32)
+    assert result["status"] == "error" and "SKILL.md" in result["error"]
+    assert list(output.iterdir()) == []
+
+
+def test_inventory_with_no_readable_supported_sources_is_refused(tmp_path):
+    skill = tmp_path / "skill"
+    (skill / "assets").mkdir(parents=True)
+    (skill / "assets/logo.png").write_bytes(b"image")
+    output = tmp_path / "result"
+    result = generalize_skill(skill, output)
+    assert result["status"] == "error" and "no readable supported source files" in result["error"]
+    assert not output.exists()
+
+
+def test_tool_does_not_report_success_for_an_oversized_skill_md(tmp_path):
+    from metaskill.generalize.inventory import MAX_FILE_BYTES
+
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": "x" * (MAX_FILE_BYTES + 1)})
+    output = tmp_path / "result"
+    result = json.loads(tools.metaskill({"operation": "generalize", "skill_path": str(skill),
+                                       "output_path": str(output)}))
+    assert result["status"] == "error" and result["success"] is False
+    assert not output.exists()

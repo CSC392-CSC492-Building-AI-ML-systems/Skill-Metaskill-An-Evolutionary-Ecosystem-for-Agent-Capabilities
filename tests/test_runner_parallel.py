@@ -80,7 +80,8 @@ def jittery(prompt, skill, workdir):
         (workdir / "report.txt").write_text("ok", encoding="utf-8")
     who = "skill" if skill else "baseline"
     return AgentRun(output=f"{prompt} by {who}", input_tokens=10, llm_calls=1, tool_calls=1,
-                    transcript=f"{prompt}\n{who}", seconds=1.0)
+                    transcript=f"{prompt}\n{who}", seconds=1.0,
+                    tool_sequence=[("terminal", f'{{"command": "echo {prompt} {who}"}}')])
 
 
 def comparable(result):
@@ -90,7 +91,8 @@ def comparable(result):
         record = t.to_dict()
         record["metrics"].pop("seconds")
         tests.append(record)
-    return tests, result.errors, result.transcripts, result.task_ids
+    return (tests, result.errors, result.produced, result.tool_sequences,
+            result.task_ids)
 
 
 TASKS = [task("a"), task("b", checks=[file_check("missing.txt")]), task("c")]

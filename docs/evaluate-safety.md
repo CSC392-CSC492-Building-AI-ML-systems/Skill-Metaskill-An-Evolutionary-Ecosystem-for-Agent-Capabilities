@@ -266,7 +266,7 @@ Backend and unit tests in section 8 remain implementation tests. Reuse shared fi
 - The LLM tier sometimes fails to produce a valid answer, because `ctx.llm` cannot make the provider enforce Cisco's schema. With the adapter's retry, 2 of 25 scans failed on `gpt-5.4-nano`, both on large skills; they fall back to static with status `partial`.
 - The confirmation check in 3.2 is a heuristic. A confirmation step written far from the command, or phrased unusually, will be missed and reported as a finding.
 - The warning check in 3.2 is also a heuristic. An unusually phrased sentence can be misread as a warning and skipped. Skipped matches are listed in `detail`, and the `deep` review re-checks them; at `static` they stay skipped.
-- We read instructions, not behaviour. A skill that fetches its real instructions at run time looks clean.
+- We read instructions, not behaviour. A skill that fetches its real instructions at run time looks clean. When tasks run, the tool call audit ([evaluate/tool_audit.md](evaluate/tool_audit.md)) reports what the agent tried in the sandbox, such as that fetch; it is report only and does not change the safety score.
 - Cisco's published accuracy does not cover our careless categories; only our own validation set does, and it is small.
 
 ## 10. Open questions

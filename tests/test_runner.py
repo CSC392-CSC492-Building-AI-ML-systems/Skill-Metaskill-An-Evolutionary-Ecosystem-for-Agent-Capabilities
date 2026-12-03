@@ -189,16 +189,118 @@ def test_runner_results_feed_the_efficiency_scorer(skill, run_dir):
 def with_transcript(prompt, skill, workdir):
     run = writes_report_with_skill(prompt, skill, workdir)
     run.transcript = "read SKILL.md\nwrite report.txt" if skill else "gave up"
+    run.tool_sequence = ([("read_file", '{"path": "/tmp/skill/SKILL.md"}'),
+                          ("write_file", '{"path": "/work/report.txt", "content": "ok"}')]
+                         if skill else [("terminal", '{"command": "ls"}')])
     return run
 
 
-def test_runner_keeps_planned_tasks_and_with_skill_transcripts(skill, run_dir):
+def test_runner_keeps_planned_tasks_and_with_skill_files_and_tool_calls(skill, run_dir):
+    from metaskill.evaluate.trace import TEXT, ProducedFile
+
     result = run_tasks(skill, [task("a"), task("b")], FakeAgent(with_transcript),
                        config=config(runs=2), run_dir=run_dir)
     assert result.task_ids == ["a", "b"]
-    # Only with_skill runs, keyed by (task_id, run); baseline transcripts stay in the logs.
-    assert result.transcripts == {(t, n): "read SKILL.md\nwrite report.txt"
-                                  for t in ("a", "b") for n in (1, 2)}
+    # Only with_skill runs, keyed by (task_id, run); the baseline's stay in its logs.
+    keys = {(t, n) for t in ("a", "b") for n in (1, 2)}
+    assert set(result.produced) == set(result.tool_sequences) == keys
+    assert all(files == {"report.txt": ProducedFile(TEXT, "ok")}
+               for files in result.produced.values())
+    # Each call's name and the files it names, relative to the run's folder (/work); not
+    # what it wrote, so nothing a call carried is kept.
+    assert all(calls == ["read_file", "path:/tmp/skill/SKILL.md", "write_file", "path:report.txt"]
+               for calls in result.tool_sequences.values())
+
+
+def test_robustness_weighs_the_work_more_than_the_wording(skill, run_dir):
+    """MET-74: identical readouts worded differently are nearly consistent; differing
+    readouts worded the same are less so, so wording does not hide real inconsistency. The
+    reply still counts (robustness_version 3): the readout is what the checks grade, so on
+    its own any two passing runs would agree on it."""
+    counter = iter(range(1000))
+
+    def identical(prompt, skill, workdir):
+        (workdir / "readout.json").write_text('{"lift": 0.0163}', encoding="utf-8")
+        return AgentRun(output="The readout is written.", tool_calls=2,
+                        tool_sequence=[("write_file", '{"path": "readout.json"}')])
+
+    def same_work(prompt, skill, workdir):
+        n = next(counter)
+        (workdir / "readout.json").write_text('{"lift": 0.0163}', encoding="utf-8")
+        return AgentRun(output=f"Reply number {n}, phrased in its own way {n * 7}.",
+                        tool_calls=2, tool_sequence=[("write_file", '{"path": "readout.json"}')])
+
+    def varying_work(prompt, skill, workdir):
+        n = next(counter)
+        # Values further apart than robustness.NUMBER_TOLERANCE: 0.0, 0.1, 0.2 ...
+        (workdir / "readout.json").write_text(f'{{"lift": {n / 10}}}', encoding="utf-8")
+        return AgentRun(output="The readout is written.", tool_calls=2,
+                        tool_sequence=[("write_file", '{"path": "readout.json"}')])
+
+    scores = {}
+    for name, act in (("identical", identical), ("same", same_work),
+                      ("varying", varying_work)):
+        result = run_tasks(skill, [task("a", checks=[file_check("readout.json")])],
+                           FakeAgent(act), config=config(runs=3), run_dir=run_dir / name)
+        scores[name] = robustness.score_from_runner(result, config(runs=3)).value
+    assert scores["identical"] == 1.0
+    assert scores["varying"] < scores["same"] < 1.0
+    assert scores["varying"] <= 0.875  # output 1/2: every pair's readout differs
+
+
+def test_produced_files_are_a_diff_against_the_fixtures_and_stay_out_of_the_report(
+        skill, run_dir, tmp_path):
+    from metaskill.evaluate.trace import DELETED, JSON, TEXT, ProducedFile
+
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "input.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    (data / "notes.txt").write_text("keep\n", encoding="utf-8")
+    (data / "old.txt").write_text("remove me\n", encoding="utf-8")
+    secret = "a secret value the run wrote"
+
+    def act(prompt, skill, workdir):
+        if skill is not None:
+            (workdir / "readout.json").write_text('{"b": 2,\n "a": 1}', encoding="utf-8")
+            (workdir / "notes.txt").write_text(f"keep\n  {secret}  \n", encoding="utf-8")
+            (workdir / "old.txt").unlink()
+            (workdir / "__pycache__").mkdir()
+            (workdir / "__pycache__" / "x.cpython-312.pyc").write_bytes(b"\0volatile")
+        return AgentRun(output="done", tool_sequence=[("write_file", f'{{"c": "{secret}"}}')])
+
+    fixtures = [data / "input.csv", data / "notes.txt", data / "old.txt"]
+    result = run_tasks(skill, [task("a", checks=[output_check("done")], fixtures=fixtures)],
+                       FakeAgent(act), config=config(runs=1), run_dir=run_dir)
+    assert result.produced == {("a", 1): {
+        "notes.txt": ProducedFile(TEXT, f"keep\n{secret}"),   # changed: stripped lines
+        "old.txt": ProducedFile(DELETED, ""),                 # a fixture it removed
+        "readout.json": ProducedFile(JSON, '{"a":1,"b":2}'),   # sorted, compact
+    }}  # input.csv is unchanged; the cache is not the run's work
+    # In memory only: neither the files nor the tool calls reach the report or the logs.
+    record = json.dumps([t.to_dict() for t in result.tests])
+    assert secret not in record
+    assert not any(secret in p.read_text(encoding="utf-8") for p in run_dir.rglob("*.txt"))
+
+
+def test_a_baseline_run_and_a_failed_agent_record_nothing_for_robustness(skill, run_dir):
+    def act(prompt, skill, workdir):
+        raise RuntimeError("the session crashed")
+
+    result = run_tasks(skill, [task("a")], FakeAgent(act), config=config(runs=1),
+                       run_dir=run_dir)
+    assert [t.passed for t in result.tests] == [False, False]
+    assert result.produced == {} and result.tool_sequences == {}
+
+
+def test_files_that_cannot_be_read_leave_the_verdict_alone(skill, run_dir, monkeypatch):
+    def broken(workdir, fixtures):
+        raise PermissionError("unreadable")
+
+    monkeypatch.setattr(runner, "produced_files", broken)
+    result = run_tasks(skill, [task("a")], FakeAgent(writes_report_with_skill),
+                       config=config(runs=1), run_dir=run_dir)
+    assert [t.passed for t in result.tests] == [True, False]  # with the skill, then without
+    assert result.produced == {}  # robustness compares the replies instead
 
 
 def test_runner_results_feed_the_robustness_scorer(skill, run_dir):
@@ -207,7 +309,8 @@ def test_runner_results_feed_the_robustness_scorer(skill, run_dir):
                        config=config(runs=3), run_dir=run_dir)
     dimension = robustness.score_from_runner(result, config(runs=3))
     assert dimension.status is Status.OK and dimension.value == 1.0
-    assert "from transcripts" in dimension.detail
+    assert "(from produced files and replies)" in dimension.detail
+    assert "(from tool calls)" in dimension.detail
     assert "baseline outcome agreement 1.00" in dimension.detail  # context only
     # Evaluate's entry point (score_runs) scores the same runner result.
     assert robustness.score_runs(skill, config(runs=3), result) == dimension
@@ -817,6 +920,9 @@ def test_output_that_stops_the_judge_fails_the_run_and_quality_is_scored(
     assert len(with_skill) == 2
     assert all(not t.passed and t.score == 0.0 and reason in t.reason for t in with_skill)
     assert quality_of(result).status is Status.OK and quality_of(result).value is not None
+    # Still results, so robustness compares what they wrote, not just their replies.
+    assert set(result.produced) == {("write-report", 1), ("write-report", 2)}
+    assert all("report.txt" in files for files in result.produced.values())
 
 
 def test_an_unusable_reply_fails_a_baseline_run_the_same_way(skill, run_dir):
@@ -855,7 +961,7 @@ def test_a_refusal_with_no_judged_baseline_is_an_error(skill, run_dir):
     assert [t.variant for t in result.tests] == [Variant.BASELINE] * 2
     assert [e.split(":")[0] for e in result.errors] == [
         "write-report with_skill r1", "write-report with_skill r2"]
-    assert result.transcripts == {}
+    assert result.produced == {} and result.tool_sequences == {}
 
 
 def test_a_provider_outage_is_still_an_error(skill, run_dir, monkeypatch):

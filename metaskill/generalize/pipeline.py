@@ -4,14 +4,20 @@ It inventories the skill, runs the regex layer and any extra detectors from add-
 plugins (extras.py), replaces every value marked replace (and every review finding a
 decisions file approves) with a {{config.<key>}} placeholder, and writes:
 
-    <output>/generalized-skill/    the inventoried files, with placeholders
-    <output>/config.schema.json    one required field per placeholder
+    <output>/generalized-skill/    the skill's files, with placeholders in the scanned ones
+    <output>/config.schema.json    one required field per new placeholder
     <output>/config.example.json   the same fields, blank
     <output>/findings.json         every finding by location and rule, never a value
 
-Review findings stay unchanged unless approved. The source is never modified, files
-the inventory skipped are not copied, and the output is staged beside its destination
-and moved into place only once complete.
+Review findings stay unchanged unless approved. The source is never modified. A skill
+without a readable root SKILL.md (missing, over the size limit, binary, or not UTF-8) or
+with no readable supported source files is refused with no output written. Other files the
+inventory could not scan (images, a LICENSE, supporting files over the size limit) are
+copied unchanged, since the skill may need them, and listed as copied without being
+checked; symlinks and unreadable files are not copied. Placeholders already in the source
+are left as they are and kept out of the config schema, as personalize expects (design.md
+section 4). The output is staged beside its destination and moved into place only once
+complete.
 
 The written skill is rescanned by the regex layer to check what is left. Extra
 detectors run once, on the source: they are slow, and a rerun on the output would
@@ -38,18 +44,31 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from ..links import is_link
+from ..links import is_link, through_link
 from . import extras
 from .classify import Classifier, classify
-from .config import PLACEHOLDER_PATTERN, ConfigField, assign_config_fields, build_config_template
-from .detect import Action, Category, Finding, ScanResult, detect_file, detect_file_with_claims
-from .inventory import MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES, InventoryError, load_inventory
+from .config import PLACEHOLDER_PATTERN, assign_config_fields, build_config_template
+from .detect import Action, Finding, ScanResult, detect_file, detect_file_with_claims
+from .inventory import (
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    MAX_TOTAL_BYTES,
+    InventoryError,
+    SkippedFile,
+    SkipReason,
+    load_inventory,
+)
 from .transform import replace_spans
 
 TEMPLATE_DIR = "generalized-skill"
 SCHEMA_FILE = "config.schema.json"
 EXAMPLE_FILE = "config.example.json"
 REPORT_FILE = "findings.json"
+SKILL_FILE = "SKILL.md"
+# Skipped files that are copied unchanged. A link is never followed, and an unreadable
+# file cannot be copied.
+COPIED_UNCHECKED = frozenset({SkipReason.UNSUPPORTED, SkipReason.TOO_LARGE,
+                              SkipReason.BINARY, SkipReason.NOT_UTF8})
 
 ADDON_INSTALL = (
     "hermes plugins install CSC392-CSC492-Building-AI-ML-systems/"
@@ -248,12 +267,56 @@ def _copy_inventory(root: Path, files, destination: Path, texts: dict[str, str])
         os.chmod(target, stat.S_IMODE(mode) & 0o777)
 
 
+def _copy_unchecked(root: Path, skipped: list[SkippedFile],
+                    destination: Path) -> list[SkippedFile]:
+    """Copy each skipped regular file unchanged; return the ones copied. A file reached
+    through a link, or that is no longer a regular file, is left out."""
+    copied = []
+    for item in skipped:
+        if item.reason not in COPIED_UNCHECKED:
+            continue
+        source = root.joinpath(*Path(item.path).parts)
+        try:
+            mode = source.lstat().st_mode
+            if through_link(root, source) or not stat.S_ISREG(mode):
+                continue
+            data = source.read_bytes()
+        except OSError:
+            continue
+        target = destination.joinpath(*Path(item.path).parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        os.chmod(target, stat.S_IMODE(mode) & 0o777)
+        copied.append(item)
+    return copied
+
+
+def _unchecked_warning(copied: list[SkippedFile]) -> str:
+    reasons = Counter(item.reason.value for item in copied)
+    return (f"{len(copied)} files copied without being checked: "
+            + ", ".join(f"{n} {r}" for r, n in sorted(reasons.items())))
+
+
 # --- the pipeline ------------------------------------------------------------------
 
 def _generalize(source: Path, output: Path, classifier: Classifier | None,
                 decisions_path: str | Path | None, limits: dict[str, int]) -> dict:
     resolved, output = _check_paths(source, output)
     inventory = load_inventory(resolved, **limits)
+    # Refuse before detectors or staging: a skipped or missing entry point cannot yield a
+    # usable skill, even when supporting files remain in the inventory.
+    skipped_skill = next((item for item in inventory.skipped
+                          if item.path.casefold() == "skill.md"), None)
+    if skipped_skill is not None:
+        raise GeneralizeError(
+            f"SKILL.md was not included in the source inventory ({skipped_skill.reason.value}); "
+            "no output was written")
+    if not inventory.files:
+        raise GeneralizeError("no readable supported source files to generalize; no output was written")
+    main_file = resolved.name if resolved.is_file() else SKILL_FILE
+    if main_file.casefold() != SKILL_FILE.casefold() or not any(
+            item.path.casefold() == SKILL_FILE.casefold() for item in inventory.files):
+        raise GeneralizeError(f"{source}: no {SKILL_FILE} to generalize")
 
     findings: list[Finding] = []
     claimed: dict[str, list[Span]] = {}
@@ -290,11 +353,11 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
         (f, texts[f.file][f.start:f.end]) for f in findings
         if f.action is Action.REPLACE or decisions.get(f.id) == "approve"]
 
-    # Placeholders already in the source are kept and defined, and new keys avoid them.
+    # Placeholders already in the source may be documentation or another tool's syntax:
+    # they are left as they are and out of the schema, so personalize leaves them
+    # unchanged too (design.md section 4), and new keys avoid them.
     existing_keys = {k for text in texts.values() for k in PLACEHOLDER_PATTERN.findall(text)}
-    new_fields, keys = assign_config_fields(selected, reserved_names=existing_keys)
-    fields = {k: ConfigField(k, Category.CONFIGURATION, False) for k in sorted(existing_keys)}
-    fields.update(new_fields)
+    fields, keys = assign_config_fields(selected, reserved_names=existing_keys)
     schema, example = build_config_template(fields)
 
     replacements: dict[str, list[Replacement]] = {}
@@ -333,10 +396,12 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
         skill_dir = stage / TEMPLATE_DIR
         skill_dir.mkdir()
         _copy_inventory(inventory.root, inventory.files, skill_dir, transformed)
-
+        # Rescan generated files before copying unchecked supporting files, so a skipped
+        # supporting file cannot be pulled into the rescan by expanded output limits.
         residual = _rescan(skill_dir, transformed, limits)
+        copied = _copy_unchecked(inventory.root, inventory.skipped, skill_dir)
         placeholders = {k for item in residual.files for k in PLACEHOLDER_PATTERN.findall(item.text)}
-        if placeholders - set(fields):
+        if placeholders - set(fields) - existing_keys:
             raise GeneralizeError("output contains a placeholder without a config field")
 
         residual_rows, unexpected = [], 0
@@ -362,11 +427,22 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
                     remaining.append({"id": f.id, "file": path, "category": f.category.value,
                                       "line": text.count("\n", 0, start) + 1})
 
+        # What personalize could not fill: it copies a file over its size limit unchanged,
+        # and refuses a template over its file or total limits.
+        too_large = sorted(path for path, text in transformed.items()
+                           if len(text.encode("utf-8")) > MAX_FILE_BYTES
+                           and any(k in fields for k in PLACEHOLDER_PATTERN.findall(text)))
+        bundle = [p for p in skill_dir.rglob("*") if p.is_file()]
+        over_bundle = (len(bundle) > MAX_FILES
+                       or sum(p.stat().st_size for p in bundle) > MAX_TOTAL_BYTES)
+
         report = {
             "version": 1,
             "detectors": detectors,
             "scanned_files": [item.path for item in inventory.files],
             "skipped_files": [item.to_dict() for item in inventory.skipped],
+            "copied_unchecked": [item.to_dict() for item in copied],
+            "existing_placeholders": sorted(existing_keys),
             "findings": rows,
             "unresolved_review_findings": unresolved,
             "residual_findings": residual_rows,
@@ -380,6 +456,8 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
                 "residual_detection_ran": True,
                 "residual_count": len(residual.findings),
                 "unexpected_residual_count": unexpected,
+                "files_too_large_to_personalize": too_large,
+                "template_over_personalize_limits": over_bundle,
             },
         }
         _write_json(stage / SCHEMA_FILE, schema)
@@ -396,23 +474,37 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
         raise
 
     skipped = sum(1 for row in rows if row["status"] == "skipped")
+    if copied:
+        warnings.append(_unchecked_warning(copied))
+    if existing_keys:
+        warnings.append(f"{len(existing_keys)} placeholders already in the source were left as "
+                        "they are and are not in the config schema")
+    if too_large:
+        warnings.append(f"{len(too_large)} files with placeholders are over the "
+                        f"{MAX_FILE_BYTES} byte limit personalize can fill")
+    if over_bundle:
+        warnings.append(f"the template is over personalize's limit of {MAX_FILES} files or "
+                        f"{MAX_TOTAL_BYTES} bytes")
     if unresolved:
         warnings.append(f"{len(unresolved)} findings left for review are unchanged in the template")
     if unexpected:
         warnings.append(f"{unexpected} findings after generalization were not expected")
     if remaining:
         warnings.append(f"{len(remaining)} copies of approved values remain in the output")
-    partial = bool(unresolved or unexpected or remaining or incomplete)
+    partial = bool(unresolved or unexpected or remaining or incomplete or too_large
+                   or over_bundle)
 
     result = {
         "status": "partial" if partial else "ok",
-        "message": _message(partial, unresolved, incomplete),
+        "message": _message(partial, unresolved, incomplete,
+                            bool(too_large or over_bundle)),
         "detectors": detectors,
         "artifacts": [str(output / name)
                       for name in (TEMPLATE_DIR, SCHEMA_FILE, EXAMPLE_FILE, REPORT_FILE)],
         "counts": {
             "files_scanned": len(inventory.files),
             "files_skipped": len(inventory.skipped),
+            "files_copied_unchecked": len(copied),
             "findings": len(findings),
             "by_action": dict(sorted(Counter(f.action.value for f in findings).items())),
             "by_category": dict(sorted(Counter(f.category.value for f in findings).items())),
@@ -443,7 +535,8 @@ def _rescan(skill_dir: Path, transformed: dict[str, str], limits: dict[str, int]
     return ScanResult(inventory.root, inventory.files, inventory.skipped, findings)
 
 
-def _message(partial: bool, unresolved: list, incomplete: bool) -> str:
+def _message(partial: bool, unresolved: list, incomplete: bool,
+             over_limits: bool) -> str:
     if not partial:
         return ("The skill was generalized: values were replaced with placeholders and "
                 "nothing is left for review.")
@@ -451,7 +544,11 @@ def _message(partial: bool, unresolved: list, incomplete: bool) -> str:
     if unresolved:
         parts.append(f"{len(unresolved)} findings left for review are still in it unchanged; "
                      "they are listed by file and line in unresolved and findings.json. Tell "
-                     "the user, and do not say the skill was fully generalized.")
+                     "the user, and do not say the skill was fully generalized. To replace "
+                     "or keep them, the user decides each one and generalize is run again "
+                     "with decisions_path (see the metaskill guide).")
+    if over_limits:
+        parts.append("Some of the output is over the limits personalize can fill; see warnings.")
     if incomplete:
         parts.append("An extra detector did not finish, so some files were not checked by it.")
     return " ".join(parts)

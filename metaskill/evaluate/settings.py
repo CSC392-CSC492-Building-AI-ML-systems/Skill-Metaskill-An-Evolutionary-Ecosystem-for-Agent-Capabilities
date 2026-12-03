@@ -68,7 +68,8 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("judge_model", "text", "model of the LLM judge"),
     Setting("judge_provider", "text", "provider of the LLM judge"),
     Setting("judge_retries", "int",
-            f"times an unusable judge reply is asked again, 0 to {MAX_JUDGE_RETRIES}", False,
+            f"times a judge reply is asked again (unusable, or an LLM check's quote not "
+            f"in the output), shared per call, 0 to {MAX_JUDGE_RETRIES}", False,
             (0, 1, 2, 3)),
     Setting("judge_max_chars", "int",
             "characters of a skill the judge is sent, 1 or more"),
@@ -87,6 +88,11 @@ BY_NAME = {s.name: s for s in SETTINGS}
 VALUE_NOTES: dict[tuple[str, Any], str] = {
     ("runs_per_task", 1): "skips Robustness, which compares at least two runs of a task",
 }
+# A value the menu marks "(recommended)" though it is not the default. 5 runs per task cut
+# Robustness's spread between identical evaluations by 33% (SD 0.006 to 0.004 with Opus,
+# robustness_version 3; MET-74), at 67% more task runs, so 3 stays the default and 5 is the
+# choice for skills that rank close.
+RECOMMENDED: dict[str, Any] = {"runs_per_task": 5}
 # The menu's groups (value, label, settings). Hermes numbers a picker's rows 1 to 9 only, and
 # adds an "Other" row of its own, so no list the menu shows may hold more than
 # MAX_MENU_OPTIONS; the settings are split so that every one fits.
@@ -452,8 +458,9 @@ def menu(ask: Ask, path: Path | None = None) -> str | None:
         current = saved.get(item.name, base[item.name])
         options = [{"value": DEFAULT,
                     "label": f"Default ({_value_label(item, base[item.name])})"}]
-        options += [{"value": str(v), "label": _value_label(item, v) + (" (current)"
-                                                                         if v == current else "")}
+        options += [{"value": str(v), "label": _value_label(item, v)
+                     + (" (recommended)" if RECOMMENDED.get(item.name) == v else "")
+                     + (" (current)" if v == current else "")}
                     for v in item.suggestions]
         if item.kind != "choice" and item.kind != "bool":
             options.append({"value": CUSTOM, "label": "Custom value"})

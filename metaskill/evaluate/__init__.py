@@ -41,8 +41,8 @@ from pathlib import Path
 from typing import Any
 
 from .judge import (
-    JUDGE_TASK, MAX_REASON_CHARS, Judge, JudgeCallFailed, JudgeError, JudgeUnavailable,
-    TokenUsage, clean)
+    CHECK_PROMPT_VERSION, JUDGE_TASK, MAX_REASON_CHARS, Judge, JudgeCallFailed, JudgeError,
+    JudgeUnavailable, TokenUsage, clean)
 from .models import (
     NO_TASKS,
     ConfigError,
@@ -62,6 +62,7 @@ from .backoff import BackedOffLlm, Backoff
 from .runner import MEASURE, RunnerResult, report_dir, run_tasks, timestamp
 from .tasks import TaskError, load_tasks
 from .threads import submit
+from .tool_audit import audit as audit_tool_calls
 
 _log = logging.getLogger(__name__)
 
@@ -426,6 +427,14 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
     meta.plan_id = plan_id
     meta.settings = settings.differences(config, sources)
     meta.settings_override = settings_mode == "override"
+    # Which runtime ran the tasks (sandbox.Runtime): gVisor or not changes what a run can
+    # reach and what the tool call audit sees. Only when a task ran, from a sandbox that says.
+    runtime = getattr(sandbox, "runtime", None)
+    if any(r.tests for r in results) and callable(runtime):
+        try:
+            meta.sandbox_runtime = runtime().label
+        except Exception:
+            pass
     # to_meta gives the model asked for; this field says which models actually judged
     # (models.md): the judge of the task runs' LLM checks, of any dimension that built its
     # own judge (the deep safety tier, through DimensionScore.judge_*), and the run's shared
@@ -439,6 +448,8 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
         meta.judge_usage = asdict(judge_usage)
     if agent is not None:  # the model(s) the sessions actually ran on
         meta.agent_model = ", ".join(sorted(getattr(agent, "models_used", ())))
+    if tasks is not None:  # their LLM checks, if any, were judged this way
+        meta.check_prompt_version = CHECK_PROMPT_VERSION
     artifacts = _write(Report(meta, [e.result for e in ranking.entries]), ranking, run_dir)
     response = {
         "artifacts": artifacts,
@@ -696,6 +707,8 @@ def _result(skill: Skill, config: EvaluationConfig, llm: Any, tasks: list | None
         findings=[f for score in found.values() for f in score.findings],
         local_warnings=safety.local_warnings(skill),
         retries=runs.retries if runs else [],
+        tool_audit=(audit_tool_calls(runs.actions, runs.actions_cut, runs.syscalls,
+                                     runs.syscalls_cut) if runs else None),
     ), runs, [(s.judge_model, s.judge_usage) for s in found.values() if s.judge_usage]
 
 

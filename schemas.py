@@ -23,16 +23,18 @@ METASKILL = {
             },
             "skill_path": {
                 "type": "string",
-                "description": "Skill directory or SKILL.md path, not a name. Comma list for rank.",
+                "description": "Skill dir or SKILL.md path, not a name. Comma list for rank.",
             },
             "config_path": {
                 "type": "string",
-                "description": "JSON config file. Required for personalize.",
+                "description": "JSON. Required for personalize.",
             },
             # Self-explanatory names, and the schema is sent every turn: their guidance,
-            # including that tasks_path costs model calls, is in skills/guide/SKILL.md.
+            # including that tasks_path costs model calls and how decisions_path (generalize
+            # only) is written, is in skills/guide/SKILL.md.
             "output_path": {"type": "string"},
             "tasks_path": {"type": "string"},
+            "decisions_path": {"type": "string"},
         },
         "required": ["operation"],
     },
