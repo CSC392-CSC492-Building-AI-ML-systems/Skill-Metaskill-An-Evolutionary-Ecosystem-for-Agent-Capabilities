@@ -205,6 +205,15 @@ def test_a_model_or_code_candidate_lists_every_place(tmp_path):
     assert bucket["source"] == "code" and bucket["places"] == ["SKILL.md:3", "SKILL.md:4"]
 
 
+def test_places_are_whole_values_not_parts_of_longer_words():
+    sources = {"SKILL.md": "Report totals in NOK.\nNOKIA phones are excluded.\nNOK again.\n",
+               "notes.md": "Mail priya@quillonbio.com.\n"}
+    assert separation.places_of(sources, "NOK") == ["SKILL.md:1", "SKILL.md:3"]
+    assert separation.places_of(sources, "priya@quillonbio.com") == ["notes.md:1"]
+    assert separation.where(sources, "NOK") == "SKILL.md:1"
+    assert separation.places_of(sources, "") == []
+
+
 def test_one_value_spelt_two_ways_is_one_candidate(tmp_path):
     # The sentence's full stop is not part of the bucket, whether the model or code reads it.
     line = "Archive each run in s3://cobaltri-reports-prod."

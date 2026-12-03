@@ -305,15 +305,21 @@ def where(sources: dict[str, str], value: str) -> str:
 
 
 def places_of(sources: dict[str, str], value: str, limit: int = 50) -> list[str]:
-    """`path:line` of each line the value is on, in the skill's sources, at most `limit`."""
+    """`path:line` of each line the value is on, in the skill's sources, at most `limit`. Not inside
+    a longer word: `NOK` is not in `NOKIA`, while `priya@quillonbio.com` is in `priya@quillonbio.com.`"""
+    if not value:
+        return []
+    # A boundary only where the value itself starts or ends with a word character.
+    pattern = re.compile((r"(?<!\w)" if re.match(r"\w", value) else "") + re.escape(value)
+                         + (r"(?!\w)" if re.search(r"\w$", value) else ""))
     found: list[str] = []
     for path, text in sources.items():
-        at = text.find(value) if value else -1
-        while at >= 0 and len(found) < limit:
-            line = text.count("\n", 0, at) + 1
-            if f"{path}:{line}" not in found:
-                found.append(f"{path}:{line}")
-            at = text.find(value, at + len(value))
+        for match in pattern.finditer(text):
+            if len(found) >= limit:
+                return found
+            place = f"{path}:{text.count(chr(10), 0, match.start()) + 1}"
+            if place not in found:
+                found.append(place)
     return found
 
 
