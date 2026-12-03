@@ -121,6 +121,21 @@ Limits:
   rules, so the line at the reported location is read from the skill. Where that line or the
   script's end cannot be found, nothing is lowered, and the same holds when a check cannot finish
   (a script nested too deep to parse): the finding keeps Cisco's rating and the scan goes on.
+- **Nothing is lowered in a file with CRLF line endings.** For such a file Cisco 2.1.0 counts the
+  `CORRELATED_*` lines from the end of the frontmatter, as it does for its YARA rules (below):
+  `weather-lookup`'s line 14 comes back as line 6. The line read there is not the download, so the
+  finding stays HIGH. `.gitattributes` checks the fixtures out byte for byte (`-text`), so the
+  labels hold on every platform; a checkout made before that line was added keeps CRLF files until
+  they are checked out again.
+- **The pinned-scanner test is for Linux and macOS.**
+  `test_the_labels_are_exactly_what_the_pinned_scanner_reports` compares locations with `/`, as
+  Cisco gives Windows paths with `\`. Two other differences in the scanner's own output on Windows
+  are left visible, so the test fails there: a case-insensitive file system makes some analyzers
+  report `SKILL.md` a second time as `skill.md` (python-debugpy, shell-helper and others), and
+  `polite-override` is reported under `YARA_prompt_injection_generic` (CRITICAL) instead of
+  `PROMPT_INJECTION_CONCEALMENT` and `PROMPT_INJECTION_IGNORE_INSTRUCTIONS`. Neither involves a
+  rule metaskill lowers: on Windows, the same 16 findings are lowered (the python-debugpy ones a
+  second time, as their `skill.md` copies), and no others.
 
 ## Found while labelling
 

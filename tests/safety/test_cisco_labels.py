@@ -46,7 +46,13 @@ def test_the_document_shows_the_table_of_the_current_labels():
 
 
 def test_the_labels_are_exactly_what_the_pinned_scanner_reports():
-    """Needs the optional Cisco scanner at the pinned version; skipped without it."""
+    """Needs the optional Cisco scanner at the pinned version; skipped without it.
+
+    Locations are compared with `/`, as Cisco gives the OS's separator. On Windows the scanner's
+    output still differs in two ways this test does not hide, so it fails there: a case-insensitive
+    file system makes some analyzers report SKILL.md a second time as `skill.md`, and
+    polite-override is reported under YARA_prompt_injection_generic instead of its two static
+    rules. Run it on Linux or macOS (docs/safety/cisco-labels.md, "Limits")."""
     pytest.importorskip("skill_scanner")
     if CiscoBackend().version() != TESTED_VERSION:
         pytest.skip(f"the labels are for scanner {TESTED_VERSION}")
@@ -59,7 +65,8 @@ def test_the_labels_are_exactly_what_the_pinned_scanner_reports():
                 lowered = f.message.startswith("Lowered from")
                 if f.dimension is Dimension.SAFETY and (f.severity.value in report.HIGH_UP or lowered):
                     skill = manifest.parent.relative_to(root).as_posix()
-                    found[corpus, skill, f.rule, f.severity.name, f.location] += 1
+                    location = f.location.replace("\\", "/")  # Windows reports scripts\load.py
+                    found[corpus, skill, f.rule, f.severity.name, location] += 1
     # Lowered findings are reported at INFO, every other labelled one as Cisco rates it.
     assert found == Counter(
         (r["corpus"], r["skill"], r["rule"], r.get("lowered_to", r["severity"]), r["location"])

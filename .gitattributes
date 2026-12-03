@@ -1,2 +1,5 @@
 # Fixtures are pinned by SHA-256, so check them out byte for byte (no CRLF conversion).
 tests/fixtures/** -text
+# Cisco reports wrong line numbers for CRLF files, so the labels in tests/safety/cisco_labels.json
+# hold only for these files as committed (docs/safety/cisco-labels.md, "Limits").
+tests/safety/fixtures/** -text
