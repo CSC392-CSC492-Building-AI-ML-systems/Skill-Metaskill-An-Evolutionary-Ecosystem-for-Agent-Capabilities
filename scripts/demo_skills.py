@@ -31,9 +31,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
+REPO = Path(__file__).resolve().parent.parent
+PREVIOUS_MODEL = REPO / ".previous-model"  # written by setup.sh when it switched the model
+RECOMMENDED_MODEL = "gpt-6-luna"
 MARKER = ".metaskill-demo"
 FOLDER = "metaskill-demo"
 COMPANY = "larkspur-demo-outfitters.com"
@@ -493,8 +497,50 @@ def remove(assume_yes: bool) -> int:
                 continue
         shutil.rmtree(path) if path.is_dir() else path.unlink()
         print(f"Removed {path}.")
+    _restore_model(assume_yes)
     print("If you changed any settings, type /metaskill settings reset in Hermes.")
     return 0
+
+
+def _hermes(*args: str) -> str | None:
+    """Run the hermes command and return its last line of output, or None if it failed."""
+    found = shutil.which("hermes")
+    if not found:
+        return None
+    try:
+        done = subprocess.run([found, *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    lines = done.stdout.strip().splitlines()
+    return lines[-1].strip() if lines else ""
+
+
+def _restore_model(assume_yes: bool) -> None:
+    """Offer to undo setup.sh's switch to the recommended model, if it made one and Hermes is
+    still on it: a model chosen since is the reader's own and is left alone."""
+    if not PREVIOUS_MODEL.is_file():
+        return
+    before = PREVIOUS_MODEL.read_text(encoding="utf-8").strip()
+    command = f"hermes config set model.default {before}"
+    now = _hermes("config", "get", "model.default")
+    if not before or now is None or now != RECOMMENDED_MODEL:
+        if before and now is None:
+            print(f"setup.sh switched Hermes from {before} to {RECOMMENDED_MODEL}. To switch back: {command}")
+        PREVIOUS_MODEL.unlink()
+        return
+    if not assume_yes:
+        answer = input(f"setup.sh switched Hermes' model from {before} to {now}. Switch back? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            print(f"Kept {now}. To switch back later: {command}")
+            PREVIOUS_MODEL.unlink()
+            return
+    if _hermes("config", "set", "model.default", before) is None:
+        print(f"Could not switch back. Run: {command}")
+        return
+    PREVIOUS_MODEL.unlink()
+    print(f"Switched Hermes' model back to {before}.")
 
 
 def main(argv: list[str]) -> int:

@@ -12,6 +12,7 @@ MIN_HERMES=0.22.5
 INSTALLER=https://hermes-agent.nousresearch.com/install.sh
 CISCO="CSC392-CSC492-Building-AI-ML-systems/Skill-Metaskill-An-Evolutionary-Ecosystem-for-Agent-Capabilities#plugins/metaskill-cisco"
 IMAGE="python:3.12-slim@sha256:e70237b264442328526ff29d6b3c43bd8abcf6cbab78a949322fb69b7d91d6b6"
+PREVIOUS_MODEL=.previous-model  # the model setup switched from, for ./demo.sh remove
 CHECK_ONLY=0
 [ "${1:-}" = "--check" ] && CHECK_ONLY=1
 
@@ -72,7 +73,10 @@ case "$model" in
                 if ask "Switch Hermes' model from $model to gpt-6-luna now?"; then
                     hermes config set model.default gpt-6-luna >/dev/null \
                         || fail "Could not switch: run 'hermes config set model.default gpt-6-luna'."
-                    echo "  To switch back later: hermes config set model.default $model"
+                    # For './demo.sh remove', which offers to switch back. The first model is kept
+                    # if setup is run again.
+                    [ -f "$REPO/$PREVIOUS_MODEL" ] || printf '%s\n' "$model" > "$REPO/$PREVIOUS_MODEL"
+                    echo "  To switch back later: hermes config set model.default $model (./demo.sh remove offers to)"
                     model=$(current model.default)
                 fi ;;
             *)

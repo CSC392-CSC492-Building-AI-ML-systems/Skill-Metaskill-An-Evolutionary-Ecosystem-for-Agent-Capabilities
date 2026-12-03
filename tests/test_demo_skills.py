@@ -95,3 +95,73 @@ def test_a_folder_it_did_not_make_is_never_touched(tmp_path, monkeypatch):
     assert demo.main(["install"]) == 1
     assert demo.main(["remove", "--yes"]) == 1
     assert (theirs / "keep.txt").is_file()
+
+
+class FakeHermes:
+    """Stands in for the hermes command: its model, and every config set it was asked for."""
+
+    def __init__(self, model, fail_set=False):
+        self.model, self.fail_set, self.sets = model, fail_set, []
+
+    def __call__(self, *args):
+        if args[:2] == ("config", "get"):
+            return self.model
+        if args[:2] == ("config", "set"):
+            if self.fail_set:
+                return None
+            self.sets.append(args[3])
+            self.model = args[3]
+            return ""
+        return None
+
+
+@pytest.fixture
+def switched(tmp_path, monkeypatch):
+    """setup.sh switched the model from gpt-5.4-nano; nothing else is installed."""
+    record = tmp_path / ".previous-model"
+    record.write_text("gpt-5.4-nano\n", encoding="utf-8")
+    monkeypatch.setattr(demo, "PREVIOUS_MODEL", record)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    return record
+
+
+def test_remove_switches_the_model_back(switched, monkeypatch, capsys):
+    hermes = FakeHermes("gpt-6-luna")
+    monkeypatch.setattr(demo, "_hermes", hermes)
+    assert demo.main(["remove", "--yes"]) == 0
+    assert hermes.sets == ["gpt-5.4-nano"] and not switched.exists()
+    assert "Switched Hermes' model back to gpt-5.4-nano." in capsys.readouterr().out
+
+
+def test_remove_asks_before_switching_back(switched, monkeypatch, capsys):
+    hermes = FakeHermes("gpt-6-luna")
+    monkeypatch.setattr(demo, "_hermes", hermes)
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    demo.main(["remove"])
+    assert hermes.sets == [] and not switched.exists()
+    assert "hermes config set model.default gpt-5.4-nano" in capsys.readouterr().out
+
+
+def test_a_model_chosen_since_is_left_alone(switched, monkeypatch):
+    hermes = FakeHermes("gpt-5.4-mini")  # the reader changed it after setup
+    monkeypatch.setattr(demo, "_hermes", hermes)
+    demo.main(["remove", "--yes"])
+    assert hermes.sets == [] and not switched.exists()
+
+
+def test_a_failed_switch_back_keeps_the_record_and_says_how(switched, monkeypatch, capsys):
+    monkeypatch.setattr(demo, "_hermes", FakeHermes("gpt-6-luna", fail_set=True))
+    demo.main(["remove", "--yes"])
+    assert switched.exists()
+    assert "Run: hermes config set model.default gpt-5.4-nano" in capsys.readouterr().out
+
+
+def test_without_a_record_the_model_is_not_touched(tmp_path, monkeypatch):
+    monkeypatch.setattr(demo, "PREVIOUS_MODEL", tmp_path / ".previous-model")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    hermes = FakeHermes("gpt-6-luna")
+    monkeypatch.setattr(demo, "_hermes", hermes)
+    demo.main(["remove", "--yes"])
+    assert hermes.sets == []
