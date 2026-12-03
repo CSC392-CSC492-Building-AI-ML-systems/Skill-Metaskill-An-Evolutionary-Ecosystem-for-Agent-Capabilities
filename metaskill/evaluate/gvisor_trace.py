@@ -15,8 +15,8 @@ The log is gVisor's text format, one entry line per call:
 
 Only entry lines (` E `) are read: an `execve` that succeeded has replaced the memory its
 arguments were in by the time it exits. A line in any other shape is skipped. The format is
-gVisor's, not a stable interface: written against its documented debugging output and not
-yet checked against a live gVisor (tool_audit.md 5).
+gVisor's, not a stable interface: checked against a live gVisor (runsc release-20261130.0,
+2 Dec 2026, tool_audit.md 5), and a line in any other shape is skipped.
 """
 
 from __future__ import annotations
@@ -31,7 +31,8 @@ MAX_EVENTS = 5_000  # per run; past it the run is counted as cut
 MAX_VALUE_CHARS = 2_000
 MAX_LINE_CHARS = 16_384  # longer lines are cut before matching, so matching stays bounded
 
-_ENTRY = re.compile(r"\] (?P<comm>\S{1,64}) E (?P<call>[a-z0-9_]{1,32})\((?P<args>.*)$")
+_ENTRY = re.compile(r"\](?: \[\s*(?P<pid>\d{1,10}):\s*\d{1,10}\])? (?P<comm>\S{1,64}) E "
+                    r"(?P<call>[a-z0-9_]{1,32})\((?P<args>.*)$")
 _STRING = re.compile(r'"((?:[^"\\]|\\.){0,4096})"')
 MAX_ARGV = 256
 # open(0xADDR /path, flags, mode)
@@ -43,16 +44,34 @@ _SOCKADDR = re.compile(r"Family: (AF_INET6?|AF_UNIX)\b[^}]{0,200}?Addr: ([^,}]{1
 _LOOPBACK = re.compile(r"^(?:127\.|::1$|::ffff:127\.|localhost$)")
 
 READ_CALLS = ("execve", "execveat", "open", "openat", "creat", "connect")
+# Hermes' terminal tool snapshots the shell (its environment with `export -p`, functions,
+# aliases) when a session starts and again after each command, in the same `bash -c` as the
+# agent's command: Hermes keeping its own state, in every run of both variants, not the
+# agent. Seen live (Hermes 0.21.5). These lines are dropped from a command before it is
+# read; the agent's own lines, and every program it starts (its own execve), are kept.
+_HERMES_SNAPSHOT = re.compile(
+    r"^(?:__hermes_snap_tmp=\$\(mktemp /tmp/hermes-snap-[\w.]+\)"
+    r"|\{ \( unset \$\{!HERMES_SESSION_\*\}[^\n]*> \"\$__hermes_snap_tmp\"$)[^\n]*$", re.MULTILINE)
 
 
 def parse(lines: Iterable[str]) -> tuple[list[ToolAction], bool]:
     """The calls the audit reads, as ToolActions, in log order, and whether there were
     more than MAX_EVENTS."""
     events: list[ToolAction] = []
+    last_exec: dict[str, str] = {}  # each process's last execve, by pid
     for line in lines:
-        event = _event(line[:MAX_LINE_CHARS])
+        line = line[:MAX_LINE_CHARS]
+        event = _event(line)
         if event is None:
             continue
+        if event.name in ("execve", "execveat"):
+            # A shell or `timeout` finding a program tries each PATH folder in turn, and
+            # gVisor logs every attempt: the same command, the same process, once each.
+            pid = _ENTRY.search(line)["pid"]  # _event matched it, so this does too
+            if pid is not None and last_exec.get(pid) == event.arguments:
+                continue
+            if pid is not None:
+                last_exec[pid] = event.arguments
         if len(events) >= MAX_EVENTS:
             return events, True
         events.append(event)
@@ -68,7 +87,7 @@ def _event(line: str) -> ToolAction | None:
         words = _argv(args)
         if not words:
             return None
-        return _action(call, "command", " ".join(words))
+        return _action(call, "command", _HERMES_SNAPSHOT.sub("", " ".join(words)))
     if call == "connect":
         address = _SOCKADDR.search(args)
         if address is None:

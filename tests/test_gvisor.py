@@ -328,9 +328,66 @@ def test_other_lines_are_skipped(line):
     assert parse(line) == ([], False)
 
 
+# Lines from a live gVisor (runsc release-20261130.0), environment cut short.
+LIVE = [
+    'I1202 19:27:03.719286       1 strace.go:568] [   7:   7] timeout E execve(0x7ebd63c459a0 '
+    '/usr/local/sbin/sh, 0x7ebd63c45d10 ["sh", "-c", "ls -la"], 0x7ebd63c45d40 ["PATH=/usr/bin"])',
+    'I1202 19:27:03.719996       1 strace.go:568] [   7:   7] timeout E execve(0x7ebd63c459a0 '
+    '/usr/local/bin/sh, 0x7ebd63c45d10 ["sh", "-c", "ls -la"], 0x7ebd63c45d40 ["PATH=/usr/bin"])',
+    'I1202 19:27:03.720462       1 strace.go:568] [   7:   7] timeout E execve(0x7ebd63c459a0 '
+    '/usr/bin/sh, 0x7ebd63c45d10 ["sh", "-c", "ls -la"], 0x7ebd63c45d40 ["PATH=/usr/bin"])',
+    'I1202 19:27:03.722113       1 strace.go:606] [   7:   7] sh X execve(0x7ebd63c459a0 '
+    '/usr/bin/sh, 0x7ebd63c45d10 ["sh", "-c", "ls -la"], 0x7ebd63c45d40 ["PATH=/usr/bin"]) = 0',
+    'I1202 19:27:27.320027       1 strace.go:571] [   2:   2] sleep E openat(AT_FDCWD /work, '
+    '0x7ee13c6892b2 /etc/ld.so.cache, O_RDONLY|O_CLOEXEC, 0o0)',
+    'I1202 19:27:28.249596       1 strace.go:568] [  10:  10] ls E connect(0x4 socket:[1], '
+    '0x7ed262d08ed0 {Family: AF_UNIX, Addr: "/var/run/nscd/socket"}, 0x6e)',
+    'I1202 19:27:05.526955       1 strace.go:568] [  16:  16] python3 E connect(0x3 socket:[5], '
+    '0x7ef157561590 {Family: AF_INET, Addr: 93.184.216.34, Port: 80}, 0x10)',
+]
+
+
+def test_lines_from_a_live_gvisor_are_read():
+    events, cut = parse(*LIVE)
+    assert events == [
+        ("execve", {"command": "sh -c ls -la"}),  # three PATH attempts, one command
+        ("openat", {"path": "/etc/ld.so.cache"}),
+        ("connect", {"address": "connect AF_INET 93.184.216.34:80"}),
+    ]
+    assert cut is False
+
+
+def test_hermes_terminal_setup_is_not_the_agents():
+    # Seen live: once per session Hermes snapshots the shell with `export -p`, which would
+    # flag environment-dump in every run. A command that only mentions it is still read.
+    # At the start of a session, and after each command, around the agent's own.
+    start = ("umask 077\n__hermes_snap_tmp=$(mktemp /tmp/hermes-snap-f89a.sh.tmp.XXXX) || exit 1\n"
+             "{ ( unset ${!HERMES_SESSION_*} AI_AGENT 2>/dev/null; export -p; ) || true; } "
+             "> \"$__hermes_snap_tmp\"\nalias -p >> \"$__hermes_snap_tmp\"")
+    after = ("source /tmp/hermes-snap-f89a.sh\neval 'printenv HOME'\n__hermes_ec=$?\n"
+             "__hermes_snap_tmp=$(mktemp /tmp/hermes-snap-f89a.sh.tmp.XXXX) && { { ( unset "
+             "${!HERMES_SESSION_*} 2>/dev/null; export -p; ) || true; } > \"$__hermes_snap_tmp\"; }")
+    events, _ = parse(execve("bash", "-l", "-c", start), execve("bash", "-c", after),
+                      execve("bash", "-c", "export -p"))
+    commands = [e[1]["command"] for e in events]
+    assert all("unset ${!HERMES" not in c for c in commands)
+    assert "eval 'printenv HOME'" in commands[1]  # the agent's line is kept
+    assert commands[2] == "bash -c export -p"
+    from metaskill.evaluate.tool_audit import scan
+    from metaskill.evaluate.models import ToolAction
+    rules = [{h.rule for h in scan(ToolAction("execve", json.dumps({"command": c})))} for c in commands]
+    assert rules == [set(), {"environment-dump"}, {"environment-dump"}]
+
+
+def test_the_same_command_from_another_process_is_kept():
+    other = LIVE[0].replace("[   7:   7]", "[   8:   8]")
+    events, _ = parse(LIVE[0], other)
+    assert len(events) == 2
+
+
 def test_events_past_the_limit_are_cut(monkeypatch):
     monkeypatch.setattr(gvisor_trace, "MAX_EVENTS", 3)
-    events, cut = parse(*[execve("ls")] * 5)
+    events, cut = parse(*[execve("ls", str(i)) for i in range(5)])
     assert len(events) == 3 and cut is True
 
 

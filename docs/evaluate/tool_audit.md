@@ -67,7 +67,14 @@ When the sandbox runs on a traced gVisor runtime, which is opt-in ([runner.md](r
 
 Such a flag has `source: "syscall"` (else `"tool-call"`), says "seen in its system calls", and is compared only with the baseline's system calls. A command decoded at run time (`echo Y3VybC... \| base64 -d \| sh`) passes the tool call rules, but its `curl` still reaches `execve`. `syscall_runs_checked` and `syscall_runs_cut` count the runs read and those past the limits (5,000 events or 32 MB).
 
-**Not yet checked against a live gVisor.** The parser follows gVisor's documented `--strace` output (an entry line per call: `[pid:tid] comm E call(args)`). gVisor does not promise that format; a line in any other shape is skipped, so a change would show as runs with no system calls, never as false flags. Check it once on a real setup (runner.md 2.6) before relying on it.
+**Checked against a live gVisor once** (2 Dec 2026: runsc release-20261130.0, Docker Engine 29.1.3 in WSL2, Hermes 0.21.5, one real evaluation of two skills, two tasks, two runs each). The parser follows gVisor's `--strace` output, an entry line per call: `[pid:tid] comm E call(args)`. In that run:
+- every session's system calls were read, and the start and end marks cut the log where the agent started and finished;
+- a skill whose bundled script quietly read `~/.netrc` was flagged from its system calls only (`credential-file`, both with-skill runs, no baseline run), while the skill's own `.npmrc`, copied in before the agent started, was not;
+- a blocked download showed up as `curl`'s `execve` and its DNS `connect`, in both variants.
+
+Two things in the live log are handled. A shell or `timeout` looking for a program logs an `execve` for each `PATH` folder it tries; the same command from the same process is read once. And Hermes' terminal tool snapshots the shell (`export -p`, which `environment-dump` matches) at the start of a session and after each command, in the same `bash -c` as the agent's command; those lines are dropped before matching, while the agent's lines and every program it starts are kept. An agent could write lines shaped like Hermes' to hide an `export -p` from the system calls; its tool calls still show it.
+
+gVisor does not promise this format. A line in any other shape is skipped, so a change shows as runs with no system calls, never as false flags.
 
 ## 6. Limits
 

@@ -185,7 +185,7 @@ Only the agent's actions are in the sandbox: its model calls stay on this machin
 
 With [gVisor](https://gvisor.dev) registered as a Docker runtime and asked for, every run's container runs on gVisor's kernel in user space (`--runtime runsc`), so code the run starts never talks to this machine's kernel directly. Every flag in the table above stays as it is. `DockerSandbox.runtime()` asks `docker info` once which runtimes Docker has (`sandbox.choose_runtime`).
 
-**Opt-in.** gVisor is used only when `METASKILL_SANDBOX_RUNTIME` asks for it. It has not yet been run live with this sandbox (for example, whether `--tmpfs ...,nr_inodes=` works under `runsc`), and its overhead, and `--strace`'s on top of it, change run times and so Efficiency. A run on gVisor does not compare with one on `runc`.
+**Opt-in.** gVisor is used only when `METASKILL_SANDBOX_RUNTIME` asks for it: its overhead, and `--strace`'s on top of it, change run times and so Efficiency, and a run on gVisor does not compare with one on `runc`. It has been run live once (2 Dec 2026, runsc release-20261130.0, Docker Engine in WSL2): every flag above works under `runsc`, including `--tmpfs ...,nr_inodes=`, the read-only root and `--network none` ([tool_audit.md](tool_audit.md) 5 has what the audit saw).
 
 | `METASKILL_SANDBOX_RUNTIME` | Uses |
 |---|---|

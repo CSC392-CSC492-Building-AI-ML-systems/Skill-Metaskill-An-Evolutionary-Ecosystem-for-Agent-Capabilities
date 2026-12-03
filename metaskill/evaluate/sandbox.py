@@ -83,8 +83,8 @@ TAR_FULL = re.compile(r"No space left|Wrote only \d+ of \d+ bytes")
 COPY_REFUSED = re.compile(r"^(tar|mkdir): ", re.MULTILINE)
 # Which container runtime runs the sandbox (docs/evaluate/runner.md 2.6, "gVisor"): `runc`
 # (the default) is Docker's own, `gvisor` requires gVisor, `auto` uses it when Docker has it.
-# gVisor is opt-in: it has not been run live with this sandbox, and its overhead (and
-# --strace's) changes run times, and so Efficiency.
+# gVisor is opt-in: its overhead (and --strace's) changes run times, and so Efficiency.
+# Run live once with this sandbox (runner.md 2.6).
 RUNTIME_ENV = "METASKILL_SANDBOX_RUNTIME"
 RUNTIME_CHOICES = ("auto", "gvisor", "runc")
 DEFAULT_RUNTIME = "runc"
