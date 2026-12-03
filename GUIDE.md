@@ -70,7 +70,9 @@ The script checks each step and only does what is missing, so it can be run agai
    v0.22.5 works, with a warning: only `/metaskill settings` looks different.
 2. **A model.** If Hermes has no model set up, it offers to open Hermes' own `hermes model`:
    choose the provider and model (gpt-6-luna), and paste your key when Hermes asks. The key
-   goes straight into Hermes' settings: the script never sees or saves it.
+   goes straight into Hermes' settings: the script never sees or saves it. If Hermes already
+   uses another OpenAI model, it asks whether to switch to gpt-6-luna, and prints how to switch
+   back.
 3. **Metaskill.** It installs the Metaskill plugin and its Cisco safety scanner into Hermes.
 4. **The sandbox.** It downloads the Docker image used in part 5 (skipped, with a warning, if
    Docker is not running).
