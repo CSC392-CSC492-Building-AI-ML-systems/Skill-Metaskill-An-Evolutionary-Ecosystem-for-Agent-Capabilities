@@ -22,6 +22,9 @@ from pathlib import Path
 
 from .models import SANDBOX_MEMORY, size_bytes
 
+# To re-measure: run a real evaluation with many sessions and sample /proc/meminfo's MemAvailable
+# and the evaluator's process tree; read each container's peak from its cgroup (memory.peak) just
+# before it is removed, not from `docker stats`, whose samples miss short peaks (#107).
 HERMES_MEMORY = 350 * 1024 * 1024  # bytes of Hermes per worker: 300-366 MB measured
 CONTAINER_MEMORY = size_bytes(SANDBOX_MEMORY)  # a container's limit, which a task can fill
 WORKER_MEMORY = HERMES_MEMORY + CONTAINER_MEMORY
