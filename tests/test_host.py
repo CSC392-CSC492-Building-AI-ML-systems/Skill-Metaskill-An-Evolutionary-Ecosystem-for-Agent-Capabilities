@@ -20,13 +20,16 @@ from metaskill.evaluate import evaluate_skill
 MB = 1024 * 1024
 
 
-def test_the_measured_cost_is_300_mb_a_worker():
-    # About 4800 MB for 16 workers (a running session and a warm child each).
-    assert host.HERMES_MEMORY == 4800 * MB // 16 == 300 * MB
+def test_a_worker_costs_hermes_plus_its_containers_limit():
+    # Hermes measured at 300-366 MB a worker (#94, #107); a task can fill its container (#107).
+    assert host.HERMES_MEMORY == 350 * MB
+    assert host.CONTAINER_MEMORY == 512 * MB
+    assert host.WORKER_MEMORY == 862 * MB
 
 
 @pytest.mark.parametrize("available, room", [
-    (4800 * MB, 16), (8 * 1024 * MB, 27), (299 * MB, 1), (1, 1), (None, None), (0, None)])
+    (862 * 16 * MB, 16), (8 * 1024 * MB, 9), (8660 * MB, 10), (861 * MB, 1), (1, 1),
+    (None, None), (0, None)])
 def test_capacity_is_available_memory_over_the_cost_of_a_worker(monkeypatch, available, room):
     monkeypatch.setattr(host, "available_memory", lambda: available)
     assert host.capacity() == room
