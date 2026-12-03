@@ -186,9 +186,19 @@ def _separation(skill: Skill, judge: Judge, findings: list[Finding]) -> Dimensio
         status=Status.PARTIAL,
         reason=reason,
         detail="Separation only: Documentation, Integrity and Necessary setup need reviewed evidence. "
-               "Organization and person names are listed for review, not scored." + seen,
+               "Organization and person names are listed for review, not scored." + seen + _ran_on(judge),
         findings=findings,
     )
+
+
+def _ran_on(judge: Any) -> str:
+    """Which model judged, where the score is read: the method has only been measured on gpt-5.4-mini,
+    and a weaker model (gpt-5.4-nano) missed most values."""
+    model = getattr(judge, "judge_model", "")
+    if not isinstance(model, str) or not model:
+        return ""
+    return (f" Separation ran on {model}; only gpt-5.4-mini has been measured, and a weaker model may "
+            "find fewer values (docs/evaluate/config_cleanliness.md).")
 
 
 def _kind(cls: Any) -> str:

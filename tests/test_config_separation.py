@@ -333,6 +333,14 @@ def test_separation_runs_on_the_runs_shared_judge_and_asks_for_no_model_of_its_o
     assert Dimension.CONFIG_CLEANLINESS in JUDGED and Dimension.CONFIG_CLEANLINESS not in TASKED
 
 
+def test_the_detail_names_the_model_that_ran_separation(tmp_path):
+    skill = skill_at(tmp_path, "# Word count\n\nCount the words in the file the user names.\n")
+    result = config_cleanliness.score(skill, EvaluationConfig(), llm=FakeLlm(NOTHING_FIXED))
+    assert "Separation ran on fake/main; only gpt-5.4-mini has been measured" in result.detail
+    # A judge that cannot say (the fake one) leaves the line out.
+    assert "ran on" not in config_cleanliness.score(skill, EvaluationConfig(), judge=FakeJudge()).detail
+
+
 @pytest.mark.parametrize("judge_model, asked", [("", None), ("claude-haiku-4", "claude-haiku-4")])
 def test_without_a_shared_judge_it_runs_on_judge_model(tmp_path, judge_model, asked):
     skill = skill_at(tmp_path, "# Word count\n\nCount the words in the file the user names.\n")
