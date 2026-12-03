@@ -46,7 +46,7 @@ from typing import Any
 
 from ..links import is_link, through_link
 from . import extras
-from .classify import Classifier, classify
+from .classify import Classification, Classifier, classify
 from .config import PLACEHOLDER_PATTERN, assign_config_fields, build_config_template
 from .detect import Action, Finding, ScanResult, detect_file, detect_file_with_claims
 from .inventory import (
@@ -194,7 +194,8 @@ def _read_decisions(path: str | Path | None, findings: list[Finding]) -> dict[st
 
 
 def _row(finding: Finding, action: str, status: str, decision: str | None = None,
-         placeholder: str | None = None) -> dict[str, Any]:
+         placeholder: str | None = None,
+         suggestion: Classification | None = None) -> dict[str, Any]:
     """A finding by location and rule; never its value."""
     row: dict[str, Any] = {
         "id": finding.id,
@@ -214,6 +215,12 @@ def _row(finding: Finding, action: str, status: str, decision: str | None = None
         row["decision"] = decision
     if placeholder:
         row["placeholder"] = f"{{{{config.{placeholder}}}}}"
+    if suggestion is not None:
+        row["classification"] = {
+            "label": suggestion.label.value,
+            "replace": suggestion.replace,
+            "config_key": suggestion.config_key,
+        }
     return row
 
 
@@ -342,10 +349,12 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
         warnings.append("skipped files: " + ", ".join(f"{n} {r}" for r, n in sorted(reasons.items())))
 
     classification: dict = {"used": False}
+    classified_labels: dict[str, Classification] = {}
     if classifier is not None:
         classified = classify(
             ScanResult(inventory.root, inventory.files, inventory.skipped, findings), classifier)
         classification = classified.summary()
+        classified_labels = classified.labels
         if classified.error:
             warnings.append(classified.error)
 
@@ -380,14 +389,15 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
     rows, unresolved = [], []
     for f in findings:
         decision = decisions.get(f.id)
+        suggestion = classified_labels.get(f.id)
         if f.id in keys:
-            row = _row(f, "replace", "replaced", decision, keys[f.id])
+            row = _row(f, "replace", "replaced", decision, keys[f.id], suggestion)
         elif f.action is Action.KEEP:
-            row = _row(f, "keep", "kept")
+            row = _row(f, "keep", "kept", suggestion=suggestion)
         elif decision == "skip":
-            row = _row(f, "keep", "skipped", decision)
+            row = _row(f, "keep", "skipped", decision, suggestion=suggestion)
         else:
-            row = _row(f, "review", "review")
+            row = _row(f, "review", "review", suggestion=suggestion)
             unresolved.append(row)
         rows.append(row)
 
@@ -429,11 +439,8 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
                     remaining.append({"id": f.id, "file": path, "category": f.category.value,
                                       "line": text.count("\n", 0, start) + 1})
 
-        # What personalize could not fill: it copies a file over its size limit unchanged,
-        # and refuses a template over its file or total limits.
-        too_large = sorted(path for path, text in transformed.items()
-                           if len(text.encode("utf-8")) > MAX_FILE_BYTES
-                           and any(k in fields for k in PLACEHOLDER_PATTERN.findall(text)))
+        # Personalize fills files of any size; it only refuses a template over its file or
+        # total limits.
         bundle = [p for p in skill_dir.rglob("*") if p.is_file()]
         over_bundle = (len(bundle) > MAX_FILES
                        or sum(p.stat().st_size for p in bundle) > MAX_TOTAL_BYTES)
@@ -458,7 +465,6 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
                 "residual_detection_ran": True,
                 "residual_count": len(residual.findings),
                 "unexpected_residual_count": unexpected,
-                "files_too_large_to_personalize": too_large,
                 "template_over_personalize_limits": over_bundle,
             },
         }
@@ -481,9 +487,6 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
     if existing_keys:
         warnings.append(f"{len(existing_keys)} placeholders already in the source were left as "
                         "they are and are not in the config schema")
-    if too_large:
-        warnings.append(f"{len(too_large)} files with placeholders are over the "
-                        f"{MAX_FILE_BYTES} byte limit personalize can fill")
     if over_bundle:
         warnings.append(f"the template is over personalize's limit of {MAX_FILES} files or "
                         f"{MAX_TOTAL_BYTES} bytes")
@@ -493,13 +496,12 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
         warnings.append(f"{unexpected} findings after generalization were not expected")
     if remaining:
         warnings.append(f"{len(remaining)} copies of approved values remain in the output")
-    partial = bool(unresolved or unexpected or remaining or incomplete or too_large
-                   or over_bundle)
+    partial = bool(unresolved or unexpected or remaining or incomplete or over_bundle)
 
     result = {
         "status": "partial" if partial else "ok",
         "message": _message(partial, unresolved, incomplete,
-                            bool(too_large or over_bundle)),
+                            over_bundle),
         "detectors": detectors,
         "artifacts": [str(output / name)
                       for name in (TEMPLATE_DIR, SCHEMA_FILE, EXAMPLE_FILE, REPORT_FILE)],

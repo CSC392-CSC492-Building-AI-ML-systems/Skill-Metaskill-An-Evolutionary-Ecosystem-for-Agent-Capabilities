@@ -339,3 +339,315 @@ def test_a_symlinked_output_is_rejected(bundle, values, tmp_path):
     symlink(tmp_path / "real", tmp_path / "out")
     result, _ = run(bundle, tmp_path, values)
     assert result["errors"] == ["output path: refusing to write through a symlink"]
+
+
+# Issue #99 bullet 3: oversized UTF-8 template files --------------------------------------
+
+def test_oversized_utf8_template_file_with_placeholders_is_substituted(tmp_path, monkeypatch):
+    import metaskill.personalize as personalize_mod
+
+    monkeypatch.setattr(personalize_mod, "MAX_FILE_BYTES", 64)
+    content = "# Skill\n" + ("Contact {{config.contact_email}}.\n" * 4)
+    assert len(content.encode("utf-8")) > 64
+    bundle = make_bundle(tmp_path, {"SKILL.md": content}, {"contact_email": Category.EMAIL})
+    result, out = run(bundle, tmp_path, {"contact_email": "bob@bobcorp.dev"})
+    assert result["status"] == "ok"
+    assert not any("copied unchanged" in w for w in result["warnings"])
+    assert result["unresolved"] == []
+    assert result["counts"]["substitutions"] == 4
+    rendered = (out / SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    assert "{{config." not in rendered
+    assert rendered.count("bob@bobcorp.dev") == 4
+
+
+def test_oversized_non_placeholder_and_binary_files_still_skip_substitution(tmp_path, monkeypatch):
+    import metaskill.personalize as personalize_mod
+
+    monkeypatch.setattr(personalize_mod, "MAX_FILE_BYTES", 32)
+    files = {
+        "SKILL.md": "Hi {{config.name}}\n",
+        "assets/big.txt": b"plain text without placeholders " * 3,
+        "assets/big.bin": b"\x89PNG\x00{{config.name}}" + (b"x" * 40),
+        "assets/big-latin1.txt": ("caf\xe9 {{config.name}} " * 3).encode("latin-1"),
+    }
+    bundle = make_bundle(tmp_path, files, {"name": Category.CONFIGURATION})
+    result, out = run(bundle, tmp_path, {"name": "alice"})
+    assert result["status"] == "ok"
+    skill = out / SKILL_DIR
+    assert (skill / "assets/big.txt").read_bytes() == files["assets/big.txt"]
+    assert (skill / "assets/big.bin").read_bytes() == files["assets/big.bin"]
+    assert (skill / "assets/big-latin1.txt").read_bytes() == files["assets/big-latin1.txt"]
+    assert sorted(w for w in result["warnings"] if "copied unchanged" in w) == [
+        "assets/big-latin1.txt: copied unchanged, not UTF-8",
+        "assets/big.bin: copied unchanged, binary or too large to substitute",
+    ]
+
+
+def test_generalize_personalize_roundtrip_when_placeholders_push_file_over_max_bytes(tmp_path):
+    from metaskill.generalize.inventory import MAX_FILE_BYTES
+    from metaskill.generalize.pipeline import generalize_skill
+
+    # Keep the source file just under MAX_FILE_BYTES with 20 short emails + padding so
+    # replacing them with {{config.contact_email}} pushes the generalized file over 1 MiB.
+    email = "a@b.co"
+    emails = f"Mail {email}.\n" * 20
+    padding = ("x" * 99 + "\n") * ((MAX_FILE_BYTES - 50 - len(emails)) // 100)
+    original = emails + padding
+    assert len(original.encode("utf-8")) <= MAX_FILE_BYTES
+
+    skill_dir = tmp_path / "skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_bytes(original.encode("utf-8"))
+
+    gen_out = tmp_path / "generalized"
+    gen_res = generalize_skill(skill_dir, gen_out)
+    gen_skill_bytes = (gen_out / "generalized-skill" / "SKILL.md").read_bytes()
+    assert len(gen_skill_bytes) > MAX_FILE_BYTES
+    assert gen_res["status"] == "ok"
+
+    cfg = write_json(tmp_path / "config.json", {"contact_email": email})
+    pers_out = tmp_path / "personalized"
+    pers_res = personalize_skill(gen_out, cfg, pers_out)
+    assert pers_res["status"] == "ok"
+    assert not any("copied unchanged" in w for w in pers_res["warnings"])
+    assert pers_res["unresolved"] == []
+    assert (pers_out / SKILL_DIR / "SKILL.md").read_bytes() == original.encode("utf-8")
+
+
+# Windows backslash path round-trip in .json / .py / .js ---------------------------------
+
+def test_windows_backslash_path_roundtrip_in_json(tmp_path):
+    from metaskill.generalize.pipeline import generalize_skill
+
+    original = '{\n  "workspace": "C:\\\\Users\\\\alice\\\\project"\n}\n'
+    skill_dir = tmp_path / "skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_bytes(b"# Skill\n")
+    (skill_dir / "settings.json").write_bytes(original.encode("utf-8"))
+
+    gen_out = tmp_path / "gen"
+    assert generalize_skill(skill_dir, gen_out)["status"] == "ok"
+    assert "{{config.workspace}}" in (gen_out / "generalized-skill" / "settings.json").read_text()
+
+    # Owner round-trip restores original byte-for-byte
+    owner_cfg = write_json(tmp_path / "owner.json", {"workspace": r"C:\Users\alice\project"})
+    owner_out = tmp_path / "owner-out"
+    assert personalize_skill(gen_out, owner_cfg, owner_out)["status"] == "ok"
+    assert (owner_out / SKILL_DIR / "settings.json").read_bytes() == original.encode("utf-8")
+
+    # Another user's Windows path stays valid JSON and decodes cleanly
+    bob_cfg = write_json(tmp_path / "bob.json", {"workspace": r"C:\Users\bob\project"})
+    bob_out = tmp_path / "bob-out"
+    assert personalize_skill(gen_out, bob_cfg, bob_out)["status"] == "ok"
+    parsed = json.loads((bob_out / SKILL_DIR / "settings.json").read_text(encoding="utf-8"))
+    assert parsed == {"workspace": r"C:\Users\bob\project"}
+
+
+def test_windows_backslash_path_roundtrip_in_python_regular_and_raw_strings(tmp_path):
+    import ast
+    from metaskill.generalize.pipeline import generalize_skill
+
+    regular_py = (
+        'PATH = "C:\\\\Users\\\\alice\\\\project"\n'
+        "SINGLE_PATH = 'C:\\\\Users\\\\alice\\\\single'\n"
+        "# comment C:\\Users\\alice\\comment\n"
+    )
+    raw_py = 'RAW_PATH = r"C:\\Users\\alice\\project"\nRF_PATH = rf"C:\\Users\\alice\\rawf"\n'
+    skill_dir = tmp_path / "skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_bytes(b"# Skill\n")
+    (skill_dir / "regular.py").write_bytes(regular_py.encode("utf-8"))
+    (skill_dir / "raw_paths.py").write_bytes(raw_py.encode("utf-8"))
+
+    gen_out = tmp_path / "gen"
+    gen_res = generalize_skill(skill_dir, gen_out)
+    assert gen_res["status"] == "ok"
+    findings = json.loads((gen_out / "findings.json").read_text(encoding="utf-8"))["findings"]
+
+    owner_values = {}
+    bob_values = {}
+    for row in findings:
+        key = row["placeholder"].removeprefix("{{config.").removesuffix("}}")
+        if row["file"] == "regular.py" and row["line"] == 2:
+            owner_values[key] = r"C:\Users\alice\single"
+            bob_values[key] = r"C:\Users\bob\single"
+        elif row["file"] == "regular.py" and row["line"] == 3:
+            owner_values[key] = r"C:\Users\alice\comment"
+            bob_values[key] = r"C:\Users\bob\comment"
+        elif row["file"] == "raw_paths.py" and row["line"] == 2:
+            owner_values[key] = r"C:\Users\alice\rawf"
+            bob_values[key] = r"C:\Users\bob\rawf"
+        else:
+            owner_values[key] = r"C:\Users\alice\project"
+            bob_values[key] = r"C:\Users\bob\project"
+
+    owner_out = tmp_path / "owner-out"
+    assert personalize_skill(
+        gen_out, write_json(tmp_path / "owner.json", owner_values), owner_out
+    )["status"] == "ok"
+    assert (owner_out / SKILL_DIR / "regular.py").read_bytes() == regular_py.encode("utf-8")
+    assert (owner_out / SKILL_DIR / "raw_paths.py").read_bytes() == raw_py.encode("utf-8")
+
+    bob_out = tmp_path / "bob-out"
+    assert personalize_skill(
+        gen_out, write_json(tmp_path / "bob.json", bob_values), bob_out
+    )["status"] == "ok"
+    bob_regular = (bob_out / SKILL_DIR / "regular.py").read_text(encoding="utf-8")
+    bob_raw = (bob_out / SKILL_DIR / "raw_paths.py").read_text(encoding="utf-8")
+    ast.parse(bob_regular)
+    ast.parse(bob_raw)
+    ns_reg: dict = {}
+    exec(compile(bob_regular, "regular.py", "exec"), ns_reg)
+    assert ns_reg["PATH"] == r"C:\Users\bob\project"
+    assert ns_reg["SINGLE_PATH"] == r"C:\Users\bob\single"
+    assert "# comment C:\\Users\\bob\\comment\n" in bob_regular
+    ns_raw: dict = {}
+    exec(compile(bob_raw, "raw_paths.py", "exec"), ns_raw)
+    assert ns_raw["RAW_PATH"] == r"C:\Users\bob\project"
+    assert ns_raw["RF_PATH"] == r"C:\Users\bob\rawf"
+    assert 'r"C:\\Users\\bob\\project"' in bob_raw
+    assert 'r"C:\\\\Users' not in bob_raw
+
+
+def test_windows_backslash_path_roundtrip_in_js(tmp_path):
+    from metaskill.generalize.pipeline import generalize_skill
+
+    original_js = (
+        'const PATH = "C:\\\\Users\\\\alice\\\\project";\n'
+        "const SINGLE_PATH = 'C:\\\\Users\\\\alice\\\\single';\n"
+        "// C:\\Users\\alice\\comment\n"
+    )
+    skill_dir = tmp_path / "skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_bytes(b"# Skill\n")
+    (skill_dir / "app.js").write_bytes(original_js.encode("utf-8"))
+
+    gen_out = tmp_path / "gen"
+    assert generalize_skill(skill_dir, gen_out)["status"] == "ok"
+    findings = json.loads((gen_out / "findings.json").read_text(encoding="utf-8"))["findings"]
+    owner_values = {}
+    bob_values = {}
+    for row in findings:
+        key = row["placeholder"].removeprefix("{{config.").removesuffix("}}")
+        if row["line"] == 2:
+            owner_values[key] = r"C:\Users\alice\single"
+            bob_values[key] = r"C:\Users\bob\single"
+        elif row["line"] == 3:
+            owner_values[key] = r"C:\Users\alice\comment"
+            bob_values[key] = r"C:\Users\bob\comment"
+        else:
+            owner_values[key] = r"C:\Users\alice\project"
+            bob_values[key] = r"C:\Users\bob\project"
+
+    owner_out = tmp_path / "owner-out"
+    assert personalize_skill(
+        gen_out, write_json(tmp_path / "owner.json", owner_values), owner_out
+    )["status"] == "ok"
+    assert (owner_out / SKILL_DIR / "app.js").read_bytes() == original_js.encode("utf-8")
+
+    bob_out = tmp_path / "bob-out"
+    assert personalize_skill(
+        gen_out, write_json(tmp_path / "bob.json", bob_values), bob_out
+    )["status"] == "ok"
+    bob_js = (bob_out / SKILL_DIR / "app.js").read_text(encoding="utf-8")
+    assert 'const PATH = "C:\\\\Users\\\\bob\\\\project";\n' in bob_js
+    assert "const SINGLE_PATH = 'C:\\\\Users\\\\bob\\\\single';\n" in bob_js
+    assert "// C:\\Users\\bob\\comment\n" in bob_js
+
+
+# Round-trip & path safety parity (Task D) -----------------------------------------------
+
+def test_env_var_references_are_accepted_for_email_and_uri_fields(bundle, values, tmp_path):
+    result, out = run(bundle, tmp_path, {
+        **values,
+        "contact_email": "${CONTACT_EMAIL}",
+        "repository_url": "${REPO_URL}",
+    })
+    assert result["status"] == "ok"
+    deployed = (out / SKILL_DIR / "scripts" / "deploy.sh").read_text(encoding="utf-8")
+    skill_md = (out / SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    assert "${CONTACT_EMAIL}" in deployed
+    assert "${REPO_URL}" in skill_md
+
+
+@pytest.mark.parametrize("bad", ["${}", "${123}", "${BAD-NAME}", "${A:-fallback}", "$CONTACT_EMAIL"])
+def test_invalid_env_var_references_are_still_rejected_for_email_and_uri(bundle, values, tmp_path, bad):
+    result, _ = run(bundle, tmp_path, {**values, "contact_email": bad})
+    assert result["status"] == "error"
+    assert "config: 'contact_email' is not a valid email" in result["errors"]
+    result_uri, _ = run(bundle, tmp_path, {**values, "repository_url": bad})
+    assert result_uri["status"] == "error"
+    assert "config: 'repository_url' is not a valid uri" in result_uri["errors"]
+
+
+def test_symlinked_bundle_root_is_refused(bundle, values, tmp_path):
+    linked_bundle = tmp_path / "linked-bundle"
+    symlink(bundle, linked_bundle)
+    config = write_json(tmp_path / "config.json", values)
+    result = personalize_skill(linked_bundle, config, tmp_path / "out")
+    assert result["status"] == "error"
+    assert "symlink" in result["error"]
+    result_inner = personalize_skill(linked_bundle / "generalized-skill", config, tmp_path / "out2")
+    assert result_inner["status"] == "error"
+    assert "symlink" in result_inner["error"]
+
+
+def test_junctioned_bundle_root_is_refused(bundle, values, tmp_path, monkeypatch):
+    from metaskill import links
+
+    monkeypatch.setattr(
+        links, "_isjunction", lambda p: os.path.normcase(str(p)) == os.path.normcase(str(bundle))
+    )
+    config = write_json(tmp_path / "config.json", values)
+    for target in (bundle, bundle / "generalized-skill"):
+        result = personalize_skill(target, config, tmp_path / "out")
+        assert result["status"] == "error"
+        assert "symlink" in result["error"]
+
+
+def test_personalize_expands_tilde_paths(bundle, values, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    shutil.copytree(bundle, home / "bundle")
+    write_json(home / "config.json", values)
+    result = personalize_skill("~/bundle", "~/config.json", "~/out")
+    assert result["status"] == "ok"
+    assert (home / "out" / SKILL_DIR / "SKILL.md").is_file()
+
+
+def test_unreadable_callback_handles_none_filename(bundle, values, tmp_path, monkeypatch):
+    import metaskill.personalize as personalize_mod
+
+    def fake_walk(root, onerror=None, followlinks=False):
+        if onerror is not None:
+            onerror(OSError(13, "Permission denied"))
+        return iter(())
+
+    monkeypatch.setattr(personalize_mod.os, "walk", fake_walk)
+    result, out = run(bundle, tmp_path, values)
+    assert result["status"] == "error"
+    assert result["errors"] == ["generalized-skill: cannot be read"]
+    assert not out.exists()
+
+
+
+@pytest.mark.parametrize("prefix", ["f", "rf", "fr"])
+@pytest.mark.parametrize("value", ["{a}", "{__import__('pathlib').Path('PWNED').touch()}", "}{"])
+def test_a_value_in_a_python_f_string_is_text_not_code(tmp_path, prefix, value):
+    import subprocess
+    import sys
+    script = f'print({prefix}"dir: {{{{config.x}}}}")\n'
+    bundle = make_bundle(tmp_path, {"run.py": script}, {"x": Category.FILE_PATH})
+    work = tmp_path / "work"
+    work.mkdir()
+
+    response, out = run(bundle, tmp_path, {"x": value})
+
+    assert response["status"] == "ok"
+    done = subprocess.run([sys.executable, str(out / SKILL_DIR / "run.py")], cwd=work,
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == f"dir: {value}\n"
+    assert not (work / "PWNED").exists()

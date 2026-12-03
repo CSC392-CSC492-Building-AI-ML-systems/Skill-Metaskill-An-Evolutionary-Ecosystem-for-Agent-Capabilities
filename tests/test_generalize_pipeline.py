@@ -429,7 +429,7 @@ def test_pipeline_replaces_values_without_changing_source_or_leaking_secret(tmp_
         "all_placeholders_defined": True, "schema_and_example_match": True,
         "example_values_blank": True, "approved_values_replaced": True,
         "residual_detection_ran": True, "residual_count": 0, "unexpected_residual_count": 0,
-        "files_too_large_to_personalize": [], "template_over_personalize_limits": False,
+        "template_over_personalize_limits": False,
     }
     replaced = [row for row in report["findings"] if row["status"] == "replaced"]
     assert {row["placeholder"] for row in replaced} == {
@@ -777,18 +777,18 @@ def test_no_skill_md_is_an_error_and_writes_nothing(tmp_path):
     assert not output.exists()
 
 
-def test_a_file_too_large_for_personalize_makes_the_run_partial(tmp_path, monkeypatch):
+def test_a_file_over_the_file_limit_is_not_partial_because_personalize_fills_it(
+        tmp_path, monkeypatch):
     skill = write_skill(tmp_path / "skill", {"SKILL.md": "Contact user@company.ca\n" * 5})
     monkeypatch.setattr(pipeline, "MAX_FILE_BYTES", 60)
     output = tmp_path / "result"
 
     response = generalize_skill(skill, output)
 
-    assert response["status"] == "partial"
-    assert "1 files with placeholders are over the 60 byte limit personalize can fill" in (
-        response["warnings"])
+    assert response["status"] == "ok"
+    assert not any("byte limit" in w for w in response["warnings"])
     report = read_json(output / "findings.json")
-    assert report["validation"]["files_too_large_to_personalize"] == ["SKILL.md"]
+    assert "files_too_large_to_personalize" not in report["validation"]
 
 
 def test_existing_placeholders_are_kept_out_of_the_schema_without_key_collisions(tmp_path):
@@ -1036,3 +1036,38 @@ def test_tool_does_not_report_success_for_an_oversized_skill_md(tmp_path):
                                        "output_path": str(output)}))
     assert result["status"] == "error" and result["success"] is False
     assert not output.exists()
+
+
+def test_classifier_attaches_per_finding_suggestions_without_leaking_values(host_skill, out):
+    fake = FakeClassifier()
+    result = pipeline.generalize_skill(str(host_skill), out, classifier=fake)
+    report = read_json(pipeline.Path(out) / "findings.json")
+
+    assert "grafana.corp" not in json.dumps(report)
+    assert EMAIL not in json.dumps(report)
+
+    [unresolved] = result["unresolved"]
+    assert unresolved["classification"] == {
+        "label": "organization",
+        "replace": True,
+        "config_key": "organization_host",
+    }
+    assert report["unresolved_review_findings"] == result["unresolved"]
+
+    by_action = {row["action"]: row for row in report["findings"]}
+    assert "classification" not in by_action["replace"]
+    assert by_action["review"]["classification"] == {
+        "label": "organization",
+        "replace": True,
+        "config_key": "organization_host",
+    }
+
+
+def test_placeholder_pattern_caps_keys_at_64_characters():
+    from metaskill.generalize.config import PLACEHOLDER_PATTERN
+
+    key64 = "a" + "b" * 63
+    key65 = "a" + "b" * 64
+    assert PLACEHOLDER_PATTERN.fullmatch(f"{{{{config.{key64}}}}}") is not None
+    assert PLACEHOLDER_PATTERN.fullmatch(f"{{{{config.{key65}}}}}") is None
+

@@ -25,9 +25,16 @@ _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _SCP_URI = re.compile(r"[\w.-]+@[\w.-]+:\S+")  # git@github.com:owner/repo
 _BARE_URI = re.compile(r"[\w-]+(?:\.[\w-]+)+/\S+")  # github.com/owner/repo
+_ENV_VAR = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+
+
+def _is_email(value: str) -> bool:
+    return bool(_ENV_VAR.fullmatch(value) or _EMAIL.fullmatch(value))
 
 
 def _is_uri(value: str) -> bool:
+    if _ENV_VAR.fullmatch(value):
+        return True
     if any(c.isspace() for c in value):
         return False
     try:
@@ -39,7 +46,7 @@ def _is_uri(value: str) -> bool:
     return bool(_SCP_URI.fullmatch(value) or _BARE_URI.fullmatch(value))
 
 
-FORMATS = {"email": _EMAIL.fullmatch, "uri": _is_uri}
+FORMATS = {"email": _is_email, "uri": _is_uri}
 _CONSTRAINTS = frozenset({"format"})
 
 
@@ -85,7 +92,7 @@ def _reject_duplicates(pairs: list[tuple[str, object]]) -> dict:
 
 
 def load_json(path: Path | str, label: str) -> object:
-    path = Path(path)
+    path = Path(path).expanduser()
     try:
         if is_link(path):
             raise PersonalizeError([f"{label}: refusing to read a symlink"])
