@@ -57,6 +57,12 @@ must be plain file names that every system can write (not `NUL` or one ending in
 span several lines but holds no other control characters, and anything else rejects the draft with
 the reason.
 
+**What the agent can know.** A check may only require what the prompt says or what every
+skill's instructions say: the file the result goes in, its format and any exact words. The model
+is told so, and to prefer checks on facts from the input files over checks on wording. Without
+this, on 3 Dec 2026, 36 of 64 runs of drafted plans failed only because a check read a file no
+prompt mentioned ([benchmarks/plan_drafting/RESULTS.md](../../benchmarks/plan_drafting/RESULTS.md)).
+
 **The answer file.** The model is told to leave out of the prompt the file names a skill's
 instructions supply, so a run without the skill has to guess them. When the example answer writes
 a file that is not an input, not named in the prompt, and not named by every skill, nothing tells
