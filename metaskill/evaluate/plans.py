@@ -75,9 +75,16 @@ Rules:
   obvious: which file to write, the format of the result, where settings come from, how edge
   cases are handled.
 - `prompt` asks for the job in plain words, as a user would, and names no rule, format, setting
-  or file name that a skill's instructions supply. If the skills do not all name the file the
-  result goes in, Metaskill adds that file's name to the prompt. An agent without a skill should have to
+  or file name that a skill's instructions supply. An agent without a skill should have to
   guess those. It must not contain the answer.
+- A check may only require what the agent can know: what the prompt says, or what every
+  skill's instructions say. That covers the file the result goes in, its format (such as JSON
+  or a table) and any exact words a check looks for. If a check reads a file that is not an
+  input file, the prompt names that file unless every skill does; if a check parses a format,
+  the prompt names the format unless every skill does. Prefer checks on facts from the input
+  files over checks on particular wording. Never require a file, format or wording that
+  nothing tells the agent to produce. (If the skills do not all name the result's file,
+  Metaskill adds it to the prompt.)
 - Where the skills agree on a convention, test it. Where they differ, test what serves any user
   of the job (such as values that come from the input files rather than fixed ones), and never
   require something merely because one skill says it.
