@@ -166,6 +166,7 @@ def test_connection_strings_without_a_real_password(text):
 
 @pytest.mark.parametrize("path, text, name", [
     (".env", f'API_KEY="{GENERIC_SECRET}"', "API_KEY"),
+    ("config/settings.env", f"DB_PASSWORD={GENERIC_SECRET}", "DB_PASSWORD"),
     ("run.sh", f"export SERVICE_TOKEN={GENERIC_SECRET}", "SERVICE_TOKEN"),
     ("config.yaml", f'api_key: "{GENERIC_SECRET}"', "api_key"),
     ("client.py", f'token = "{GENERIC_SECRET}"', "token"),
@@ -317,6 +318,7 @@ def test_shell_locals_are_not_environment_variables():
     ("app.py", 'REPOSITORY = "jayant/my-repo"', "REPOSITORY", "jayant/my-repo"),
     ("settings.toml", 'region = "us-east-1"', "region", "us-east-1"),
     (".env", "LOG_LEVEL=debug", "LOG_LEVEL", "debug"),  # every .env entry is configuration
+    ("prod.env", "LOG_LEVEL=debug", "LOG_LEVEL", "debug"),  # so is every *.env entry
 ])
 def test_configuration_assignments(path, text, name, value):
     [finding] = scan(path, text)

@@ -898,7 +898,7 @@ _FILE_WITH_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,5}")
 
 def file_kind(source: SourceFile) -> FileKind:
     path = Path(source.path)
-    if path.name == ".env" or path.name.startswith(".env."):
+    if path.name == ".env" or path.name.startswith(".env.") or path.suffix.lower() == ".env":
         return FileKind.DOTENV
     suffix = path.suffix.lower()
     if suffix in _CODE_SUFFIXES:
