@@ -67,11 +67,16 @@ def generalize(case: str, source: Path, output: Path) -> dict:
     return result
 
 
+# personalize makes a file holding a sensitive value readable by its owner only, and says so
+# (#89). The bytes are what the round trip compares; the mode is tested on its own below.
+OWNER_ONLY = "files holding a sensitive value were made readable by you only: "
+
+
 def personalize(template: Path, config_path: Path, output: Path) -> Path:
     result = personalize_skill(template, config_path, output)
     assert result["status"] == "ok", result
     assert result["unresolved"] == [] and result["unused_config"] == []
-    assert result["warnings"] == []
+    assert [w for w in result["warnings"] if not w.startswith(OWNER_ONLY)] == []
     return output / "personalized-skill"
 
 
@@ -155,6 +160,14 @@ def ledger_template(tmp_path):
 def test_the_restored_script_prints_what_the_original_prints(ledger_template, tmp_path):
     restored = personalize(ledger_template, config("ledger-report", "owner"), tmp_path / "restored")
     assert report(restored, tmp_path) == report(SOURCES["ledger-report"], tmp_path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="chmod sets only the read-only flag on Windows")
+def test_the_script_holding_the_token_is_readable_by_its_owner_only(ledger_template, tmp_path):
+    result = personalize_skill(ledger_template, config("ledger-report", "other"), tmp_path / "other")
+    assert f"{OWNER_ONLY}scripts/report.py" in result["warnings"]
+    script = tmp_path / "other" / "personalized-skill" / "scripts" / "report.py"
+    assert script.stat().st_mode & 0o077 == 0
 
 
 def test_another_users_script_uses_their_values(ledger_template, tmp_path):
