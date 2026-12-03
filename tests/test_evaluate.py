@@ -131,7 +131,7 @@ def test_config_cleanliness_reports_findings_without_a_score(tmp_path, out, sche
     status = skill.dimensions[Dimension.CONFIG_CLEANLINESS]
     assert skill.scores.config_cleanliness is None
     assert status.status is Status.SKIPPED
-    assert "incomplete coverage" in status.reason
+    assert "needs a judge model" in status.reason
     findings = [f for f in skill.findings
                 if f.dimension is Dimension.CONFIG_CLEANLINESS and f.source == "config-checks"]
     assert [f.rule for f in findings] == ([expected_rule] if expected_rule else [])
