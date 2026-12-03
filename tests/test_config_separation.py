@@ -98,7 +98,8 @@ def test_code_finds_shapes_but_not_on_example_lines_or_in_tests():
 
 @pytest.mark.parametrize("token, secret", [
     ("secret123", False), ("password1", False), ("excludeCredentials", False),
-    ("sk-live-9f8a7b6c5d4e3f2a", True), ("ghp_a1B2c3D4e5F6g7H8i9J0", True),
+    # Built here so no key-shaped literal sits in the source for secret scanners.
+    ("sk-live-" + "9f8a7b6c5d4e3f2a", True), ("ghp_" + "a1B2c3D4e5F6g7H8i9J0", True),
 ])
 def test_only_literals_that_could_be_real_secrets_are_counted(token, secret):
     assert separation.looks_like_secret(token) is secret
@@ -185,6 +186,23 @@ def test_a_repeated_value_counts_once_with_every_place(tmp_path):
     assert result["count"] == 1 and result["separation"] == 0.75
     assert result["counted"][0]["where"] == "SKILL.md:3"
     assert result["counted"][0]["places"] == ["SKILL.md:3", "SKILL.md:4", "SKILL.md:5"]
+
+
+def test_a_replaced_value_counts_once_however_it_is_written(tmp_path):
+    # One copy ends a sentence, one is in other capitals: still one email to move out.
+    skill = skill_at(tmp_path, "# Report\n\nSend the report to priya@quillonbio.com.\n"
+                               "CC Priya@QuillonBio.com on the summary.\n")
+    result = separation.score(skill, FakeJudge())
+    assert result["count"] == 1 and result["separation"] == 0.75
+    [email] = result["counted"]
+    assert email["value"] == "priya@quillonbio.com" and email["places"] == ["SKILL.md:3", "SKILL.md:4"]
+
+
+def test_a_model_or_code_candidate_lists_every_place(tmp_path):
+    skill = skill_at(tmp_path, "# Export\n\nUpload to s3://quillon-prod-exports every night.\n"
+                               "Check s3://quillon-prod-exports in the morning.\n")
+    [bucket] = separation.score(skill, FakeJudge(own=["quillon"]))["counted"]
+    assert bucket["source"] == "code" and bucket["places"] == ["SKILL.md:3", "SKILL.md:4"]
 
 
 def test_one_value_spelt_two_ways_is_one_candidate(tmp_path):

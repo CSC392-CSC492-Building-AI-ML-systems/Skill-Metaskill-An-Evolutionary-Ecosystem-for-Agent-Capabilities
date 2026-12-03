@@ -259,6 +259,7 @@ def real_replacements(root: Path, report: Path) -> list[dict[str, Any]]:
                 lines[place] = ""
         line = lines[place]
         token = re.split(r"[\s'\"`,;)\]]", line[max(0, f["column"] - 1):] + " ", maxsplit=1)[0] if line else ""
+        token = token.rstrip(".:!?")  # the sentence's punctuation, not the value's ("mail a@b.io.")
         if token:
             tokens.setdefault(place, []).append((token, f["category"]))
         f["_token"] = token
@@ -282,9 +283,13 @@ def real_replacements(root: Path, report: Path) -> list[dict[str, Any]]:
         if f["category"] == "credential" and not looks_like_secret(token.split("=")[-1].strip("\"'")):
             continue
         place = f"{f['file']}:{f['line']}"
-        entry = kept.get((f["category"], token))
+        # One value however it is written: `Priya@QuillonBio.com` and `priya@quillonbio.com` are
+        # one setting, as _same compares the model's and code's candidates. A credential keeps its
+        # case: two keys that differ only in case are two keys.
+        key = (f["category"], token if f["category"] == "credential" else _same(token))
+        entry = kept.get(key)
         if entry is None:
-            kept[(f["category"], token)] = {"category": f["category"], "token": token,
+            kept[key] = {"category": f["category"], "token": token,
                                             "masked": masked((f["file"], f["line"])), "where": place, "places": [place]}
         elif place not in entry["places"]:
             entry["places"].append(place)
@@ -295,11 +300,21 @@ def real_replacements(root: Path, report: Path) -> list[dict[str, Any]]:
 
 def where(sources: dict[str, str], value: str) -> str:
     """`path:line` of the value's first occurrence in the skill's sources, or "" if it is not there."""
+    found = places_of(sources, value, 1)
+    return found[0] if found else ""
+
+
+def places_of(sources: dict[str, str], value: str, limit: int = 50) -> list[str]:
+    """`path:line` of each line the value is on, in the skill's sources, at most `limit`."""
+    found: list[str] = []
     for path, text in sources.items():
-        at = text.find(value)
-        if at >= 0:
-            return f"{path}:{text.count(chr(10), 0, at) + 1}"
-    return ""
+        at = text.find(value) if value else -1
+        while at >= 0 and len(found) < limit:
+            line = text.count("\n", 0, at) + 1
+            if f"{path}:{line}" not in found:
+                found.append(f"{path}:{line}")
+            at = text.find(value, at + len(value))
+    return found
 
 
 def _same(value: str) -> str:
@@ -395,7 +410,7 @@ def score(skill: Skill, judge: Any) -> dict[str, Any]:
                 return {"separation": None, "error": "the judge did not label every candidate once"}
             for i, (v, (cls, _, src)) in enumerate(items, 1):
                 entry = {"value": v, "class": cls, "source": src, "where": at.get(v) or where(everything, v),
-                         "places": places.get(v) or []}
+                         "places": places.get(v) or places_of(everything, v)}
                 (own if labels[i] == "own" else others).append(entry)
         counted = direct + own
         return {"separation": band(len(counted)), "count": len(counted), "counted": counted, "others": others,
