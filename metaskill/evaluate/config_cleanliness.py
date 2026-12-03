@@ -1,12 +1,14 @@
 """Configuration Cleanliness (docs/evaluate/config_cleanliness.md).
 
-Hand-written, hash-pinned evidence decides where there is any (the bundled pilot skills): a confirmed
-Separation failure scores 0, a fully reviewed reference 1. Every other skill is scored on Separation by
-config_separation.py when a judge model is available: what in the skill belongs to the one user or
-organization it was written for. It runs on the run's judge model (judge_model), as Clarity does, so it
-works with whatever model the user's Hermes uses. That score is `partial`, as Documentation, Integrity and Necessary
-setup are not scored without reviewed evidence. Without a judge the dimension is skipped, with the
-deterministic findings it always reports (config-checks, config-evidence).
+The score is Separation: whether values that belong to the one user or organization a skill was written for
+are written into it, where another user would have to edit the skill to change them. Hand-written, hash-pinned
+evidence decides where there is any (the bundled pilot skills): a confirmed Separation failure scores 0, the
+reviewed reference 1. Every other skill is scored by config_separation.py on the run's judge model
+(judge_model), as Clarity is, so it works with whatever model the user's Hermes uses. Without a judge the
+dimension is skipped.
+
+Documentation, integrity and necessary-setup checks (config-checks, config-evidence) still run and are reported
+as findings, but do not change the score: they need reviewed evidence that only the pilot skills have.
 """
 
 import json
@@ -23,10 +25,13 @@ from .models import Dimension, DimensionScore, EvaluationConfig, Finding, Severi
 
 # Version of how this dimension is scored, recorded as ReportMeta.config_cleanliness_version: scores from
 # different versions do not compare. 1: hand-written evidence only (other skills unscored). 2: Separation
-# found by config_separation.py for every skill, when a judge is available.
-METHOD_VERSION = "2"
+# found by config_separation.py for every skill, when a judge is available, marked partial. 3: the dimension
+# is Separation alone; the other checks are findings only, and the pilot reference scores 1 on Separation.
+METHOD_VERSION = "3"
 
 SCHEMA_NAME = "config.schema.json"
+# Said wherever the score is read, so documentation and integrity findings are not taken as counted.
+_NOT_SCORED = " Documentation, integrity and setup findings are reported, not scored."
 MAX_SCHEMA_BYTES = 256 * 1024
 
 
@@ -75,10 +80,6 @@ def score(
     if consumed_settings is None:
         consumed_settings = reviewed_usage
         usage_complete = reviewed_usage is not None
-    if not fixed_settings and reviewed_usage is None:
-        schema_detail += " No reviewed profile-variability evidence supplied."
-    if consumed_settings is None:
-        schema_detail += " Necessary Setup needs a complete usage inventory."
     findings = check_configuration(
         schema=schema, skill_text=skill.body, fixed_settings=fixed_settings,
         consumed_settings=consumed_settings, usage_complete=usage_complete,
@@ -109,13 +110,14 @@ def score(
             detail=schema_detail,
             findings=findings,
         )
-    if schema is not None and reviewed_usage is not None and not any(f.source == "config-checks" for f in findings):
+    if schema is not None and reviewed_usage is not None:
         return DimensionScore(
             dimension=Dimension.CONFIG_CLEANLINESS,
             value=1.0,
             status=Status.OK,
-            reason="All four Configuration Cleanliness properties pass for the reviewed reference.",
-            detail="The required organization is documented, consumed, and supplied through configuration.",
+            reason="Separation passes for the reviewed reference.",
+            detail="Its one organization-specific setting is read from configuration, not written into the "
+                   "skill." + _NOT_SCORED,
             findings=findings,
         )
     if judge is None and llm is None:
@@ -123,8 +125,8 @@ def score(
             dimension=Dimension.CONFIG_CLEANLINESS,
             value=None,
             status=Status.SKIPPED,
-            reason="Configuration Cleanliness score unavailable: incomplete coverage.",
-            detail=schema_detail + " Separation needs a judge model, and none is available.",
+            reason="Not scored: Separation needs a judge model, and none is available.",
+            detail=schema_detail,
             findings=findings,
         )
     if judge is None:  # tests and direct calls: no shared judge
@@ -183,10 +185,10 @@ def _separation(skill: Skill, judge: Judge, findings: list[Finding]) -> Dimensio
     return DimensionScore(
         dimension=Dimension.CONFIG_CLEANLINESS,
         value=found["separation"],
-        status=Status.PARTIAL,
+        status=Status.OK,
         reason=reason,
-        detail="Separation only: Documentation, Integrity and Necessary setup need reviewed evidence. "
-               "Organization and person names are listed for review, not scored." + seen + _ran_on(judge),
+        detail="Organization and person names are listed for review, not scored." + _NOT_SCORED + seen
+               + _ran_on(judge),
         findings=findings,
     )
 

@@ -6,7 +6,9 @@ Status: draft for independent review. Owner: Configuration Cleanliness workstrea
 
 Measure how understandable and necessary setup is, whether declarations match usage, and whether reusable logic separates configuration appropriately. This is not a new PII detector. Reuse generalization findings when that component is available, and distinguish unavailable detection from a clean result.
 
-[The overview](../evaluate.md) owns the metric intent; [the scoring draft](../evaluation/scoring.md#configuration-cleanliness) proposes four properties and their aggregation. No weights or numeric anchors are approved by these fixtures.
+[The overview](../evaluate.md) owns the metric intent; [the scoring draft](../evaluation/scoring.md#configuration-cleanliness) proposed four properties and their aggregation. No weights or numeric anchors are approved by these fixtures.
+
+**Decision (3 Dec 2026, method version 3): the score is Separation alone.** Separation is the only property that can be scored on any skill; the other three need reviewed evidence that only the bundled pilot has, so a four-property score was `partial` on every real skill. Necessary setup, Documentation and Integrity are still checked and reported as findings (`config-checks`, `config-evidence`), but do not change the score. A Separation score is `ok`, not `partial`. The sections below keep the four-property pilot as written, for its fixtures and findings.
 
 ## Evidence and model integration
 
@@ -67,12 +69,13 @@ assertion by the evidence producer and requires review or a supported analysis
 method covering the entire bundle. The checker cannot establish completeness
 from a set of names alone.
 
-Only findings produced by config-checks participate in this scorer's decisions.
-Cisco findings routed to Configuration Cleanliness remain report evidence.
-A confirmed Separation failure scores zero. The pinned reference scores one
-when its complete reviewed inputs match. Every other skill is scored on
-Separation (next section) when a judge model is available, and stays null
-without one. Schema references and compositions remain unassessed by the
+Of the config-checks findings, only a confirmed Separation failure
+(`fixed-profile-setting`) decides the score: it scores zero. The others
+(documentation, integrity, necessary setup) are reported only. Cisco findings
+routed to Configuration Cleanliness remain report evidence. The pinned
+reference scores one on Separation when its complete reviewed inputs match.
+Every other skill is scored on Separation (next section) when a judge model is
+available, and stays null without one. Schema references and compositions remain unassessed by the
 description check.
 
 ## Separation without hand-written evidence (method version 2)
@@ -112,8 +115,9 @@ out. Its finding gives the first place and says how many more there are.
 |---|---|---|---|---|---|
 | Separation | 1.0 | 0.75 | 0.5 | 0.25 | 0 |
 
-The bands are not calibrated yet. The score is `partial`: Documentation,
-Integrity and Necessary setup still need reviewed evidence. Each counted value
+The bands are not calibrated yet. Since method version 3 the score is `ok`:
+Separation is the whole dimension, and Documentation, Integrity and Necessary
+setup findings are reported without changing it. Each counted value
 is a `config-separation` finding (`fixed-<kind>`, MEDIUM) with its location;
 organization and person names, and other values the judge flagged that have
 no countable shape, are `value-to-review` findings (INFO) and never lower the

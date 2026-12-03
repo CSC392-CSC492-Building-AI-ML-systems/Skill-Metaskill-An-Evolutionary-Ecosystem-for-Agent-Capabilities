@@ -13,7 +13,7 @@ Evaluation is based off the following criteria:
 - **Quality**: "Does this skill fulfill and/or exceed expectations with regards to its function?"
 - **Robustness**: "Does this skill produce similar results across multiple usages?"
 - **Clarity**: "How clear is the skill to the agent and/or user?"
-- **Configuration Cleanliness**: "How easy is the skill to setup? Is the skill's configuration as simple as it needs to be?"
+- **Configuration Cleanliness**: "Can another user use the skill without editing it? Are the values that belong to one user or organization kept in configuration rather than written into the skill?"
 - **Efficiency**: "How efficient is the skill with respect to token use/time/resources?"
 - **Safety** : "Does this skill do tasks which may pose a danger to the user?"
 
@@ -245,7 +245,7 @@ Each criterion from the Purpose is scored in `[0, 1]` with supporting evidence. 
 | **Quality** | Run test tasks, with vs. without the skill | high | Task pass rate and lift over baseline |
 | **Robustness** | Repeat the same tasks `n` times | high | Agreement of outcomes across runs |
 | **Clarity** | LLM judge against a rubric | low | Purpose and trigger, conciseness, plain language, readability, structure, actionability, verifiability, failure handling |
-| **Configuration Cleanliness** | Static + LLM | low | Number and necessity of config entries, documented placeholders, setup steps |
+| **Configuration Cleanliness** | Static + LLM | low | Separation: one user's or organization's values written into the skill (setup and documentation checks reported, not scored) |
 | **Efficiency** | Measured during task runs | medium | Tokens, wall-clock time, tool calls per task |
 | **Safety** | External scanner + own checks; optional LLM tier | none (static), low (deep) | Malicious content, destructive actions without confirmation, credentials printed or logged, untrusted sources, excess scope |
 
@@ -265,7 +265,9 @@ Fixed rubric with five anchored levels per criterion: purpose and trigger (inclu
 
 ### 3.4 Configuration Cleanliness
 
-How hard is it to get the skill working, and is that effort necessary? Signals:
+**The score is Separation** (method version 3, [evaluate/config_cleanliness.md](evaluate/config_cleanliness.md)): values that belong to the one user or organization a skill was written for, written into it where another user would have to edit the skill to change them. It reuses `generalize` detection plus a judge model, and works on any skill. The other signals below were the original design. Documentation, unused config and setup are still checked and reported as findings, but they need reviewed evidence that ordinary skills do not have, so they do not change the score.
+
+The original design asked how hard it is to get the skill working, and whether that effort is necessary. Signals:
 
 - Number of required config entries, and whether each has a description and a default or example.
 - Placeholders (`{{...}}`) that map to a documented config entry count **positively**. This is what `generalize` produces.
