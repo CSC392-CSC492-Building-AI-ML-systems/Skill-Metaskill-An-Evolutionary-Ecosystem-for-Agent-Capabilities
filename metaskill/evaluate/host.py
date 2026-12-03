@@ -1,11 +1,13 @@
 """How many task sessions the host's memory has room for (runner.md 2.7).
 
-Each session's Hermes process runs on the host, outside its container, so Docker's
-capacity (DockerSandbox.capacity) does not count it. HERMES_MEMORY is what one worker
-costs: measured as about 4800 MB for 16 workers, each a running Hermes session plus the
-warm child waiting for the next one (prewarm_agents), on ab-test-readout (Windows 11,
-Hermes 0.23). Without warm children a worker costs less, so the cap is then on the safe
-side.
+A worker costs its Hermes process, which runs on the host outside its container, plus its
+container, which a skill's task can fill to its limit (SANDBOX_MEMORY): measured, a script
+filled 410 MB of the 512 MB in every run (#107). The containers' memory comes from the same RAM
+as Hermes': under native Linux or WSL2, and under Docker Desktop, whose VM takes it from the host
+as it grows. So a worker is counted at both (WORKER_MEMORY). HERMES_MEMORY is measured: about
+300 MB a worker on Windows with Hermes 0.23, 323 MB (#94) and 366 MB (#107) on WSL2 with Hermes
+0.21.5, each a running session plus the warm child waiting for the next one (prewarm_agents).
+Without warm children a worker costs less, so the cap is then on the safe side.
 
 Reads the memory available now, with no extra dependency: Windows' GlobalMemoryStatusEx
 and Linux's /proc/meminfo, held to the cgroup's own limit when there is one (in a
@@ -18,7 +20,11 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-HERMES_MEMORY = 300 * 1024 * 1024  # bytes per worker: 4800 MB / 16 measured
+from .models import SANDBOX_MEMORY, size_bytes
+
+HERMES_MEMORY = 350 * 1024 * 1024  # bytes of Hermes per worker: 300-366 MB measured
+CONTAINER_MEMORY = size_bytes(SANDBOX_MEMORY)  # a container's limit, which a task can fill
+WORKER_MEMORY = HERMES_MEMORY + CONTAINER_MEMORY
 MEMINFO = Path("/proc/meminfo")
 CGROUP = Path("/sys/fs/cgroup")  # cgroup v2: memory.max and memory.current
 
@@ -40,7 +46,7 @@ def available_memory() -> int | None:
     return None
 
 
-def capacity(per_worker: int = HERMES_MEMORY) -> int | None:
+def capacity(per_worker: int = WORKER_MEMORY) -> int | None:
     """How many workers the available memory holds at `per_worker` bytes each, at least 1;
     None if the host does not say. Read it before any warm child starts, since it counts
     the memory those children take as used."""

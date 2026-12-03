@@ -918,8 +918,8 @@ class _Judges:
         if isinstance(host_room, int) and not isinstance(host_room, bool) \
                 and 1 <= host_room < limit:
             _log.info("metaskill: running %d sessions at once, not %d: the host's memory has "
-                      "room for %d Hermes sessions at %d MB each", host_room, limit,
-                      host_room, host.HERMES_MEMORY // (1024 * 1024))
+                      "room for %d sessions at %d MB each (Hermes and its container's limit)",
+                      host_room, limit, host_room, host.WORKER_MEMORY // (1024 * 1024))
             limit = host_room
         capacity = getattr(self.sandbox, "capacity", None)
         if limit > 1 and callable(capacity):
