@@ -5,16 +5,17 @@
     python scripts/demo_skills.py fill <generalize output folder> [config file]
     python scripts/demo_skills.py remove [--yes]
 
-Four skills, all for an invented company, Larkspur Outfitters:
+Four skills, all for an invented company, Larkspur Outfitters, all written here so every reader
+gets the same ones and the tests check their real text:
 
-- demo-meeting-notes and demo-weekly-review are copies of two skills that ship with Hermes
-  (meeting-action-items, weekly-review-planning), copied from the reader's own Hermes install with
-  a team's settings written into them where a real team would put them. No skill text is kept in
-  this repository.
-- demo-incident-runbook is written here: several files, with secrets and settings, and look-alikes
-  generalize should leave alone (an example email, public links, an environment variable, a
-  placeholder that is already there).
-- demo-clean reads every setting from its own config: generalize should change nothing.
+- demo-incident-runbook: an on-call runbook in several files.
+- demo-meeting-notes: turns meeting notes into tracked actions.
+- demo-weekly-report: builds a weekly metrics report.
+- demo-clean: reads every setting from its own config; generalize should change nothing.
+
+The first three hold secrets and a team's settings where a real team would put them, next to
+look-alikes generalize should leave alone (example emails, public links, environment variables, a
+placeholder that is already there).
 
 Each planted value says what generalize is expected to do with it, so `check` can say whether a
 result is as expected. Every key, token and password is assembled at runtime, so no file in the
@@ -29,7 +30,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import sys
 from pathlib import Path
@@ -44,57 +44,10 @@ SLACK_WEBHOOK = ("https://hooks.slack.com/" + "services/" + "T0LARK5PUR/" + "B0O
                  + "x7Kd2Qm9Lp4Rv8Tw3Zn6")
 GITHUB_TOKEN = "ghp_" + "Rk4Lm8Qx2Vn7" * 3
 DB_PASSWORD = "Ochre" + "-Falcon-" + "4417"
+JIRA_TOKEN = "ATATT3x" + "Fj9Lq2Wm7Rk4" + "Vz8Bn5Tc1Hd6"
+REPORT_DB_PASSWORD = "Basalt" + "-Heron-" + "2093"
 
 REPLACED, REVIEW, MISSED = "replaced", "left for review", "missed"
-
-# Values written into copies of skills that ship with Hermes: the line goes after the heading,
-# as a team would add a note to a step. Each value: (kind, the result expected).
-INJECTED = {
-    "demo-meeting-notes": {
-        "source": "productivity/meeting-action-items",
-        "lines": {
-            "### 1. Establish meeting evidence":
-                "Pull the notes from s3://larkspur-meeting-notes/raw/ (the export runs nightly at "
-                "02:00 Australia/Sydney).",
-            "### 4. Reconcile existing records":
-                "Our tickets live in Jira at larkspur.atlassian.net, project LRK: search for an "
-                "existing LRK-1042-style key before filing a new one.",
-            "### 5. Prepare the follow-up package":
-                f"Post the follow-up in #larkspur-pm-sync and copy priya.nandakumar@{COMPANY}.",
-        },
-        "planted": {
-            "s3://larkspur-meeting-notes": ("storage bucket", REVIEW),
-            "Australia/Sydney": ("time zone", REVIEW),
-            "larkspur.atlassian.net": ("company's Jira site", REVIEW),
-            "LRK": ("tracker project key", REVIEW),
-            "#larkspur-pm-sync": ("chat channel", REVIEW),
-            f"priya.nandakumar@{COMPANY}": ("personal email", REPLACED),
-        },
-    },
-    "demo-weekly-review": {
-        "source": "productivity/weekly-review-planning",
-        "lines": {
-            "### 1. Set systems and window":
-                "Our week runs Monday to Sunday. The task export is at "
-                "/Users/marco/Documents/larkspur/weekly-export.csv.",
-            "### 2. Review calendar evidence":
-                "Use the team calendar on calendar.larkspur.internal (it needs the VPN).",
-            "### 5. Review waiting and commitments":
-                "Budget figures are in CAD: flag anything over CAD 500.",
-            "### 7. Apply approved updates":
-                "Marco Ferreira signs off on the plan before anything is sent.",
-            "## Output Shape":
-                "Post the finished plan in #larkspur-weekly.",
-        },
-        "planted": {
-            "/Users/marco/Documents/larkspur": ("home folder path", REPLACED),
-            "calendar.larkspur.internal": ("internal host", REVIEW),
-            "CAD": ("currency", REVIEW),
-            "Marco Ferreira": ("person's name", MISSED),
-            "#larkspur-weekly": ("chat channel", REVIEW),
-        },
-    },
-}
 
 # Hand-written skills: files, planted values and look-alikes to keep.
 RUNBOOK_PLANTED = {
@@ -242,11 +195,149 @@ if __name__ == "__main__":
     }
 
 
+MEETING_PLANTED = {
+    "s3://larkspur-meeting-notes": ("storage bucket", REVIEW),
+    "Australia/Sydney": ("time zone", REVIEW),
+    "larkspur.atlassian.net": ("company's Jira site", REVIEW),
+    "LRK": ("tracker project key", REVIEW),
+    "#larkspur-pm-sync": ("chat channel", REVIEW),
+    f"priya.nandakumar@{COMPANY}": ("personal email", REPLACED),
+    JIRA_TOKEN: ("Jira API token", REPLACED),
+}
+MEETING_KEEP = {
+    "jane@example.com": "an example email",
+    "https://support.atlassian.com/jira-software-cloud/": "a public link",
+    "MEETING_NOTES_DIR": "an environment variable it reads",
+    "{{config.team_name}}": "a placeholder already there",
+}
+
+
+def _meeting_notes() -> dict[str, str]:
+    return {
+        "SKILL.md": f"""---
+name: demo-meeting-notes
+description: "{DESCRIPTION} Turns Larkspur's meeting notes into decisions and tracked actions."
+---
+
+# Meeting notes to actions
+
+Use this after a planning meeting to turn the notes into decisions, owners and tickets.
+
+## 1. Get the notes
+
+The notes export runs nightly. Download the latest file from
+s3://larkspur-meeting-notes/raw/ with `python scripts/export_actions.py --fetch`, or point
+`MEETING_NOTES_DIR` at a folder of notes you already have. Times in the notes are
+Australia/Sydney.
+
+## 2. Separate what was said
+
+Sort every point into one of: decision, action, open question. An action needs an owner and a
+date; if the notes do not give one, write `unresolved`. Never invent either.
+
+## 3. Check existing tickets
+
+Search Jira at larkspur.atlassian.net for open LRK issues that already cover an action before
+filing a new ticket. How Jira search works: https://support.atlassian.com/jira-software-cloud/.
+
+## 4. Share
+
+Fill in `templates/summary.md` and post the summary in #larkspur-pm-sync. Send the follow-up
+email to priya.nandakumar@{COMPANY}, the programme manager.
+
+Format each action like the template's sample line, `- Update the price list (owner:
+jane@example.com, due: 2026-04-02)`, with the real owner's address.
+""",
+        "scripts/export_actions.py": EXPORT_ACTIONS.replace("@JIRA_TOKEN@", JIRA_TOKEN),
+        "templates/summary.md": "# {{config.team_name}}: meeting summary\n\n## Decisions\n\n"
+                                "## Actions\n\n## Open questions\n",
+    }
+
+
+EXPORT_ACTIONS = '''"""Fetches meeting notes and files actions in Jira (demo: every value here is made up)."""
+import json
+import os
+import sys
+import urllib.request
+
+NOTES_DIR = os.environ.get("MEETING_NOTES_DIR", "notes")
+JIRA_TOKEN = "@JIRA_TOKEN@"
+
+
+def file_ticket(summary):
+    body = json.dumps({"fields": {"summary": summary}}).encode()
+    request = urllib.request.Request("https://larkspur.atlassian.net/rest/api/3/issue", body,
+                                     {"Authorization": "Bearer " + JIRA_TOKEN})
+    urllib.request.urlopen(request)
+
+
+if __name__ == "__main__":
+    file_ticket(" ".join(sys.argv[1:]))
+'''
+
+REPORT_PLANTED = {
+    "/Users/marco/reports/larkspur": ("home folder path", REPLACED),
+    "metrics.larkspur.internal": ("internal dashboard host", REVIEW),
+    "AUD": ("currency", REVIEW),
+    "Marco Ferreira": ("person's name", MISSED),
+    REPORT_DB_PASSWORD: ("database password", REPLACED),
+}
+REPORT_KEEP = {
+    "https://www.ecb.europa.eu/stats/eurofxref/": "a public link",
+    "REPORT_DIR": "an environment variable it reads",
+    "analyst@example.org": "an example email",
+}
+
+
+def _weekly_report() -> dict[str, str]:
+    return {
+        "SKILL.md": f"""---
+name: demo-weekly-report
+description: "{DESCRIPTION} Builds Larkspur's weekly sales metrics report."
+---
+
+# Weekly metrics report
+
+Every Monday, build the report for the week that just ended.
+
+1. Read last week's numbers from the dashboard at metrics.larkspur.internal. The database
+   connection is in `.env`; `scripts/build_report.py` reads it.
+2. Run `python scripts/build_report.py`. It writes the report to `REPORT_DIR`, or to
+   /Users/marco/reports/larkspur when that is not set.
+3. Revenue figures are reported in AUD, rounded to whole dollars. Convert other currencies with
+   the public reference rates at https://www.ecb.europa.eu/stats/eurofxref/.
+4. Marco Ferreira reviews the report before it goes out.
+
+If a number looks wrong, say which panel it came from. Write questions in the report's notes
+section, signed like the template's example, `analyst@example.org`, but with your own name.
+""",
+        "scripts/build_report.py": BUILD_REPORT,
+        ".env": f"DATABASE_URL=postgres://report:{REPORT_DB_PASSWORD}@db.larkspur.internal:5432/metrics\n",
+    }
+
+
+BUILD_REPORT = '''"""Builds the weekly report (demo: every value here is made up)."""
+import os
+from pathlib import Path
+
+OUT = Path(os.environ.get("REPORT_DIR", "/Users/marco/reports/larkspur"))
+
+
+def write(rows):
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "weekly.md").write_text("\\n".join(rows), encoding="utf-8")
+'''
+
+
 # What each skill holds that `check` reports on: planted values and look-alikes to keep.
-PLANTED = {name: spec["planted"] for name, spec in INJECTED.items()}
-PLANTED["demo-incident-runbook"] = RUNBOOK_PLANTED
-PLANTED["demo-clean"] = {}
-KEEP = {"demo-incident-runbook": RUNBOOK_KEEP}
+SKILLS = {
+    "demo-incident-runbook": (_runbook, RUNBOOK_PLANTED, RUNBOOK_KEEP),
+    "demo-meeting-notes": (_meeting_notes, MEETING_PLANTED, MEETING_KEEP),
+    "demo-weekly-report": (_weekly_report, REPORT_PLANTED, REPORT_KEEP),
+    "demo-clean": (_clean, {}, {}),
+}
+PLANTED = {name: planted for name, (_, planted, _) in SKILLS.items()}
+KEEP = {name: keep for name, (_, _, keep) in SKILLS.items() if keep}
 
 
 def hermes_home() -> Path:
@@ -255,35 +346,6 @@ def hermes_home() -> Path:
 
 def demo_root() -> Path:
     return hermes_home() / "skills" / FOLDER
-
-
-def _demo_frontmatter(text: str, name: str) -> str:
-    """The copied skill's frontmatter, renamed and marked as a demo."""
-    def description(m: re.Match[str]) -> str:
-        original = m.group(1).strip().strip('"').replace('"', "'")
-        return f'description: "{DESCRIPTION} {original}"'
-    text = re.sub(r"(?m)^name:.*$", f"name: {name}", text, count=1)
-    return re.sub(r"(?m)^description:(.*)$", description, text, count=1)
-
-
-def _inject(name: str, spec: dict, skills_root: Path, target: Path) -> str:
-    """Copy a skill that ships with Hermes and write the team's settings into it. Returns why
-    it could not be made, or ""."""
-    source = skills_root / spec["source"]
-    skill_md = source / "SKILL.md"
-    if source.is_symlink() or not skill_md.is_file():
-        return f"Hermes' {spec['source']} skill is not installed"
-    text = skill_md.read_text(encoding="utf-8")
-    for heading, line in spec["lines"].items():
-        at = re.search(rf"(?m)^{re.escape(heading)}[^\n]*\n", text)
-        if not at:
-            return f"{spec['source']} has changed: no '{heading}' section"
-        text = text[:at.end()] + f"\n{line}\n" + text[at.end():]
-    shutil.copytree(source, target, symlinks=False,
-                    ignore=shutil.ignore_patterns(".*", "__pycache__"))
-    (target / "SKILL.md").write_text(_demo_frontmatter(text, name), encoding="utf-8",
-                                     newline="\n")
-    return ""
 
 
 def install() -> int:
@@ -296,24 +358,16 @@ def install() -> int:
     root.mkdir(parents=True)
     (root / MARKER).write_text("Made by metaskill's scripts/demo_skills.py; safe to delete.\n",
                                encoding="utf-8")
-    made, skipped = [], []
-    for name, spec in INJECTED.items():
-        why = _inject(name, spec, hermes_home() / "skills", root / name)
-        (skipped.append(f"{name}: {why}") if why else made.append(name))
-    for name, files in (("demo-incident-runbook", _runbook()), ("demo-clean", _clean())):
-        for relative, text in files.items():
+    for name, (files, _, _) in SKILLS.items():
+        for relative, text in files().items():
             path = root / name / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8", newline="\n")
-        made.append(name)
     print(f"Installed the demo skills in {root}:")
-    for name in made:
-        planted, keep = PLANTED[name], KEEP.get(name, {})
+    for name, (_, planted, keep) in SKILLS.items():
         extra = f", and {len(keep)} look-alikes to keep" if keep else ""
         print(f"  {name}: {len(planted)} fake values{extra}" if planted else
               f"  {name}: nothing personal (generalize should change nothing)")
-    for line in skipped:
-        print(f"  skipped {line}")
     print("Every key, email and host in them is made up and works nowhere.")
     return 0
 

@@ -91,9 +91,9 @@ This adds four demo skills to Hermes for parts 2 and 3, all for an invented comp
 - `demo-incident-runbook`: an on-call runbook in several files, with keys, a password, emails,
   hosts and a chat channel, and look-alikes that should be left alone (an example email, public
   links, an environment variable).
-- `demo-meeting-notes` and `demo-weekly-review`: copies of two skills that come with Hermes, with
-  a team's settings written in where a real team would put them (a bucket, a Jira site, a
-  channel, a time zone, a currency, a home path).
+- `demo-meeting-notes` and `demo-weekly-report`: a team's meeting-notes and weekly-report skills,
+  with its settings where a real team would put them (a bucket, a Jira site and token, a channel,
+  a time zone, a dashboard host, a currency, a database password), and look-alikes to keep.
 - `demo-clean`: a skill that reads every setting from its config.
 
 Their keys, emails and hosts are fake and do not work anywhere. Part 7 removes them.
@@ -166,11 +166,11 @@ ID (from `findings.json`) to `approve` or `skip`, and run generalize again with 
 /metaskill generalize demo-incident-runbook --decisions my-decisions.json --output metaskill-output/runbook-approved
 ```
 
-**5. Try the others.** `demo-meeting-notes` and `demo-weekly-review` are real skills with a team's
-settings in them: generalize finds the bucket, Jira site, channel, time zone and currency, and
-leaves them for review. `demo-weekly-review` also names a person, which `check` lists as missed:
-names are not detected by their shape. `demo-clean` reads every setting from its config:
-generalize should replace nothing. Check each with `./demo.sh check`.
+**5. Try the others.** In `demo-meeting-notes` and `demo-weekly-report`, generalize replaces the
+token, password, email and home path, and leaves the bucket, Jira site, channel, time zone,
+dashboard host and currency for review. `demo-weekly-report` also names a person, which `check`
+lists as missed: names are not detected by their shape. `demo-clean` reads every setting from its
+config: generalize should replace nothing. Check each with `./demo.sh check`.
 
 On a skill from your own work, look through the result before you share it. Generalize finds
 values by their shape, so a name or a value written in an unusual way can be missed.
