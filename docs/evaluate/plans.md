@@ -71,10 +71,18 @@ sentence the review shows:
 | `file_changed` / `file_unchanged` | an input file was edited / left as it was |
 | `run_output` | `python3 <file>`, given an input, prints every value |
 
-Matching ignores case, spacing, typographic quotes and dashes, and order. A value of several words
-also matches when each of its words appears somewhere, and a value may list alternatives separated
-by `|` (`March 5 | Mar 5 | 5 March`). So checks test what an answer says or does, not how it is
-worded. Values travel to the command as one quoted JSON argument, never as code.
+Matching ignores case, spacing, typographic quotes and dashes, and order, but a value matches as
+whole words: `120` is not found in `1200`, nor `Dana` in `Danaher`, and a short or non-Latin
+value cannot match every answer. (Chinese, Japanese and Korean, written without spaces between
+words, match as text.) A value of several words also matches when each of its words appears as a
+word somewhere, except in `must_not`, which looks for the phrase itself, so `not approved` is not
+found in "approved, not rejected". A value may list alternatives separated by `|` (`March 5 |
+Mar 5 | 5 March`). A table is a Markdown row (two or more `|`), a tab-separated line, or a line of
+a `.csv` or `.tsv` file, not any line with a comma. `run_output` names the program in the prompt
+when the agent writes it. Values travel to the command as one quoted JSON argument, never as code.
+
+`checks.json` records each description with a hash of its command. If `tasks.json` is edited
+after drafting, the review shows the edited command rather than the old description.
 
 **The prompt says what the checks need.** The model is told to leave out of the prompt what the
 skills teach (a file name, a format), so a run without a skill has to guess it. But when a check

@@ -73,7 +73,7 @@ def test_guards_and_limits_pass_on_a_right_answer(folder, drafted, written):
 
 def test_wrong_answers_fail(folder):
     assert check(folder, spec("facts", values=["Dana"]), {"answer.md": "Sam reviews"})[1] is False
-    assert check(folder, spec("must_not", values=["April 1"]), {"answer.md": "Due APRIL  1st"})[1] is False
+    assert check(folder, spec("must_not", values=["April 1"]), {"answer.md": "Due APRIL  1, 2026"})[1] is False
     assert check(folder, spec("json_keys", "a.json", ["owner"]), {"a.json": "not json"})[1] is False
     assert check(folder, spec("max_words", number=2), {"answer.md": "three whole words"})[1] is False
 
@@ -117,3 +117,46 @@ def test_a_fact_of_several_words_matches_in_any_order(folder):
     keep = spec("facts", values=["keep CSV export available"])
     assert check(folder, keep, {"answer.md": "The CSV export stays available; we keep it."})[1]
     assert not check(folder, keep, {"answer.md": "The CSV export is retired."})[1]
+
+
+# --- matching as whole words (review of #121) ----------------------------------------------
+
+ANSWER = "The meeting was on March 15 with Danaher. Total: 1200. Status: approved, not rejected."
+
+
+@pytest.mark.parametrize("value", ["Q3", "東京", "Zoë", "120", "5", "Dana", "No"])
+def test_a_value_not_in_the_answer_fails_however_short_or_written(folder, value):
+    # Short, non-Latin and number values matched any answer, and 120 matched 1200.
+    assert check(folder, spec("facts", values=[value]), {"answer.md": ANSWER})[1] is False
+
+
+@pytest.mark.parametrize("value", ["1200", "March 15", "Danaher", "approved | ok"])
+def test_a_value_in_the_answer_passes(folder, value):
+    assert check(folder, spec("facts", values=[value]), {"answer.md": ANSWER})[1] is True
+
+
+def test_text_without_spaces_between_words_matches_as_text(folder):
+    assert check(folder, spec("facts", values=["東京"]), {"answer.md": "会議は東京都で"})[1] is True
+
+
+def test_must_not_looks_for_the_phrase_itself(folder):
+    # Its words in another order are not the phrase: "approved, not rejected" is not "not approved".
+    assert check(folder, spec("must_not", values=["not approved"]), {"answer.md": ANSWER})[1] is True
+    assert check(folder, spec("must_not", values=["not rejected"]), {"answer.md": ANSWER})[1] is False
+
+
+def test_prose_with_commas_is_not_a_table(folder):
+    prose = {"answer.md": "Owner, Due and Task are listed below, in order, for Dana, Mar 5.\n"}
+    assert check(folder, spec("table_columns", values=["Owner", "Due"]), prose)[1] is False
+    assert check(folder, spec("table_row", values=["Dana", "Mar 5"]), prose)[1] is False
+
+
+def test_a_csv_file_is_a_table(folder):
+    csv = {"tasks.csv": "task,owner,due\nreview,Dana,Mar 5\n"}
+    assert check(folder, spec("table_row", "tasks.csv", ["Dana", "Mar 5"]), csv)[1] is True
+
+
+def test_run_output_names_the_program_the_agent_writes():
+    written = plan_checks.build(spec("run_output", "solution.py", ["5"]), INPUTS, bool)
+    fixed = plan_checks.build(spec("run_output", "main.py", ["5"]), INPUTS, bool)
+    assert written.reads == "solution.py" and fixed.reads == ""  # main.py is an input

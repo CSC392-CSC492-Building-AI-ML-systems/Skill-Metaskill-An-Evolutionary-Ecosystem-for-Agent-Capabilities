@@ -6,9 +6,10 @@ only, a sentence a reviewer can read, and, when the agent could not otherwise kn
 requirement the task's prompt must state (the file to write, JSON keys, table columns,
 headings, a length).
 
-Matching is lenient on purpose: case, spacing, typographic quotes and dashes, and order are
-ignored; a value of several words also matches when each of its words appears somewhere; and a
-value may list alternatives separated by `|` ("March 5 | Mar 5 | 5 March").
+Matching ignores case, spacing, typographic quotes and dashes, and order, but a value matches as
+whole words, so 120 is not found in 1200 nor Dana in Danaher. A value of several words also matches
+when each of its words appears as a word somewhere (not for must_not, which looks for the phrase
+itself). A value may list alternatives separated by `|` ("March 5 | Mar 5 | 5 March").
 A check tests what an answer says, not how it is worded or laid out, unless the prompt or
 every skill asks for a layout.
 """
@@ -59,10 +60,30 @@ _PRELUDE = (
     " except OSError:\n"
     "  sys.exit(f'{f} was not written')\n"
     "def words(s):\n"
-    " return {w for w in re.findall(r'[a-z0-9$%.:/-]+',n(s)) if len(w)>2 or w.isdigit()}\n"
+    " return re.findall(r'\\w+',n(s))\n"
+    # A value matches as whole words: 120 is not in 1200, Dana not in Danaher. Scripts written
+    # without spaces between words (Chinese, Japanese, Korean) can only match as text.
+    "def phrase(t,a):\n"
+    " a=n(a)\n"
+    " if not a: return False\n"
+    " if re.search('[\\u3040-\\u30ff\\u3400-\\u9fff\\uac00-\\ud7af]',a): return a in t\n"
+    " return re.search(r'(?<!\\w)'+re.escape(a)+r'(?!\\w)',t) is not None\n"
+    # facts: the value as a phrase, or, for a value of several words, each of its words.
     "def has(t,v):\n"
-    " tw=words(t)\n"
-    " return any(n(a) and (n(a) in t or words(a)<=tw) for a in v.split('|'))\n"
+    " tw=set(words(t))\n"
+    " return any(phrase(t,a) or (len(words(a))>1 and set(words(a))<=tw) for a in v.split('|'))\n"
+    # must_not: only the phrase itself, so 'not approved' is not found in 'approved, not rejected'.
+    "def says(t,v):\n"
+    " return any(phrase(t,a) for a in v.split('|'))\n"
+    # A table row: a Markdown row (two or more |), a tab-separated line, or a CSV file's line.
+    "def rows(f):\n"
+    " csv=f.lower().endswith(('.csv','.tsv'))\n"
+    " out=[]\n"
+    " for l in read(f).splitlines():\n"
+    "  if l.count('|')>=2: out.append(l.split('|'))\n"
+    "  elif '\\t' in l.strip(): out.append(l.split('\\t'))\n"
+    "  elif csv and ',' in l: out.append(l.split(','))\n"
+    " return [[n(c) for c in r if n(c)] for r in out]\n"
 )
 _BODIES = {
     "facts": (
@@ -72,7 +93,7 @@ _BODIES = {
     "must_not": (
         "import os\n"
         "t=n(read(P['file'])) if os.path.exists(P['file']) else ''\n"
-        "bad=[v for v in P['values'] if has(t,v)]\n"
+        "bad=[v for v in P['values'] if says(t,v)]\n"
         "sys.exit('should not say: '+'; '.join(bad) if bad else 0)\n"),
     "json_keys": (
         "try:\n d=json.loads(read(P['file']))\nexcept ValueError:\n sys.exit('not JSON')\n"
@@ -100,12 +121,10 @@ _BODIES = {
         "miss=[v for v in P['values'] if not has(t,v)]\n"
         "sys.exit(f\"{P['key']} misses: \"+'; '.join(miss) if miss else 0)\n"),
     "table_columns": (
-        "rows=[[n(c) for c in re.split(r'[|,\\t]',l)] for l in read(P['file']).splitlines()]\n"
-        "ok=any(all(any(n(col) in c for c in r) for col in P['values']) for r in rows)\n"
+        "ok=any(all(any(has(c,col) for c in r) for col in P['values']) for r in rows(P['file']))\n"
         "sys.exit(0 if ok else 'no table with the columns '+', '.join(P['values']))\n"),
     "table_row": (
-        "rows=[n(l) for l in read(P['file']).splitlines() if re.search(r'[|,\\t]',l)]\n"
-        "ok=any(all(has(r,v) for v in P['values']) for r in rows)\n"
+        "ok=any(all(has(' | '.join(r),v) for v in P['values']) for r in rows(P['file']))\n"
         "sys.exit(0 if ok else 'no row with '+'; '.join(P['values']))\n"),
     "headings": (
         "hs=' '.join(n(l) for l in read(P['file']).splitlines()\n"
@@ -181,7 +200,7 @@ def build(spec: Any, inputs: dict[str, str], file_ok) -> Built:
     values = _values(spec)
     number = spec.get("number") or 0
     params: dict[str, Any] = {"file": file, "values": values}
-    reads = file if file not in inputs and kind not in ("file_changed", "file_unchanged", "run_output") else ""
+    reads = file if file not in inputs and kind not in ("file_changed", "file_unchanged") else ""
     joined = "; ".join(values)
     if kind in ("facts", "must_not", "json_keys", "table_columns", "table_row", "headings",
                 "run_output") and not values:
@@ -200,7 +219,7 @@ def build(spec: Any, inputs: dict[str, str], file_ok) -> Built:
         if not key.strip() or len(key) > MAX_VALUE_CHARS or not values:
             raise CheckSpecError("json_value: needs a key and at least one value")
         params["key"] = key.strip()
-        built.description = f"{file} is JSON whose {key} says each of: {joined}"
+        built.description = f"{file} is JSON whose {key.strip()} says each of: {joined}"
         built.requirement = f"answer in JSON with the key {key.strip()}"
         built.names = [key.strip()]
     elif kind == "table_columns":

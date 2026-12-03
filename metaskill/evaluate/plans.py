@@ -371,7 +371,7 @@ def summary(plan: Plan) -> str:
                   f"  Prompt: {task.prompt}",
                   f"  Files: {', '.join(f.name for f in task.fixtures) or 'none'}"]
         words = described.get(task.task_id)
-        if words and len(words) == len(task.checks):
+        if _describes(words, task.checks):
             # Built from templates: the commands are in tasks.json; their meaning is here.
             lines.append("  Passes only if:")
             lines += [f"    - {clean(w.get('description', ''), MAX_TEXT_CHARS)}" for w in words]
@@ -393,6 +393,18 @@ def summary(plan: Plan) -> str:
                   f"run(s) x with and without x {len(skills)} skill(s)), plus judge calls.",
               f"Files: {plan.folder}"]
     return "\n".join(lines)
+
+
+def _command_hash(command: str) -> str:
+    return hashlib.sha256(command.encode("utf-8")).hexdigest()
+
+
+def _describes(words: Any, checks: list) -> bool:
+    """Whether checks.json's descriptions are of these very commands. tasks.json may have been
+    edited since drafting (the docs invite it); then the review shows the commands instead."""
+    return (isinstance(words, list) and len(words) == len(checks) and all(
+        isinstance(w, dict) and w.get("command") == _command_hash(c.target or "")
+        for w, c in zip(words, checks)))
 
 
 def _described_checks(folder: Path, part: str = "checks") -> Any:
@@ -478,6 +490,9 @@ def _write_draft(folder: Path, reply: dict[str, Any]) -> None:
                 built.append(plan_checks.build(spec, files, _plain_name))
             except plan_checks.CheckSpecError as e:
                 dropped.append(f"{task_id}: {clean(e, MAX_REASON_CHARS)}")
+        if len(specs) > MAX_CHECKS:
+            dropped.append(f"{task_id}: {len(specs) - MAX_CHECKS} check(s) past the limit of "
+                           f"{MAX_CHECKS} were not used")
         if not built:
             raise PlanError(f"{task_id}: no check could be built: " + "; ".join(dropped[-2:]))
         for name, content in files.items():
@@ -486,7 +501,8 @@ def _write_draft(folder: Path, reply: dict[str, Any]) -> None:
             target.write_text(content, encoding="utf-8", newline="\n")
         examples[task_id] = _files(item.get("example"), task_id)
         described[task_id] = [{"kind": b.kind, "description": b.description, "reads": b.reads,
-                               "requirement": b.requirement, "names": b.names} for b in built]
+                               "requirement": b.requirement, "names": b.names,
+                               "command": _command_hash(b.command)} for b in built]
         tasks.append({
             "task_id": task_id,
             "description": clean(texts[0], MAX_TEXT_CHARS),

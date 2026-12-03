@@ -265,6 +265,30 @@ def test_checks_are_shown_in_words_and_the_dropped_ones_listed(root, skills):
     plans.approve(plan.id, sandbox=LocalSandbox())
 
 
+def test_an_edited_check_is_shown_as_its_command_not_a_stale_description(root, skills):
+    plan, _ = configure(skills)
+    tasks_file = plan.folder / "tasks.json"
+    tasks_ = json.loads(tasks_file.read_text())
+    tasks_["tasks"][0]["checks"][0]["target"] = CHECK_BY_HAND
+    tasks_file.write_text(json.dumps(tasks_))
+    shown = plans.summary(plan)
+    assert SHOWN not in shown and "Passes only if every command exits as expected" in shown
+
+
+def test_checks_past_the_limit_are_listed_as_dropped(root, skills):
+    plan, _ = configure(skills, draft(task(checks=[check()] * 6)))
+    assert "2 check(s) past the limit of 4 were not used" in plans.summary(plan)
+
+
+def test_a_malformed_checks_file_does_not_break_the_review(root, skills):
+    plan, _ = configure(skills)
+    (plan.folder / "checks.json").write_text('{"checks": {"total": ["x", 3]}, "dropped": 7}')
+    assert "Passes only if every command exits as expected" in plans.summary(plan)
+
+
+CHECK_BY_HAND = "python3 -c 'import sys; sys.exit(0 if open(\"total.txt\").read().strip() == \"6\" else 1)'"
+
+
 @pytest.mark.parametrize("bad, why", [
     (task(checks=[]), "at least one check"),
     (task(checks=[check(file="")]), "needs a plain file name"),
