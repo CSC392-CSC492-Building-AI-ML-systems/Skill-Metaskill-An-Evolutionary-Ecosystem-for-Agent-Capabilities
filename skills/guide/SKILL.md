@@ -78,7 +78,8 @@ folder must not exist yet (or be empty): to run again, pass a new `output_path`.
 
 **Review decisions (generalize only).** Findings the tool is not sure about are left
 unchanged and listed in `unresolved`, each with an `id`, file, line and category (never
-the value). To act on them, ask the user, item by item, whether to replace it with a
+the value). The simplest way for the user is to type `/metaskill review <skill>`, which
+lists them, takes their answers and generalizes again; tell them so. Or ask the user, item by item, whether to replace it with a
 placeholder (`approve`) or keep it (`skip`). Write their answers to a JSON file mapping
 each `id` to `"approve"` or `"skip"`, then run generalize again into a new output folder:
 

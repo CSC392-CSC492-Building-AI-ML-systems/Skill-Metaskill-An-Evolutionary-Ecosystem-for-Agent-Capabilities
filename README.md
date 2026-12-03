@@ -58,7 +58,8 @@ Type these in a Hermes session. Relative paths start from the folder Hermes was 
 
 ```text
 /metaskill generalize <skill> [--decisions <file>] [--output <dir>]
-/metaskill personalize <skill> --config <file> [--output <dir>]
+/metaskill review <skill> [--from <dir>] [approve all | approve 1,3 skip 2]
+/metaskill personalize <skill> [--config <file>] [--output <dir>]
 /metaskill evaluate <skill> [--tasks <file>] [--config <file>] [--preview]
 /metaskill rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview]
 /metaskill skills [text]
@@ -89,15 +90,19 @@ findings.json          every finding by file, line and rule, never the value
 ```
 
 Clear-cut values are replaced. Uncertain ones are left unchanged **for review** and listed by ID;
-to replace or keep them, write a decisions file (`{"<id>": "approve"}` or `"skip"`) and run again
-with `--decisions`. The source skill is never changed. Accuracy, edge cases and limits:
+to replace or keep them, run `/metaskill review <skill>`: it lists them by number (file, line and
+kind, never the value), or asks about each one where Hermes can, and generalizes again with your
+answers into `<skill>-reviewed`. Or write a decisions file (`{"<id>": "approve"}` or `"skip"`)
+and run again with `--decisions`. The source skill is never changed. Accuracy, edge cases and limits:
 [docs/generalize-report.md](docs/generalize-report.md). A clean result does not prove a skill
 holds no personal data; review it before sharing.
 
 ### personalize
 
 Reads a generalize output and a JSON config with your values, and writes
-`metaskill-output/<skill>-personalized/` (or `--output`). A config with a missing, extra or
+`metaskill-output/<skill>-personalized/` (or `--output`). Without `--config`, it writes
+`<skill>-config.json` in your folder with every field empty, lists what each field is, and says
+the command to run once you have filled it in. A config with a missing, extra or
 malformed field, a line break, or a value that would run as code in a shell script is refused,
 and nothing is written. An existing output is never overwritten. Neither the reply nor the report
 contains your values. Config format, errors and guarantees:
