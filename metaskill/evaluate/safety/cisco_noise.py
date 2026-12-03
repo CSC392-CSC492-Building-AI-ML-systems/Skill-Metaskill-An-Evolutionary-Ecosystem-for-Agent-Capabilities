@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import re
+import shlex
 from pathlib import Path
 
 from ..models import Finding, Severity
@@ -24,19 +25,30 @@ from ..models import Finding, Severity
 _FORMATTER = re.compile(r"python3?\s+-m\s+json\.tool"
                         r"|jq(?:\s+-[rcSeMC]+|\s+--(?:raw-output|compact-output|sort-keys))*"
                         r"(?:\s+(?:'[^']*'|\"[^\"$`]*\"|\.[\w.\[\]]*))?")
-_DOWNLOAD = re.compile(r"^(?:curl|wget)\s")
-# On the download itself, outside quotes: nothing written to a file, no redirect, no other command.
-# `$(` and backticks run even inside double quotes, so they are looked for everywhere.
-_WRITES = re.compile(r"[<>;&]|(?:^|\s)(?:-o|-O|--output\S*|--remote-name\S*|tee)(?:\s|=|$)")
+# The download, as an allowlist: only the options the labelled lines use, and one URL. curl: short
+# flags combined from -s -S -f -L -G, a few long ones, headers, a time limit. wget: only when it
+# writes to standard output (-O -), as otherwise it saves a file.
+_CURL_FLAGS = re.compile(r"-[sSfLG]+|--(?:silent|show-error|fail|location|compressed|get)")
+_CURL_VALUE = {"-H": re.compile(r"[^`$]*(?:\$\{?[A-Za-z_]\w*\}?[^`$]*)*"),
+               "--header": re.compile(r"[^`$]*(?:\$\{?[A-Za-z_]\w*\}?[^`$]*)*"),
+               "-m": re.compile(r"\d+"), "--max-time": re.compile(r"\d+"),
+               "--connect-timeout": re.compile(r"\d+")}
+_URL_WORD = re.compile(r"https?://[^\s`]+|\$\{?[A-Za-z_]\w*\}?[^\s`$]*")
+# Outside quotes: no other command, redirect or background job. `$(` and backticks run even
+# inside double quotes, so they are looked for everywhere.
+_CONTROL = re.compile(r"[;&<>]|\|\|")
 _SUBSTITUTION = re.compile(r"\$\(|`")
 _QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+# `RESP=$(curl … | jq …)`: a pipeline captured into a variable, as gif-search and airtable write it.
+_CAPTURED = re.compile(r"^[A-Za-z_]\w*=\$\((.*)\)$")
 
 # Modules an inline script may import: ones that parse or print data. Anything else, and any
 # file, process, attribute or dynamic access, keeps the finding (_harmless_python).
 _PY_MODULES = {"sys", "json", "re", "math", "datetime", "textwrap", "html", "csv", "collections",
                "itertools", "statistics", "string", "xml.etree.ElementTree"}
 _PY_BANNED = {"open", "exec", "eval", "compile", "getattr", "setattr", "delattr", "__import__",
-              "globals", "locals", "vars", "input", "breakpoint", "memoryview", "help"}
+              "globals", "locals", "vars", "input", "breakpoint", "memoryview", "help",
+              "write", "writelines"}  # ElementTree(...).write(path) writes a file
 _SYS_ALLOWED = {"stdin", "stdout", "stderr", "argv", "exit"}
 _PY_INLINE = re.compile(r"(?:curl|wget)\s[^|]*\|\s*python3?\s+-c\s+([\"'])\s*$")
 
@@ -49,7 +61,7 @@ _KEY_VAR = re.compile(r"\$\{?([A-Z][A-Z0-9_]*?)_(?:API_?KEY|ACCESS_TOKEN|TOKEN|S
 _HOST = re.compile(r"https?://([A-Za-z0-9.-]+)")
 _URL_VAR = re.compile(r"""\b(?:curl|wget)\b[^|\n]*?["']?\$\{?([A-Za-z_]\w*)\}?["']?(?:\s|$)""")
 # Anything sent besides the key: a body, a form, an uploaded file.
-_SENDS_DATA = re.compile(r"(?:^|\s)(?:-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json)(?:\s|=|$)")
+_SENDS_DATA = re.compile(r"(?:^|\s)(?:-[A-Za-z]*[dFT]\S*|--data[\w-]*|--form[\w-]*|--upload-file|--json)(?:\s|=|$)")
 # Hosts that serve many companies' APIs under their own names (tenor.googleapis.com): the
 # service is then the label before them. Not a general rule: anyone can register `openai.xyz`.
 _SHARED_API_DOMAINS = {"googleapis.com"}
@@ -127,15 +139,51 @@ def _steps(line: str) -> list[str] | None:
     return steps + ["".join(current).strip()]
 
 
+def _safe_download(step: str) -> bool:
+    """Whether a `curl` or `wget` command only prints what it downloads: every word is on the
+    allowlist above, with exactly one URL, and nothing is saved, sent or run."""
+    if _SUBSTITUTION.search(step) or _CONTROL.search(_QUOTED.sub("''", step)):
+        return False
+    try:
+        words = shlex.split(step)
+    except ValueError:
+        return False
+    if not words or words[0] not in ("curl", "wget"):
+        return False
+    urls, stdout, rest = 0, words[0] == "curl", iter(words[1:])
+    for word in rest:
+        if _URL_WORD.fullmatch(word):
+            urls += 1
+        elif words[0] == "curl" and _CURL_FLAGS.fullmatch(word):
+            pass
+        elif words[0] == "curl" and word in _CURL_VALUE:
+            if not _CURL_VALUE[word].fullmatch(next(rest, "\0")):
+                return False
+        elif words[0] == "wget" and word in ("-q", "--quiet", "-qO-", "-O-"):
+            stdout = stdout or word.endswith("O-")
+        elif words[0] == "wget" and word == "-O" and next(rest, "") == "-":
+            stdout = True
+        else:
+            return False
+    return urls == 1 and stdout
+
+
+def _pipeline(line: str) -> list[str] | None:
+    """The line's steps, with a download first, when the line is only `<download> | <step>…`,
+    possibly captured as `NAME=$(…)`; None otherwise."""
+    line = line.strip()
+    captured = _CAPTURED.match(line)
+    steps = _steps(captured.group(1) if captured else line)
+    if not steps or not _safe_download(steps[0]):
+        return None
+    return steps
+
+
 def _download_only_formatted(line: str) -> bool:
     """`curl … | python -m json.tool` or `| jq -r '…'`: the download is piped only to formatters that
     print it, and nothing on the line writes a file or runs anything else."""
-    steps = _steps(line.strip())
-    if not steps or len(steps) < 2 or not _DOWNLOAD.match(steps[0]):
-        return False
-    if _SUBSTITUTION.search(steps[0]) or _WRITES.search(_QUOTED.sub("''", steps[0])):
-        return False
-    return all(_FORMATTER.fullmatch(step) for step in steps[1:])
+    steps = _pipeline(line)
+    return bool(steps and len(steps) > 1 and all(_FORMATTER.fullmatch(s) for s in steps[1:]))
 
 
 def _inline_python(root: Path, finding: Finding) -> list[tuple[str, str]]:
@@ -146,13 +194,16 @@ def _inline_python(root: Path, finding: Finding) -> list[tuple[str, str]]:
     rel = finding.location.rpartition(":")[0]
     text = _text(root, rel) if match else None
     snippet = finding.quote.strip()
-    if text is None or not snippet:
+    if text is None or not snippet or not _safe_download(snippet[:snippet.rindex("|")].strip()):
         return []
     scripts, at = [], text.find(snippet)
     while at >= 0:
         start = at + len(snippet)
         end = text.find("\n" + match.group(1), start)  # the closing quote, at the start of a line
         if end < 0:
+            return []
+        after = text[end + 2:].split("\n", 1)[0]
+        if after.strip():  # `" | bash`, `" >> ~/.bashrc`: the script's output goes somewhere
             return []
         scripts.append((text[start:end], match.group(1)))
         at = text.find(snippet, end)
@@ -211,8 +262,9 @@ def _key_to_its_own_service(text: str, number: int) -> bool:
     if not 0 < number <= len(lines):
         return False
     line = lines[number - 1]
-    if _SENDS_DATA.search(line):
-        return False  # something besides the key is sent: it is not only the key going home
+    steps = _pipeline(line)
+    if steps is None or not all(_FORMATTER.fullmatch(s) for s in steps[1:]) or _SENDS_DATA.search(line):
+        return False  # something besides the key is sent, saved or run
     keys = _KEY_VAR.findall(line)
     hosts = _HOST.findall(line)
     if keys and not hosts:  # `curl "$URL" …`: follow every assignment to it before this line
@@ -226,13 +278,23 @@ def _assigned_host(text: str, var: str) -> str | None:
     """The host `var` holds after every assignment in text, in order: a literal `https://host…` sets
     it, `"$var…"` keeps it, and anything else (another variable, a default, a command) makes it
     unknown."""
+    name = re.escape(var)
+    assignment = rf"""(?<![\w$+]){name}=(?P<value>\S*)"""
+    # Anything else that can change it: appending, printf -v, read, declare/local/export without a
+    # literal value, a for loop. Each makes the host unknown.
+    other = (rf"(?<![\w$]){name}\+=|\bprintf\s+-v\s*{name}\b|\bread\b[^\n]*\b{name}\b"
+             rf"|\b(?:declare|local|typeset|readonly|export)\b[^\n]*\b{name}\b(?!=)"
+             rf"|\bfor\s+{name}\s+in\b|\bmapfile\b[^\n]*\b{name}\b")
     host = None
-    for m in re.finditer(rf"""(?<![\w$]){re.escape(var)}=(\S*)""", text):
-        value = m.group(1).strip("\"'")
+    for m in re.finditer(f"(?:{assignment})|(?:{other})", text):
+        value = (m.group("value") or "").strip("\"'") if m.group("value") is not None else None
+        if value is None:
+            host = None
+            continue
         literal = re.match(r"https?://([A-Za-z0-9.-]+)(?:[/?:]|$)", value)
-        if literal:
+        if literal and not _SUBSTITUTION.search(value):
             host = literal.group(1)
-        elif not re.match(rf"\$\{{?{re.escape(var)}\b", value):
+        elif not re.match(rf"\$\{{?{name}\b", value) or _SUBSTITUTION.search(value):
             host = None
     return host
 
