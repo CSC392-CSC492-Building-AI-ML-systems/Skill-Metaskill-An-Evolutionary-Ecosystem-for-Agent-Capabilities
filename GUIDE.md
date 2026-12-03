@@ -86,9 +86,17 @@ says what to do. `./setup.sh --check` reports what is missing without changing a
 ./demo.sh install
 ```
 
-This adds three made-up skills to Hermes for parts 2 and 3: `demo-sales-report`,
-`demo-deploy-helper` and `demo-clean`. Their keys, emails and hosts are fake and do not work
-anywhere. Part 7 removes them.
+This adds four demo skills to Hermes for parts 2 and 3, all for an invented company:
+
+- `demo-incident-runbook`: an on-call runbook in several files, with keys, a password, emails,
+  hosts and a chat channel, and look-alikes that should be left alone (an example email, public
+  links, an environment variable).
+- `demo-meeting-notes` and `demo-weekly-review`: copies of two skills that come with Hermes, with
+  a team's settings written in where a real team would put them (a bucket, a Jira site, a
+  channel, a time zone, a currency, a home path).
+- `demo-clean`: a skill that reads every setting from its config.
+
+Their keys, emails and hosts are fake and do not work anywhere. Part 7 removes them.
 
 ### 1.5 Start Hermes
 
@@ -106,7 +114,7 @@ You use Metaskill with `/metaskill` commands. Two to start with:
 | `/metaskill` | Lists every command. |
 | `/metaskill skills` | Lists the skills you can use, by name: the demo skills, and about 58 that come with Hermes. |
 
-A skill can be named by its name (`demo-sales-report`), its category and name
+A skill can be named by its name (`demo-incident-runbook`), its category and name
 (`productivity/meeting-action-items`), or a folder path. A typo gets a `Did you mean ...?` and nothing runs.
 
 ---
@@ -117,48 +125,52 @@ A skill can be named by its name (`demo-sales-report`), its category and name
 like `{{config.api_token}}`, and a config file lists what each placeholder needs.
 
 **1. Look at the skill first.** In a terminal, open
-`~/.hermes/skills/metaskill-demo/demo-sales-report/`. It has an API key, a Slack webhook, an
-email, a home folder path, a storage bucket, a chat channel and more, all fake.
+`~/.hermes/skills/metaskill-demo/demo-incident-runbook/`. Its `SKILL.md`, `scripts/`,
+`config/settings.env` and `references/` hold a Slack webhook, a GitHub token, a database
+password, an email, a home folder path, internal hosts and a chat channel, all fake, next to
+things a real runbook has that are not personal.
 
 **2. Generalize it.**
 
 ```text
-/metaskill generalize demo-sales-report
+/metaskill generalize demo-incident-runbook
 ```
 
 **You should see** how many values were replaced, how many are **left for review**, and where the
-copy was saved (`metaskill-output/demo-sales-report-template/`, in the folder Hermes was started
-from). It holds:
+copy was saved (`metaskill-output/demo-incident-runbook-template/`, in the folder Hermes was
+started from). It holds:
 
 - `generalized-skill/`: the copy, with placeholders.
 - `config.example.json`: one empty field per placeholder.
 - `findings.json`: every value found, by file, line and kind, **without the value itself**.
 
-**Why some are left for review:** keys, personal emails and home paths are clearly personal, so
-they are replaced. Others could be either: an internal host might be your company's or one from
-documentation, and a repository link might be yours or a public project. Those are listed and
-left unchanged until you decide.
+**Why some are left for review:** keys, passwords, personal emails and home paths are clearly
+personal, so they are replaced. Others could be either: an internal host might be your company's
+or one from documentation, and a chat channel might be your team's or one every workspace has.
+Those are listed and left unchanged until you decide.
 
-**3. Check it found everything planted.** In a terminal:
+**3. Check the result against what was planted.** In a terminal:
 
 ```bash
-./demo.sh check metaskill-output/demo-sales-report-template
+./demo.sh check metaskill-output/demo-incident-runbook-template
 ```
 
-It compares the result with the list of fake values it planted, and says which were replaced,
-left for review or missed. Missed values show the limits of finding values by their shape: a
-bucket name, a chat channel or a currency is not always told apart from ordinary text.
+It lists each fake value and what generalize did with it (replaced, left for review or missed),
+whether that was expected, and the look-alikes it left alone, such as `user@example.com` and the
+`PAGERDUTY_TOKEN` environment variable.
 
 **4. Approve the ones left for review (optional).** Write a decisions file mapping each finding
 ID (from `findings.json`) to `approve` or `skip`, and run generalize again with it:
 
 ```text
-/metaskill generalize demo-sales-report --decisions my-decisions.json --output metaskill-output/sales-approved
+/metaskill generalize demo-incident-runbook --decisions my-decisions.json --output metaskill-output/runbook-approved
 ```
 
-**5. Try the other two.** `demo-deploy-helper` has a token, a password, an internal build host
-and a repository link. `demo-clean` reads every setting from its config: generalize should
-replace nothing, which shows it leaves a clean skill alone. Check each with `./demo.sh check`.
+**5. Try the others.** `demo-meeting-notes` and `demo-weekly-review` are real skills with a team's
+settings in them: generalize finds the bucket, Jira site, channel, time zone and currency, and
+leaves them for review. `demo-weekly-review` also names a person, which `check` lists as missed:
+names are not detected by their shape. `demo-clean` reads every setting from its config:
+generalize should replace nothing. Check each with `./demo.sh check`.
 
 On a skill from your own work, look through the result before you share it. Generalize finds
 values by their shape, so a name or a value written in an unusual way can be missed.
@@ -174,7 +186,7 @@ placeholder. Fill a copy with your own values, or let the demo script fill one w
 values. In a terminal:
 
 ```bash
-./demo.sh fill metaskill-output/demo-sales-report-template
+./demo.sh fill metaskill-output/demo-incident-runbook-template
 ```
 
 It writes `my-config.json`.
@@ -182,7 +194,7 @@ It writes `my-config.json`.
 **2. Personalize.**
 
 ```text
-/metaskill personalize metaskill-output/demo-sales-report-template --config my-config.json
+/metaskill personalize metaskill-output/demo-incident-runbook-template --config my-config.json
 ```
 
 **You should see** how many placeholders were filled, and where the result was saved. Open it:
