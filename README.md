@@ -67,6 +67,7 @@ Type these in a Hermes session. Relative paths start from the folder Hermes was 
 /metaskill configure <skill>, <skill> [--name <name>] [--note <text>]
 /metaskill approve <plan>
 /metaskill plans
+/metaskill view-plan <plan>
 /metaskill stop
 ```
 
