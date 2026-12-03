@@ -52,17 +52,34 @@ ok "Hermes $version"
 
 # 2. A model. Hermes asks for the key itself; this script never sees it.
 echo "2. Model"
-model=$(sed -n '/^model:/,/^[^ ]/s/^  default: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$HERMES_HOME/config.yaml" 2>/dev/null | head -1)
+current() { hermes config get "$1" 2>/dev/null | tail -1; }
+model=$(current model.default)
 if [ -z "$model" ]; then
     warn "Hermes has no model set up."
     if ask "Choose one now with 'hermes model' (it asks for your API key)?"; then
         hermes model || fail "'hermes model' did not finish. Run it yourself, then ./setup.sh again."
-        model=$(sed -n '/^model:/,/^[^ ]/s/^  default: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$HERMES_HOME/config.yaml" 2>/dev/null | head -1)
+        model=$(current model.default)
     fi
     [ -n "$model" ] || fail "Run 'hermes model' to choose a model, then ./setup.sh again."
 fi
+case "$model" in
+    *gpt-6-luna*) ;;
+    *)
+        provider=$(current model.provider)
+        case "$provider" in
+            openai|openai-api)
+                warn "The guide recommends gpt-6-luna: it drafted test tasks most reliably, judged Config Cleanliness best, and costs about a tenth of gpt-5.4-mini."
+                if ask "Switch Hermes' model from $model to gpt-6-luna now?"; then
+                    hermes config set model.default gpt-6-luna >/dev/null \
+                        || fail "Could not switch: run 'hermes config set model.default gpt-6-luna'."
+                    echo "  To switch back later: hermes config set model.default $model"
+                    model=$(current model.default)
+                fi ;;
+            *)
+                warn "The guide's results were measured on OpenAI's gpt-6-luna and gpt-5.4-mini; with $provider, pick a similar model in 'hermes model'." ;;
+        esac ;;
+esac
 ok "Model: $model (to change it: hermes model)"
-case "$model" in *gpt-6-luna*|*gpt-5.4-mini*) ;; *) warn "The guide's results and costs were measured on gpt-6-luna and gpt-5.4-mini; other models work but may differ.";; esac
 
 # 3. The Metaskill plugin: a link from Hermes' plugin folder to this folder.
 echo "3. Metaskill plugin"
