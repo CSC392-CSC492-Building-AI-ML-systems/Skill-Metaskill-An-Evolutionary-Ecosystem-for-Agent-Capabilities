@@ -671,3 +671,48 @@ def test_a_plan_can_be_previewed(command, skills, tmp_path):
     output = command("rank Sums --preview")
     assert "Preview: nothing was run." in output and "agent sessions" in output
     assert not list(tmp_path.rglob("ranked-evaluation.json"))
+
+
+# --- view-plan ----------------------------------------------------------------------------
+
+
+def test_view_plan_shows_a_draft_and_how_to_approve_it(command, skills, root):
+    command("configure skills/adder, skills/summer --name my-sums")
+    out = command("view-plan my-sums")
+    assert CHECK in out and "Task total" in out and "8 agent sessions" in out
+    assert out.endswith("A draft, not approved yet. Check every task and command, then: "
+                        "/metaskill approve my-sums")
+    [plan_id] = saved(root)
+    assert command(f"view-plan {plan_id}") == out  # by ID as well as by name
+    assert command("view-plan MY-SUMS") == out  # names are matched in any case
+
+
+def test_view_plan_shows_an_approved_plan_and_how_to_run_it(command, skills, root):
+    command("configure skills/adder, skills/summer --name my-sums")
+    command("approve my-sums")
+    assert command("view-plan my-sums").endswith("Approved. Run it with: /metaskill rank my-sums")
+
+
+def test_view_plan_says_when_an_approved_plan_was_changed(command, skills, root):
+    command("configure skills/adder, skills/summer --name my-sums")
+    command("approve my-sums")
+    [plan_id] = saved(root)
+    tasks_file = root / plan_id / "tasks.json"
+    tasks_file.write_text(tasks_file.read_text() + " ")
+    out = command("view-plan my-sums")
+    assert "Approved, but it cannot run now:" in out and "changed after it was approved" in out
+
+
+@pytest.mark.parametrize("words, said", [
+    ("view-plan", "Usage: /metaskill view-plan <plan>"),
+    ("view-plan a b", "Usage: /metaskill view-plan <plan>"),
+    ("view-plan nothing-here", "There is no plan nothing-here"),
+    ("view-plan plan-000000", "metaskill view-plan failed:"),
+])
+def test_view_plan_without_a_plan_says_what_to_do(command, root, words, said):
+    assert said in command(words)
+
+
+def test_the_plan_list_says_how_to_view_one(command, skills, root):
+    command("configure skills/adder, skills/summer --name my-sums")
+    assert command("plans").endswith("See one again with: /metaskill view-plan <plan>")
