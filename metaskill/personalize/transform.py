@@ -201,6 +201,24 @@ def _js_string_spans(text: str) -> list[tuple[int, int, str, str]]:
     return spans
 
 
+_XML_RAW = re.compile(r"<!--.*?-->|<!\[CDATA\[.*?\]\]>", re.DOTALL)
+
+
+def _xml_spans(text: str) -> list[tuple[int, int, str, str]]:
+    """The XML file in spans: markup and text, where a value is escaped; CDATA, where it is
+    written as it is (only a `]]>` in it is split, so the section does not end early); and
+    comments, where it is written as it is."""
+    spans, at = [], 0
+    for m in _XML_RAW.finditer(text):
+        if m.start() > at:
+            spans.append((at, m.start(), "xml", ""))
+        spans.append((m.start(), m.end(), "xml_cdata" if m[0].startswith("<![") else "raw", ""))
+        at = m.end()
+    if at < len(text):
+        spans.append((at, len(text), "xml", ""))
+    return spans
+
+
 def _string_spans(text: str, path: str) -> list[tuple[int, int, str, str]]:
     if not path:
         return []
@@ -208,7 +226,7 @@ def _string_spans(text: str, path: str) -> list[tuple[int, int, str, str]]:
     if suffix == ".json":
         return _json_string_spans(text)
     if suffix == ".xml":  # a password with & or < would leave the file invalid
-        return [(0, len(text), "xml", "")]
+        return _xml_spans(text)
     if suffix == ".py":
         return _python_string_spans(text)
     if suffix in _JS_SUFFIXES:
@@ -229,6 +247,8 @@ def _escape_for_span(value: str, kind: str, quote: str) -> str:
         return json.dumps(value, ensure_ascii=False)[1:-1]
     if kind == "xml":  # element text or an attribute in either quote
         return xml_escape(value, {'"': "&quot;", "'": "&apos;"})
+    if kind == "xml_cdata":  # ends this section and opens another around the ">"
+        return value.replace("]]>", "]]]]><![CDATA[>")
     if kind in ("py", "py_triple", "js"):
         return value.replace("\\", "\\\\").replace(quote, "\\" + quote)
     if kind == "py_fstring_raw":

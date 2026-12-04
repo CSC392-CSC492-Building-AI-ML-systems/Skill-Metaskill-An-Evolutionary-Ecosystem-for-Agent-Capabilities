@@ -41,6 +41,7 @@ import shutil
 import stat
 import time
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -298,8 +299,17 @@ def _copy_unchecked(root: Path, skipped: list[SkippedFile],
     return copied
 
 
-# Text files that hold no setup of anyone's, copied unchecked without making the run partial.
-_NOTICE_NAMES = frozenset({"license", "licence", "copying", "notice", ".gitignore"})
+# Text files that hold no one's setup, copied unchecked without making the run partial:
+# notices and project prose by name (README, README.rst too), editor and git settings, and
+# stylesheets and vector images by suffix. A template, script or patch can hold a setting.
+_NOTICE_NAMES = frozenset({
+    "license", "licence", "copying", "notice", "readme", "changelog", "changes", "history",
+    "authors", "contributors", "codeowners",
+})
+_NOTICE_FILES = frozenset({
+    ".gitignore", ".gitattributes", ".dockerignore", ".editorconfig", ".npmignore",
+})
+_NOTICE_SUFFIXES = frozenset({".svg", ".css", ".scss", ".sass", ".less", ".map", ".rst"})
 MAX_NAMED_FILES = 10  # unchecked files named in a warning or message
 
 
@@ -308,7 +318,9 @@ def _may_hold_values(destination: Path, item: SkippedFile) -> bool:
     but binary data and licence notices. An image is not; a .bat, .html or .netrc is."""
     if item.reason is SkipReason.BINARY:
         return False
-    if PurePosixPath(item.path).name.casefold() in _NOTICE_NAMES:
+    path = PurePosixPath(item.path)
+    if (path.name.casefold() in _NOTICE_FILES or path.stem.casefold() in _NOTICE_NAMES
+            or path.suffix.casefold() in _NOTICE_SUFFIXES):
         return False
     if item.reason is not SkipReason.UNSUPPORTED:  # too large, or text not in UTF-8
         return True
@@ -578,7 +590,7 @@ def _rescan(skill_dir: Path, transformed: dict[str, str], limits: dict[str, int]
 
 
 def _message(partial: bool, unresolved: list, incomplete: bool,
-             over_limits: bool, unchecked_text: list[str] = ()) -> str:
+             over_limits: bool, unchecked_text: Sequence[str] = ()) -> str:
     if not partial:
         return ("The skill was generalized: values were replaced with placeholders and "
                 "nothing is left for review.")

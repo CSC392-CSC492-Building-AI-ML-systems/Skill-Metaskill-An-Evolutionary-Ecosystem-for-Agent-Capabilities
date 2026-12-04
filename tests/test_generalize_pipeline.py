@@ -1106,6 +1106,15 @@ LOGIN_SECRET = "Xq7!pL2" + "@vR9#mK4z"
     ("db.properties", f"db.password={LOGIN_SECRET}\n"),
     ("settings.xml", f"<server><id>nexus</id><password>{LOGIN_SECRET}</password></server>\n"),
     ("secrets.xml", f'<cfg><ns:apiKey type="x">{LOGIN_SECRET}</ns:apiKey></cfg>\n'),
+    # XML outside an element's text: CDATA, .NET key/value pairs (either order), name/value
+    # entries, a secret-named attribute, and a connection string's Password=.
+    ("cdata.xml", f"<cfg><password><![CDATA[{LOGIN_SECRET}]]></password></cfg>\n"),
+    ("web.xml", f'<appSettings><add key="ApiKey" value="{LOGIN_SECRET}"/></appSettings>\n'),
+    ("app.xml", f"<appSettings><add value='{LOGIN_SECRET}' key='DbPassword' /></appSettings>\n"),
+    ("ant.xml", f'<project><property name="db.password" value="{LOGIN_SECRET}"/></project>\n'),
+    ("conn.xml", f'<db user="dana" password="{LOGIN_SECRET}"/>\n'),
+    ("dotnet.xml", '<connectionStrings><add name="Db" connectionString="Server=db;User Id=dana;'
+                   f'Password={LOGIN_SECRET};"/></connectionStrings>\n'),
 ], ids=lambda value: value if "\n" not in value else "")  # the file name, never the secret
 def test_login_and_settings_files_are_scanned(tmp_path, name, text):
     skill = write_skill(tmp_path / "skill", {"SKILL.md": "Deploy it.\n", name: text})
@@ -1121,8 +1130,11 @@ def test_login_and_settings_files_are_scanned(tmp_path, name, text):
     ("settings.xml", "<policy><passwordPolicy>strict</passwordPolicy></policy>\n"),  # a setting
     ("settings.xml", "<server><password>${env.NEXUS_PASSWORD}</password></server>\n"),
     (".pgpass", "# host:port:db:user:password\n"),  # a comment
+    (".pgpass", f"  # db.example.net:5432:app:dana:{LOGIN_SECRET}\n"),  # an indented comment
+    ("app.xml", '<add key="Theme" value="dark1234"/><add key="tokenExpiry" value="3600"/>\n'),
+    ("app.xml", '<add name="Db" connectionString="Server=db;Password=$(DB_PASSWORD)"/>\n'),
     (".netrc", "machine api.example.net login dana\n"),  # no password in it
-])
+], ids=lambda value: value if "\n" not in value else "")  # the file name, never the text
 def test_login_file_shapes_without_a_secret(tmp_path, name, text):
     skill = write_skill(tmp_path / "skill", {"SKILL.md": "Deploy it.\n", name: text})
     findings = [f for f in scan_skill(skill).findings if f.file == name]
@@ -1159,8 +1171,24 @@ def test_an_unchecked_text_file_is_named_and_makes_the_run_partial(tmp_path):
     assert any(w.endswith("LICENSE, deploy.bat, logo.png") for w in result["warnings"])
 
 
-def test_a_licence_and_an_image_leave_the_run_ok(tmp_path):
+@pytest.mark.parametrize("name", [
+    "COPYING", "README", "README.rst", "CHANGELOG", "icon.svg", "style.css", ".gitattributes",
+])
+def test_files_that_hold_no_setup_leave_the_run_ok(tmp_path, name):
     skill = write_skill(tmp_path / "skill", {
-        "SKILL.md": "Deploy it.\n", "COPYING": "GPL\n",
+        "SKILL.md": "Deploy it.\n", name: "Plain text.\n",
         "logo.png": b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"})
-    assert generalize_skill(skill, tmp_path / "result")["status"] == "ok"
+    result = generalize_skill(skill, tmp_path / "result")
+    assert result["status"] == "ok"
+    assert any(name in w for w in result["warnings"])  # still named as unchecked
+
+
+def test_cdata_and_comments_take_a_value_as_it_is(tmp_path):
+    from metaskill.personalize.transform import substitute
+    text = ("<a><password><![CDATA[{{config.p}}]]></password><!-- {{config.p}} -->"
+            '<v x="{{config.p}}">{{config.p}}</v></a>')
+    written = substitute(text, {"p": "a&b]]>c"}, "settings.xml").text
+    assert "<!-- a&b]]>c -->" in written  # a comment is not parsed
+    import xml.etree.ElementTree as ElementTree
+    root = ElementTree.fromstring(written)
+    assert root.find("password").text == root.find("v").text == root.find("v").get("x") == "a&b]]>c"
