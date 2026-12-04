@@ -8,7 +8,7 @@ other separates decisions from proposals.
 ## Run it, inside Hermes
 
 ```
-/metaskill rank document-to-action-items, meeting-action-items --tasks examples/skill-comparison/tasks.json --config examples/skill-comparison/eval-config.json
+/metaskill evaluate rank document-to-action-items, meeting-action-items --tasks examples/skill-comparison/tasks.json --config examples/skill-comparison/eval-config.json
 ```
 
 Start Hermes in the repo root. It makes 16 short sessions in Docker (2 skills × 2 tasks × 2 runs,

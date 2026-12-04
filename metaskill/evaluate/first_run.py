@@ -78,7 +78,7 @@ def preview(skills: list[str], config: EvaluationConfig, tasks: list[Task] | Non
     if tasks is None:
         lines.append("No task file: no agent sessions, and Quality, Robustness and Efficiency "
                      "would be skipped. Add --tasks <file>, or draft tasks with "
-                     "/metaskill configure <skill>.")
+                     "/metaskill evaluate plan <skill>.")
     else:
         # Without a judge, the runner makes no run of a task that has an LLM check.
         unjudged = [] if judge_available else [

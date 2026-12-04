@@ -45,6 +45,10 @@ PLAN_ID = re.compile(r"plan-[0-9a-f]{6}")
 # starting like an ID, so the two cannot be confused.
 PLAN_NAME = re.compile(r"(?!(?i:plan-))[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 DRAFT, APPROVED = "draft", "approved"
+# Words typed after /metaskill evaluate: a plan named one would make "evaluate <name>" run
+# that command instead (a plan named stop would stop the running evaluations).
+RESERVED_NAMES = frozenset({"rank", "plan", "plans", "view", "view-plan", "approve",
+                            "settings", "stop"})
 RUNS_PER_TASK = 2  # in a new plan's config.json; Robustness needs at least two
 MAX_TASKS, MAX_FILES, MAX_CHECKS = 3, 4, 4
 MAX_FILE_CHARS, MAX_TEXT_CHARS = 4_000, 1_000
@@ -268,13 +272,13 @@ def ready(plan_id: str, operation: str, *, root: Path | None = None
     plan = load(plan_id, root)
     if plan.status != APPROVED:
         raise PlanError(f"{plan.id} is a draft, so its tasks are not run. Review the files in "
-                        f"{plan.folder}, then: /metaskill approve {plan.id}")
+                        f"{plan.folder}, then: /metaskill evaluate approve {plan.id}")
     if _approval(plan) != plan.data.get("approved_files"):
         raise PlanError(f"{plan.id} was changed after it was approved. Review it, then: "
-                        f"/metaskill approve {plan.id}")
+                        f"/metaskill evaluate approve {plan.id}")
     count = len(plan.data["skills"])
     if operation == "evaluate" and count != 1:
-        raise PlanError(f"{plan.id} has {count} skills: use /metaskill rank {plan.id}")
+        raise PlanError(f"{plan.id} has {count} skills: use /metaskill evaluate rank {plan.id}")
     if operation == "rank" and count < 2:
         raise PlanError(f"{plan.id} has one skill: use /metaskill evaluate {plan.id}")
     warnings = []
@@ -322,6 +326,8 @@ def _check_name(name: str, root: Path | None) -> None:
     if not PLAN_NAME.fullmatch(name):
         raise PlanError("a plan name is one word of up to 40 letters, digits, - and _, and "
                         "does not start with plan-")
+    if name.casefold() in RESERVED_NAMES:
+        raise PlanError(f"{name} is a command after /metaskill evaluate; choose another name")
     taken = [plan.id for plan in all_plans(root) if _has_name(plan, name)]
     if taken:
         raise PlanError(f"the name {name} is already used by {taken[0]}; choose another")
@@ -338,7 +344,7 @@ def load(plan_id: str, root: Path | None = None) -> Plan:
                 for s in data["skills"]):
             raise ValueError("unexpected content")
     except FileNotFoundError:
-        raise PlanError(f"there is no plan {plan_id}; /metaskill plans lists them") from None
+        raise PlanError(f"there is no plan {plan_id}; /metaskill evaluate plans lists them") from None
     except (OSError, ValueError, KeyError, TypeError):
         raise PlanError(f"{plan_id}: plan.json cannot be used") from None
     return Plan(folder, data)

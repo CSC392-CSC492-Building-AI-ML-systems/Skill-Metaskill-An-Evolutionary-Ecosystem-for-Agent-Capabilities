@@ -5,7 +5,7 @@ and gives a plugin command no interrupt signal. When the CLI lets go, the gatewa
 command to its end, sessions and model calls included. So an evaluation registers here while
 it runs, and is stopped by:
 
-- `/metaskill stop` (stop_all): every evaluation of the same Hermes profile in this process;
+- `/metaskill evaluate stop` (stop_all): every evaluation of the same Hermes profile in this process;
 - Hermes' own interrupt flag (tools.interrupt) for the thread that started it, set when the
   user interrupts an agent turn whose `metaskill` tool call started the evaluation.
 
@@ -26,7 +26,7 @@ POLL = 0.5  # seconds between checks while a runner call runs
 
 
 class EvaluationStopped(Exception):
-    """The evaluation was stopped (/metaskill stop, or Hermes interrupted the turn)."""
+    """The evaluation was stopped (/metaskill evaluate stop, or Hermes interrupted the turn)."""
 
 
 @dataclass
@@ -93,7 +93,7 @@ def stop_all() -> int:
     with _lock:
         mine = [run for run in _runs.values() if run.owner == owner]
     for run in mine:
-        run.stop("stopped with /metaskill stop")
+        run.stop("stopped with /metaskill evaluate stop")
     return len(mine)
 
 

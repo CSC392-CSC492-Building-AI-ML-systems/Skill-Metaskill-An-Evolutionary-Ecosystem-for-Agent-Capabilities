@@ -4,7 +4,7 @@ Keep descriptions short: this schema is sent to the model on every turn.
 Step-by-step guidance lives in the bundled skill (skills/guide/SKILL.md).
 """
 
-# settings only reads evaluate's saved settings: the user changes them with /metaskill settings.
+# settings only reads evaluate's saved settings: the user changes them with /metaskill evaluate settings.
 OPERATIONS = ("generalize", "personalize", "evaluate", "rank", "settings")
 
 METASKILL = {

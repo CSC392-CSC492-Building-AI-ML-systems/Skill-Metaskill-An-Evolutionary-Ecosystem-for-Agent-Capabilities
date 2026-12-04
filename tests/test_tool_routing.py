@@ -291,7 +291,7 @@ def test_command_runs_a_path_itself_and_prints_the_result(fake_evaluate):
 
 
 def test_command_splits_a_rank_list_and_reads_config(fake_evaluate):
-    tools.make_command_handler(FakeCtx())('rank x, "skills/gcp" --config c.json')
+    tools.make_command_handler(FakeCtx())('evaluate rank x, "skills/gcp" --config c.json')
     target, kwargs = fake_evaluate["rank"]
     assert target == ["x", "skills/gcp"] and kwargs["config_path"] == "c.json"
 
@@ -326,7 +326,7 @@ def test_command_finds_an_installed_skill_by_name(fake_evaluate, installed, name
 
 
 def test_command_ranks_a_mix_of_names_and_paths(fake_evaluate, installed):
-    tools.make_command_handler(FakeCtx())("rank deploy, skills/gcp, web/crawl")
+    tools.make_command_handler(FakeCtx())("evaluate rank deploy, skills/gcp, web/crawl")
     assert fake_evaluate["rank"][0] == [installed["deploy"], "skills/gcp", installed["crawl"]]
 
 
@@ -344,8 +344,8 @@ def test_a_name_with_several_skills_lists_them_and_runs_nothing(fake_evaluate, i
     assert fake_evaluate == {} and ctx.injected == []
 
 
-@pytest.mark.parametrize("request_text", ["evaluate nothing-here", "rank my skills",
-                                          "rank deploy, nothing-here"])
+@pytest.mark.parametrize("request_text", ["evaluate nothing-here", "evaluate rank my skills",
+                                          "evaluate rank deploy, nothing-here"])
 def test_an_unknown_skill_says_how_to_name_one_and_runs_nothing(fake_evaluate, installed,
                                                                 request_text):
     ctx = FakeCtx()
@@ -354,7 +354,7 @@ def test_an_unknown_skill_says_how_to_name_one_and_runs_nothing(fake_evaluate, i
     assert fake_evaluate == {} and ctx.injected == []
 
 
-@pytest.mark.parametrize("request_text", ["evaluate", "rank", "rank ,"])
+@pytest.mark.parametrize("request_text", ["evaluate", "evaluate rank", "evaluate rank ,"])
 def test_an_operation_without_skills_says_how_to_name_one(fake_evaluate, request_text):
     ctx = FakeCtx()
     assert tools.SKILL_HELP in tools.make_command_handler(ctx)(request_text)
@@ -841,7 +841,7 @@ def test_command_passes_tasks_on_with_or_without_config(fake_evaluate, workspace
     handler("evaluate skills/gcp --tasks t.json")
     assert fake_evaluate["evaluate"][1]["tasks_path"].endswith("t.json")
     assert fake_evaluate["evaluate"][1]["config_path"] is None
-    handler('rank x, skills/gcp --tasks "my tasks.json" --config c.json')
+    handler('evaluate rank x, skills/gcp --tasks "my tasks.json" --config c.json')
     _, kwargs = fake_evaluate["rank"]
     assert kwargs["tasks_path"].endswith("my tasks.json") and kwargs["config_path"].endswith("c.json")
 

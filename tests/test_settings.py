@@ -1,4 +1,4 @@
-"""/metaskill settings: evaluate's saved settings (metaskill/evaluate/settings.py,
+"""/metaskill evaluate settings: evaluate's saved settings (metaskill/evaluate/settings.py,
 docs/evaluate/settings.md). conftest.py gives every test its own, empty saved file."""
 
 import json
@@ -113,7 +113,7 @@ def test_setting_the_default_saves_nothing(saved_file):
     assert settings.set_value("agent_timeout", "600s") == ("300 s", "600 s")
     assert json.loads(saved_file.read_text()) == {}
     assert "runs_per_task: 3 (default)" in settings.show()
-    assert handler()("settings set runs_per_task 3") == "runs_per_task is already 3."
+    assert handler()("evaluate settings set runs_per_task 3") == "runs_per_task is already 3."
 
 
 @pytest.mark.parametrize("name, why", [
@@ -179,7 +179,7 @@ def test_a_value_saved_before_the_caps_can_be_fixed_on_its_own(saved_file):
     set or reset of that one setting fixes it without losing the others."""
     saved_file.parent.mkdir(parents=True, exist_ok=True)
     saved_file.write_text(json.dumps({"runs_per_task": 500, "agent_model": "m"}))
-    with pytest.raises(settings.SettingsError, match="settings set <setting> <value>"):
+    with pytest.raises(settings.SettingsError, match="evaluate settings set <setting> <value>"):
         settings.show()
     # Another setting is saved while the bad one is there, and the reply says which is bad.
     with pytest.raises(settings.SettingsError, match="saved judge_retries: 1 → 2, but .* still "
@@ -219,8 +219,8 @@ def test_picking_the_current_value_in_the_menu_says_so(saved_file):
 def test_a_setting_name_in_any_case_is_that_setting(saved_file):
     assert settings.set_value("RUNS_PER_TASK", "5") == ("3", "5")
     assert json.loads(saved_file.read_text()) == {"runs_per_task": 5}
-    assert handler()("settings set Runs_Per_Task 2").startswith("runs_per_task: 5 → 2.")
-    assert handler()("settings reset RUNS_PER_TASK") == "runs_per_task is back to its default."
+    assert handler()("evaluate settings set Runs_Per_Task 2").startswith("runs_per_task: 5 → 2.")
+    assert handler()("evaluate settings reset RUNS_PER_TASK") == "runs_per_task is back to its default."
 
 
 def test_weights_or_an_unknown_key_in_the_saved_file_are_ignored_with_a_warning(saved_file):
@@ -281,7 +281,7 @@ def test_reset_all_keeps_keys_that_are_not_settings(saved_file):
     saved_file.write_text(json.dumps({"runs_per_task": 5, "my_note": "x"}))
     assert settings.reset() == ["runs_per_task"]
     assert json.loads(saved_file.read_text()) == {"my_note": "x"}
-    assert handler()("settings reset") == ("Nothing was saved: every setting is already its "
+    assert handler()("evaluate settings reset") == ("Nothing was saved: every setting is already its "
                                            "default.")
     saved_file.write_text(json.dumps({"runs_per_task": 5}))  # only settings: the file goes
     assert settings.reset() == ["runs_per_task"] and not saved_file.exists()
@@ -400,7 +400,7 @@ def test_a_cancel_or_timeout_ends_the_menu_keeping_what_was_saved(saved_file):
 
 def test_custom_value_ends_with_the_command_to_type(saved_file):
     out = settings.menu(Asker("models", "agent_model", settings.CUSTOM))
-    assert "/metaskill settings set agent_model <value>" in out
+    assert "/metaskill evaluate settings set agent_model <value>" in out
     assert "No settings changed." in out
 
 
@@ -428,48 +428,49 @@ def test_no_answer_to_the_first_question_means_nothing_can_ask():
 
 
 def test_the_command_opens_the_menu_where_hermes_can_ask(saved_file):
-    out = handler(ask_choice=Asker("runs", "runs_per_task", "2"))("settings")
+    out = handler(ask_choice=Asker("runs", "runs_per_task", "2"))("evaluate settings")
     assert "runs_per_task: 3 → 2" in out
 
 
 @pytest.mark.parametrize("ctx", [{}, {"ask_choice": Asker()}])
 def test_without_a_prompt_the_command_prints_the_settings_and_the_usage(ctx):
-    out = handler(**ctx)("settings")
+    out = handler(**ctx)("evaluate settings")
     assert "runs_per_task: 3 (default)" in out and out.endswith(settings.USAGE)
 
 
-@pytest.mark.parametrize("request_", ["settings set", "settings set runs_per_task",
-                                      "settings show extra", "settings frobnicate",
-                                      "settings reset a b"])
+@pytest.mark.parametrize("request_", ["evaluate settings set", "evaluate settings set runs_per_task",
+                                      "evaluate settings show extra", "evaluate settings frobnicate",
+                                      "evaluate settings reset a b"])
 def test_an_incomplete_or_unknown_settings_command_gets_the_usage(request_):
     assert handler()(request_) == settings.USAGE
 
 
 def test_set_through_the_command_says_one_run_skips_robustness(saved_file):
-    out = handler()("settings set runs_per_task 1")
+    out = handler()("evaluate settings set runs_per_task 1")
     assert out.splitlines()[-1] == ("Note: skips Robustness, which compares at least two "
                                     "runs of a task.")
-    assert "Note:" not in handler()("settings set runs_per_task 2")
+    assert "Note:" not in handler()("evaluate settings set runs_per_task 2")
 
 
 def test_set_show_and_reset_through_the_command(saved_file):
     run = handler()
-    assert run("settings set runs_per_task 4").startswith("runs_per_task: 3 → 4.")
-    assert run("settings set runs_per_task 4") == "runs_per_task is already 4."
-    assert "runs_per_task: 4 (saved; default 3)" in run("settings show")
-    assert run("settings set run_per_task 4").startswith("metaskill settings: there is no")
-    assert run("settings reset runs_per_task") == "runs_per_task is back to its default."
-    assert run("settings reset") == "Nothing was saved: every setting is already its default."
+    assert run("evaluate settings set runs_per_task 4").startswith("runs_per_task: 3 → 4.")
+    assert run("evaluate settings set runs_per_task 4") == "runs_per_task is already 4."
+    assert "runs_per_task: 4 (saved; default 3)" in run("evaluate settings show")
+    assert run("evaluate settings set run_per_task 4").startswith("metaskill evaluate settings: there is no")
+    assert run("evaluate settings reset runs_per_task") == "runs_per_task is back to its default."
+    assert run("evaluate settings reset") == "Nothing was saved: every setting is already its default."
 
 
 def test_a_model_name_with_spaces_is_one_value(saved_file):
-    handler()('settings set agent_model "my model"')
+    handler()('evaluate settings set agent_model "my model"')
     assert json.loads(saved_file.read_text()) == {"agent_model": "my model"}
 
 
 def test_the_usage_lists_settings():
-    assert "settings [show | set <setting> <value> | reset [<setting>]]" in tools.USAGE
-    assert "settings [show" in handler()("")
+    assert "/metaskill evaluate settings " in tools.USAGE
+    assert "show | set <setting> <value> | reset [<setting>]" in tools.USAGE
+    assert "/metaskill evaluate settings " in handler()("")
 
 
 def test_the_tool_reads_the_settings_but_cannot_change_them(saved_file):
@@ -554,15 +555,15 @@ def _report(folder):
 
 
 def test_a_plan_runs_with_its_own_settings_unless_overridden(command, skills, tmp_path):
-    command("configure skills/adder, skills/summer --name Sums")
-    command("approve Sums")
+    command("evaluate plan skills/adder, skills/summer --name Sums")
+    command("evaluate approve Sums")
     settings.set_value("judge_retries", "3")  # not the plan's
-    out = command("rank Sums")
+    out = command("evaluate rank Sums")
     assert out.startswith("Plan plan-") and "--override" not in out.splitlines()[0]
     meta = _report(tmp_path)["meta"]
     assert "settings_override" not in meta and "judge_retries" not in meta.get("settings", {})
 
-    out = command("rank Sums --override")
+    out = command("evaluate rank Sums --override")
     assert "with your settings instead of the plan's (--override)" in out.splitlines()[0]
     meta = _report(tmp_path)["meta"]
     assert meta["settings_override"] is True
@@ -570,10 +571,10 @@ def test_a_plan_runs_with_its_own_settings_unless_overridden(command, skills, tm
 
 
 def test_override_takes_a_config_file_too(command, skills, tmp_path):
-    command("configure skills/adder, skills/summer --name Sums")
-    command("approve Sums")
+    command("evaluate plan skills/adder, skills/summer --name Sums")
+    command("evaluate approve Sums")
     (tmp_path / "mine.json").write_text(json.dumps({"judge_retries": 2}))
-    command("rank Sums --override --config mine.json")
+    command("evaluate rank Sums --override --config mine.json")
     meta = _report(tmp_path)["meta"]
     assert meta["settings"]["judge_retries"] == {"value": 2, "source": "--config"}
 
@@ -581,10 +582,10 @@ def test_override_takes_a_config_file_too(command, skills, tmp_path):
 def test_override_runs_the_plans_own_tasks_and_records_the_plan(command, skills, tmp_path):
     """Only a plan runs its tasks (plans, da655ab): --override passes the plan, so its
     tasks run, and a tasks_path in the user's --config does not replace them."""
-    command("configure skills/adder, skills/summer --name Sums")
-    command("approve Sums")
+    command("evaluate plan skills/adder, skills/summer --name Sums")
+    command("evaluate approve Sums")
     (tmp_path / "mine.json").write_text(json.dumps({"tasks_path": "elsewhere.json"}))
-    out = command("rank Sums --override --config mine.json")
+    out = command("evaluate rank Sums --override --config mine.json")
     assert "belongs to an evaluation plan" not in out and "not a usable task file" not in out
     report = _report(tmp_path)
     assert report["meta"]["plan_id"].startswith("plan-")
@@ -594,21 +595,21 @@ def test_override_runs_the_plans_own_tasks_and_records_the_plan(command, skills,
 
 def test_override_does_not_skip_approval(command, skills, tmp_path):
     """--override changes the settings, never whether the plan may run."""
-    command("configure skills/adder, skills/summer --name Sums")  # a draft
-    assert "is a draft, so its tasks are not run" in command("rank Sums --override")
-    command("approve Sums")
+    command("evaluate plan skills/adder, skills/summer --name Sums")  # a draft
+    assert "is a draft, so its tasks are not run" in command("evaluate rank Sums --override")
+    command("evaluate approve Sums")
     plan_json = next((tmp_path / "plans").rglob("plan.json"))  # the root fixture's folder
     data = json.loads(plan_json.read_text(encoding="utf-8"))
     data["skills"].pop()  # edited after approval
     plan_json.write_text(json.dumps(data), encoding="utf-8")
-    assert "changed after it was approved" in command("rank Sums --override")
+    assert "changed after it was approved" in command("evaluate rank Sums --override")
 
 
 @pytest.mark.parametrize("extra", ["--config c.json", "--tasks t.json", "--override extra"])
 def test_a_plan_still_refuses_anything_but_override(command, skills, extra):
-    command("configure skills/adder, skills/summer --name Sums")
-    command("approve Sums")
-    assert "takes nothing else, but --override" in command(f"rank Sums {extra}")
+    command("evaluate plan skills/adder, skills/summer --name Sums")
+    command("evaluate approve Sums")
+    assert "takes nothing else, but --override" in command(f"evaluate rank Sums {extra}")
 
 
 # --- infra_retries (MET-50, #84) ---------------------------------------------------------

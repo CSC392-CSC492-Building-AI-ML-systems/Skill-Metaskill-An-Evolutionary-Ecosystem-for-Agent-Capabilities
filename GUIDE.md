@@ -67,7 +67,7 @@ The script checks each step and only does what is missing, so it can be run agai
 1. **Hermes.** If Hermes is not installed, it asks whether to install it now with Hermes'
    official installer. Answer `n` to install it yourself from
    <https://hermes-agent.nousresearch.com/> and run the script again. A version older than
-   v0.22.5 works, with a warning: only `/metaskill settings` looks different.
+   v0.22.5 works, with a warning: only `/metaskill evaluate settings` looks different.
 2. **A model.** If Hermes has no model set up, it offers to open Hermes' own `hermes model`:
    choose the provider and model (gpt-6-luna), and paste your key when Hermes asks. The key
    goes straight into Hermes' settings: the script never sees or saves it. If Hermes already
@@ -167,18 +167,18 @@ whether that was expected, and the look-alikes it left alone, such as `user@exam
 **4. Decide the ones left for review (optional).** List them:
 
 ```text
-/metaskill review demo-incident-runbook
+/metaskill generalize review demo-incident-runbook
 ```
 
 Each is shown by number, file, line and kind, without the value: open the skill at that line to
 see it. Then approve or skip them, for example:
 
 ```text
-/metaskill review demo-incident-runbook approve all
+/metaskill generalize review demo-incident-runbook approve all
 ```
 
 (`approve 1,3 skip 2` decides them one by one; on Hermes v0.22.5 or later, plain
-`/metaskill review demo-incident-runbook` asks about each in turn.) It generalizes again into
+`/metaskill generalize review demo-incident-runbook` asks about each in turn.) It generalizes again into
 `metaskill-output/demo-incident-runbook-reviewed/`, where the approved values are placeholders
 too, and says which `personalize` command to run next.
 
@@ -254,7 +254,7 @@ items.
 **1. Draft a plan.**
 
 ```text
-/metaskill configure document-to-action-items, meeting-action-items --name actions
+/metaskill evaluate plan document-to-action-items, meeting-action-items --name actions
 ```
 
 You get a plan named `actions` with up to 3 drafted tasks, each with the prompt the agent gets and
@@ -269,7 +269,7 @@ whose checks work.
 **2. Approve it.**
 
 ```text
-/metaskill approve actions
+/metaskill evaluate approve actions
 ```
 
 A plan only runs once a person has approved it, and again after any change to it.
@@ -277,7 +277,7 @@ A plan only runs once a person has approved it, and again after any change to it
 **3. See what it would cost, without running anything.**
 
 ```text
-/metaskill rank actions --preview
+/metaskill evaluate rank actions --preview
 ```
 
 It says how many agent sessions and model calls the run makes. Nothing runs.
@@ -285,23 +285,23 @@ It says how many agent sessions and model calls the run makes. Nothing runs.
 **4. Run it.**
 
 ```text
-/metaskill rank actions
+/metaskill evaluate rank actions
 ```
 
 **Cost:** about 16 short agent sessions plus a few judge calls: about $0.02 and 2 minutes on
 gpt-6-luna (about $0.15 and 3 minutes on gpt-5.4-mini).
 
-**To stop a run**, type `/metaskill stop`. **Ctrl-C does not stop it**: the run continues in the
+**To stop a run**, type `/metaskill evaluate stop`. **Ctrl-C does not stop it**: the run continues in the
 background. If Hermes is busy and will not take the command, press Ctrl-C once, then type
-`/metaskill stop`.
+`/metaskill evaluate stop`.
 
 When it finishes, you get a ranking table and a recommendation, and a report folder under
-`evaluation-reports/`. Part 6 explains how to read it. `/metaskill plans` lists your plans.
+`evaluation-reports/`. Part 6 explains how to read it. `/metaskill evaluate plans` lists your plans.
 
 Drafted tasks differ each time, so results vary between plans: in our runs these two skills
 sometimes showed a lift (the skill helped), often none, since a capable agent already does much
 of what they teach. A plan whose runs all fail, with each
-skill and without one, has tasks nobody could pass: draft a new one with `configure`.
+skill and without one, has tasks nobody could pass: draft a new one with `evaluate plan`.
 
 > Advanced: you can write the tasks yourself and pass them with `--tasks <file>`. See
 > `examples/skill-comparison/` for an example and `docs/evaluate.md` for the format.
@@ -352,7 +352,7 @@ the guide wrote in this folder: `metaskill-output/demo-*`, the `demo-*-config.js
 and `my-config.json`. Your other skills and outputs are untouched, and so is
 `evaluation-reports/`: delete the reports you do not need yourself. If `./setup.sh` switched your model to
 gpt-6-luna, it asks whether to switch back to the one you had (unless you have changed it
-since). Then, in Hermes, `/metaskill settings reset` if you changed any settings.
+since). Then, in Hermes, `/metaskill evaluate settings reset` if you changed any settings.
 
 The Metaskill plugin stays installed. To turn it off: `hermes plugins disable metaskill`.
 
@@ -363,13 +363,14 @@ The Metaskill plugin stays installed. To turn it off: `hermes plugins disable me
 | What you see | What to do |
 |---|---|
 | `/metaskill` gives "unknown command" | In a terminal, run `./setup.sh` again, then restart Hermes. |
+| `✗ Unknown command: rank` (or `review`, `configure`, `approve`...) | That command moved under `generalize` or `evaluate`, and nothing ran. Type the form it shows, such as `/metaskill evaluate rank a, b`. |
 | `No skill found for ...` | Check the name with `/metaskill skills`. For a path, check the `Folder:` line of `/metaskill`: paths start from there. |
 | A demo skill is not found | Restart Hermes after `./demo.sh install`. |
-| `the drafted tasks did not pass validation` | Run the same `configure` command again: each draft is different. |
-| `Every task run failed, with each skill and without one` | The plan's tasks are at fault, not the skills. Draft a new plan with `configure`, and read its checks before approving. |
+| `the drafted tasks did not pass validation` | Run the same `evaluate plan` command again: each draft is different. |
+| `Every task run failed, with each skill and without one` | The plan's tasks are at fault, not the skills. Draft a new plan with `evaluate plan`, and read its checks before approving. |
 | Clarity or Config Cleanliness is `skipped` | No model is available. Check that you can chat with Hermes normally. |
 | `the judge model's provider did not answer` | Your provider failed or hit a rate limit. Wait a minute and try again. |
-| Part 5 is slow, or some runs show as errors | Low memory runs fewer sessions at once. Close other programs, or `/metaskill settings set max_parallel_runs 4`. Runs that could not start are not counted against the skill. |
+| Part 5 is slow, or some runs show as errors | Low memory runs fewer sessions at once. Close other programs, or `/metaskill evaluate settings set max_parallel_runs 4`. Runs that could not start are not counted against the skill. |
 | `running the tasks needs ...` | Docker is not running. Start it and try again. |
 
 ## Reporting a problem

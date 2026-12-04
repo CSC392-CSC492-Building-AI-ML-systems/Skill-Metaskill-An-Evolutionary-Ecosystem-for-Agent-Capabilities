@@ -22,7 +22,7 @@ included.
 | Docker, installed and running | Task runs only (`--tasks`, plans) | `docker info` |
 | Free memory: about 860 MB per session at once (350 MB for Hermes, up to 512 MB for its container) | Task runs: about 14 GB for the default 16 at once; with less, fewer run at once ([docs/evaluate/runner.md](docs/evaluate/runner.md) 2.7) | |
 
-`generalize`, `personalize`, and `evaluate`/`rank` without tasks do not need Docker. If something
+`generalize`, `personalize`, and `evaluate` (or `evaluate rank`) without tasks do not need Docker. If something
 is missing, the plugin says what ([docs/evaluate/dependencies.md](docs/evaluate/dependencies.md)).
 
 Task runs also need the sandbox image, pinned by digest:
@@ -58,17 +58,21 @@ Type these in a Hermes session. Relative paths start from the folder Hermes was 
 
 ```text
 /metaskill generalize <skill> [--decisions <file>] [--output <dir>]
-/metaskill review <skill> [--from <dir>] [approve all | approve 1,3 skip 2]
-/metaskill personalize <skill> [--config <file>] [--output <dir>]
+/metaskill generalize review <skill> [--from <dir>] [approve all | approve 1,3 skip 2]
+/metaskill personalize <template> [--output <dir>]
+/metaskill personalize <template> --config <file> [--output <dir>]
+
 /metaskill evaluate <skill> [--tasks <file>] [--config <file>] [--preview]
-/metaskill rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview]
+/metaskill evaluate rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview]
+/metaskill evaluate plan <skill>, <skill> [--name <name>] [--note <text>]
+/metaskill evaluate plans
+/metaskill evaluate view <plan>
+/metaskill evaluate approve <plan>
+/metaskill evaluate rank <plan>
+/metaskill evaluate settings [show | set <setting> <value> | reset [<setting>]]
+/metaskill evaluate stop
+
 /metaskill skills [text]
-/metaskill settings [show | set <setting> <value> | reset [<setting>]]
-/metaskill configure <skill>, <skill> [--name <name>] [--note <text>]
-/metaskill approve <plan>
-/metaskill plans
-/metaskill view-plan <plan>
-/metaskill stop
 ```
 
 Or ask the agent in plain words ("generalize my deploy skill"): it reads the bundled
@@ -91,7 +95,7 @@ findings.json          every finding by file, line and rule, never the value
 ```
 
 Clear-cut values are replaced. Uncertain ones are left unchanged **for review** and listed by ID;
-to replace or keep them, run `/metaskill review <skill>`: it lists them by number (file, line and
+to replace or keep them, run `/metaskill generalize review <skill>`: it lists them by number (file, line and
 kind, never the value), or asks about each one where Hermes can, and generalizes again with your
 answers into `<skill>-reviewed`. Or write a decisions file (`{"<id>": "approve"}` or `"skip"`)
 and run again with `--decisions`. The source skill is never changed. Accuracy, edge cases and limits:
@@ -137,23 +141,23 @@ Full design: [docs/evaluate.md](docs/evaluate.md).
 
 ### Plans
 
-`configure` has a model draft up to 3 tasks for the skills and checks them in the sandbox.
-Review the files it shows, then `approve` the plan; `rank <plan>` (or `evaluate <plan>`) then runs
+`evaluate plan` has a model draft up to 3 tasks for the skills and checks them in the sandbox.
+Review the files it shows, then `evaluate approve` the plan; `evaluate rank <plan>` (or `evaluate <plan>`) then runs
 the same tasks every time. A plan edited after approval must be approved again
 ([docs/evaluate/plans.md](docs/evaluate/plans.md)).
 
 ### Settings
 
-`/metaskill settings` opens a menu for what `evaluate` and `rank` use (runs per task, parallel
+`/metaskill evaluate settings` opens a menu for what `evaluate` and `rank` use (runs per task, parallel
 sessions, safety tier, the agent's and judge's models and limits) and saves it for your Hermes
-profile. `settings set <setting> <value>` does the same in one line. A `--config <file>` overrides
+profile. `evaluate settings set <setting> <value>` does the same in one line. A `--config <file>` overrides
 the settings it holds ([docs/evaluate/settings.md](docs/evaluate/settings.md)).
 
 ### Stopping a run
 
-`/metaskill stop` stops a running `evaluate` or `rank`, removes its containers, and writes no
+`/metaskill evaluate stop` stops a running `evaluate` or `rank`, removes its containers, and writes no
 report. Ctrl-C does not stop it, because Hermes runs the command in its gateway. In the classic
-CLI, press Ctrl-C first to stop waiting, then send `/metaskill stop`. Without a gateway, the
+CLI, press Ctrl-C first to stop waiting, then send `/metaskill evaluate stop`. Without a gateway, the
 classic CLI runs the command in its own process, and there Ctrl-C does stop it.
 
 ### Sending requests to the agent
@@ -161,6 +165,10 @@ classic CLI runs the command in its own process, and there Ctrl-C does stop it.
 Anything after `/metaskill` that is not a command goes to the agent, which Hermes only allows once
 you grant it in `config.yaml`. A classic CLI session (`hermes chat`) does not show the agent's
 reply.
+
+The commands that moved under `generalize` and `evaluate` (`review`, `rank`, `plan`, `approve`,
+`plans`, `view-plan`, `settings`, `stop`, and the older `configure`) are not sent to the agent on
+their own: `/metaskill rank a, b` runs nothing and prints the `evaluate rank` usage lines.
 
 ```yaml
 plugins:

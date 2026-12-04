@@ -136,7 +136,7 @@ def _evaluate(paths: list[str | Path], config_path: str | Path | None,
     (HermesAgent.prewarm) and not used are stopped however the call ends."""
     used: list[Any] = []
     try:
-        # Registered while it runs, so /metaskill stop (or Hermes interrupting the turn)
+        # Registered while it runs, so /metaskill evaluate stop (or Hermes interrupting the turn)
         # can stop it: Ctrl-C does not reach a command Hermes runs in its gateway (cancel.py).
         with cancel.running() as run:
             try:
@@ -212,7 +212,7 @@ def _call_tasks(config: EvaluationConfig, paths: list[str | Path], plan_id: str,
         if plans.holds(config.tasks_path):
             raise _Refused("this task file belongs to an evaluation plan, whose tasks run "
                            "only once approved, by its ID or name: /metaskill evaluate "
-                           "<plan> or /metaskill rank <plan>; nothing was run")
+                           "<plan> or /metaskill evaluate rank <plan>; nothing was run")
     try:
         tasks = load_tasks(config.tasks_path)
     except TaskError as e:  # names the file and the task: the user's own, not a skill's
@@ -288,7 +288,7 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
         # Before any warm child starts: they would count as used memory (host.py).
         host_room = host.capacity()
         _prewarm(agent, config, tasks, sandbox, host_room)  # starts while the check below runs
-        # /metaskill stop during the check: cancel the agent, which kills the check's
+        # /metaskill evaluate stop during the check: cancel the agent, which kills the check's
         # Hermes process and the warm children, rather than wait for it (up to
         # agent_timeout if it hangs). The check then fails, which is the stop, not a
         # problem with the agent.

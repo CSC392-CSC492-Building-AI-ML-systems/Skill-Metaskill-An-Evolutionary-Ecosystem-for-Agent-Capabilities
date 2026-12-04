@@ -6,15 +6,15 @@ and approves, and every later run reuses unchanged. Tasks are still never genera
 is made.
 
 ```
-/metaskill configure meeting-action-items, document-to-action-items [--name <name>] [--note "<text>"]
-/metaskill approve plan-1a2b3c       # or the name
-/metaskill rank plan-1a2b3c          # evaluate <plan> for a plan with one skill
-/metaskill plans
-/metaskill view-plan plan-1a2b3c     # the review again, its state and what to run next
+/metaskill evaluate plan meeting-action-items, document-to-action-items [--name <name>] [--note "<text>"]
+/metaskill evaluate approve plan-1a2b3c       # or the name
+/metaskill evaluate rank plan-1a2b3c          # evaluate <plan> for a plan with one skill
+/metaskill evaluate plans
+/metaskill evaluate view plan-1a2b3c     # the review again, its state and what to run next
 ```
 
 A `/metaskill` command cannot stop to ask a question, so the review is a step of its own between
-`configure` and `approve`. `evaluate` and `rank` with skill names and `--tasks` work as before.
+`evaluate plan` and `evaluate approve`. `evaluate` and `evaluate rank` with skill names and `--tasks` work as before.
 
 **Names.** `--name demo` lets `approve`, `rank` and `evaluate` take `demo` in place of the ID. A
 name is one word of up to 40 letters, digits, `-` and `_`, does not start with `plan-`, and is
@@ -41,7 +41,7 @@ Edit any of them before approving.
 
 ## 2. Drafting
 
-`configure` gives the judge model each skill's name, description and the start of its `SKILL.md`
+`evaluate plan` gives the judge model each skill's name, description and the start of its `SKILL.md`
 (4,000 characters, hidden text removed). It is asked to test what the skills teach, such as the
 result's format or where settings come from, **without saying it in the task prompt**, so that
 an agent without a skill has to guess and the runs can show whether a skill helps. Where the
@@ -113,7 +113,7 @@ draft asked for once more, with the reasons; if that fails too nothing is saved.
 validates again, since the files may have been edited: then every check must hold, as before.
 
 Dropping a check rather than the draft is what makes drafting reliable: on 3 Dec 2026, 14 or 15
-of 15 `configure` commands made a plan, against 7 of 15 when one broken check rejected the draft
+of 15 `plan` (then called `configure`) commands made a plan, against 7 of 15 when one broken check rejected the draft
 ([benchmarks/plan_drafting/RESULTS.md](../../benchmarks/plan_drafting/RESULTS.md)).
 
 Validation shows a check can tell the example from nothing done. It does not show the check is
@@ -131,7 +131,7 @@ right or fair: that is what the review is for.
 | Options such as `--tasks` or `--config` with a plan | refused: the plan brings its own |
 | `--override` (with `--config <file>` if wanted) | runs with the user's settings instead of the plan's `config.json`; the run and the report say so ([settings.md](settings.md) 5) |
 
-A plan runs with its own `config.json`, not the user's saved settings (`/metaskill settings`), so it runs as it was approved. The report records the plan ID. Tasks are never regenerated; run `configure` again for new ones.
+A plan runs with its own `config.json`, not the user's saved settings (`/metaskill evaluate settings`), so it runs as it was approved. The report records the plan ID. Tasks are never regenerated; run `evaluate plan` again for new ones.
 
 ## 5. Limits
 

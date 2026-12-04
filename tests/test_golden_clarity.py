@@ -203,6 +203,6 @@ def test_summary_and_exit_code_cover_pairs_and_controls(tmp_path, capsys):
 
 def test_rank_command_lists_every_golden_skill_by_absolute_path():
     # Hermes resolves relative paths from its session's folder, not this repository.
-    paths = rank_command().removeprefix("/metaskill rank ").split(", ")
+    paths = rank_command().removeprefix("/metaskill evaluate rank ").split(", ")
     assert len(paths) == len(CASES)
     assert all(Path(p).is_absolute() and (Path(p) / "SKILL.md").is_file() for p in paths)

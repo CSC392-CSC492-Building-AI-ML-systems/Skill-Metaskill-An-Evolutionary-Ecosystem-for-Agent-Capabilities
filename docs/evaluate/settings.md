@@ -1,4 +1,4 @@
-# Evaluate settings: `/metaskill settings`
+# Evaluate settings: `/metaskill evaluate settings`
 
 Code: [`metaskill/evaluate/settings.py`](../../metaskill/evaluate/settings.py). Tests: [`tests/test_settings.py`](../../tests/test_settings.py).
 
@@ -8,19 +8,19 @@ The settings `evaluate` and `rank` use, set once and saved, so the user does not
 
 | Command | Does |
 |---|---|
-| `/metaskill settings` | The settings menu (section 2) where Hermes can ask; elsewhere, the settings and the usage |
-| `/metaskill settings show` | Every setting: its value, its default, and whether it is saved or the default; then the saved file's path |
-| `/metaskill settings set <setting> <value>` | Validates and saves one setting, e.g. `set runs_per_task 5`, `set agent_model "my model"` |
-| `/metaskill settings reset [<setting>]` | Removes one saved setting, or all of them, so the default applies again |
+| `/metaskill evaluate settings` | The settings menu (section 2) where Hermes can ask; elsewhere, the settings and the usage |
+| `/metaskill evaluate settings show` | Every setting: its value, its default, and whether it is saved or the default; then the saved file's path |
+| `/metaskill evaluate settings set <setting> <value>` | Validates and saves one setting, e.g. `set runs_per_task 5`, `set agent_model "my model"` |
+| `/metaskill evaluate settings reset [<setting>]` | Removes one saved setting, or all of them, so the default applies again |
 
 - An unknown name is refused with the closest one suggested ("there is no setting run_per_task; did you mean runs_per_task?"). `weights` and `tasks_path` are refused with the reason (section 3).
 - A value is checked with `EvaluationConfig`'s own rules (ranges, the `sandbox_disk` format) together with the other saved settings before anything is saved. An invalid one is refused with the reason, and nothing is saved.
 - Values: whole numbers for counts; seconds as `300` or `300s`; `on`/`off` (or `true`/`false`, `yes`/`no`) for `prewarm_agents`; `static` or `deep`; text of up to 200 printable characters, quoted if it has spaces.
-- A settings command that is incomplete or unknown (`settings set runs_per_task`, `settings frobnicate`) prints the usage.
+- A settings command that is incomplete or unknown (`evaluate settings set runs_per_task`, `evaluate settings frobnicate`) prints the usage.
 
 ## 2. The menu
 
-`/metaskill settings` asks with Hermes' `ctx.ask_choice` (buttons on Telegram, Discord and Slack; a numbered list elsewhere; the clarify panel in the classic CLI, the TUI and Desktop):
+`/metaskill evaluate settings` asks with Hermes' `ctx.ask_choice` (buttons on Telegram, Discord and Slack; a numbered list elsewhere; the clarify panel in the classic CLI, the TUI and Desktop):
 
 1. **Group menu.** "What settings would you like to change?": **Task runs**, **Models and judge**, **Sandbox, safety and reports** (each with how many of its settings are saved, e.g. "Task runs (1 saved)"), then **Exit**.
 2. **Setting menu.** One entry per setting in the group, `runs_per_task: 5 (saved; default 3)`, then **Back** (to the groups) and **Exit**.
@@ -34,7 +34,7 @@ Runs per task (100), judge retries (10), session length (86,400 s) and parallel 
 
 A value with a cost says so where it is offered, in `show`, and after `set`: `runs_per_task` 1 reads "1 (skips Robustness, which compares at least two runs of a task)" (`VALUE_NOTES`; [evaluate-robustness.md](../evaluate-robustness.md)).
 
-**Custom value** ends the menu and prints the command to type, `/metaskill settings set agent_model <value>`: `ask_choice` returns only one of its options, so it cannot take a model name or a size. This is open question 1 of the ticket: a free-text prompt (`ctx.ask_text`) would be asked of Hermes upstream.
+**Custom value** ends the menu and prints the command to type, `/metaskill evaluate settings set agent_model <value>`: `ask_choice` returns only one of its options, so it cannot take a model name or a size. This is open question 1 of the ticket: a free-text prompt (`ctx.ask_text`) would be asked of Hermes upstream.
 
 Where nothing can ask (a Hermes older than v0.22.5, which has no `ask_choice` ([dependencies.md](dependencies.md)), or one that answers `None` at once: a cron job, a hook, `hermes -z`), the command prints the settings and the usage instead.
 
@@ -70,7 +70,7 @@ Not settings:
 
 `metaskill/settings/evaluate.json` under the Hermes home of the current profile (`hermes_constants.get_hermes_home()`), so each profile has its own. It has the format a `--config` file has, holding only the saved settings, so it can be passed with `--config` or shared. It is written through a temporary file and a rename.
 
-A file that cannot be read, or holds an invalid value (edited by hand, or saved before a limit existed), stops each evaluate or rank with an error naming the file and the setting, and the rule it breaks, but never its value, which may be long or anything at all. `set` and `reset` of one setting work on such a file, so each bad value can be fixed on its own: `set` saves the value it is given even while another saved value is still invalid, and then names that one. `/metaskill settings reset` with no setting removes an unreadable file.
+A file that cannot be read, or holds an invalid value (edited by hand, or saved before a limit existed), stops each evaluate or rank with an error naming the file and the setting, and the rule it breaks, but never its value, which may be long or anything at all. `set` and `reset` of one setting work on such a file, so each bad value can be fixed on its own: `set` saves the value it is given even while another saved value is still invalid, and then names that one. `/metaskill evaluate settings reset` with no setting removes an unreadable file.
 
 Keys that are not settings (a hand-edited `weights`, the user's own notes) are ignored with a warning, and kept: `set`, `reset <setting>` and `reset` leave them in the file.
 
@@ -85,7 +85,7 @@ Later sources win, setting by setting:
 3. `--config <file>`, for the settings it holds: what it leaves out keeps the saved value, or the default. A key in it that is not a setting is refused, naming it (MET-67): a typo such as `run_per_task` would otherwise run with the default. Keys in the saved file that are not settings are only ignored, with a warning (section 4).
 4. The command's options (`--tasks`, the output path)
 
-**Plans** ([plans.md](plans.md) 4) run with their own `config.json` and ignore the saved settings, so an approved plan always runs as it was approved. `/metaskill rank <plan> --override` (or `evaluate`) runs it with the user's settings instead, with `--config <file>` too if given; the plan's tasks are used either way. Such a run says so in its output and in the report.
+**Plans** ([plans.md](plans.md) 4) run with their own `config.json` and ignore the saved settings, so an approved plan always runs as it was approved. `/metaskill evaluate rank <plan> --override` (or `evaluate`) runs it with the user's settings instead, with `--config <file>` too if given; the plan's tasks are used either way. Such a run says so in its output and in the report.
 
 **The Quality pilot** (`quality-pilot`) runs with fixed settings (`settings_mode="fixed"`): the defaults only, never the saved settings, so its results do not depend on who runs it.
 
@@ -97,7 +97,7 @@ Later sources win, setting by setting:
 
 ## 7. Who can change them
 
-Only the typed command. The model-driven `metaskill` tool can read them (`operation: settings` gives what `settings show` prints) but has no way to change them, as with `approve` for plans: `agent_model`, `max_parallel_runs` and `safety_tier` change what a run costs and does.
+Only the typed command. The model-driven `metaskill` tool can read them (`operation: settings` gives what `/metaskill evaluate settings show` prints) but has no way to change them, as with `approve` for plans: `agent_model`, `max_parallel_runs` and `safety_tier` change what a run costs and does.
 
 ## 8. Testing
 
