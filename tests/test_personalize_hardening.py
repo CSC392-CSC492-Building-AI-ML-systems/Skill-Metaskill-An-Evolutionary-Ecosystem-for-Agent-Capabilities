@@ -114,7 +114,8 @@ def test_a_single_quote_is_refused_in_single_quotes(tmp_path):
     assert result["errors"] == [shell_error("api_token", "run.sh", "inside single quotes, ' is refused")]
 
 
-@pytest.mark.parametrize("name", [".env", ".env.local", ".envrc", ".bashrc", ".profile", ".zshrc"])
+@pytest.mark.parametrize("name", [".env", ".env.local", "settings.env", ".envrc", ".bashrc", ".profile",
+                                  ".zshrc"])
 def test_env_and_startup_files_are_checked_as_shell(tmp_path, name):
     # A .env sourced with `. ./.env` runs $(...) in a value (review of #89).
     bundle = make_bundle(tmp_path, {name: "A={{config.x}}\n"}, {"x": Category.CONFIGURATION})

@@ -19,6 +19,7 @@ from ..links import is_link, through_link
 EXTENSIONS = frozenset({
     ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
     ".py", ".sh", ".js", ".ts",
+    ".env",  # settings.env, prod.env: environment files under any name, as Docker's env_file
 })
 SPECIAL_NAMES = frozenset({".env", ".npmrc", ".pypirc", "Dockerfile", "Makefile"})
 IGNORED_DIRS = frozenset({

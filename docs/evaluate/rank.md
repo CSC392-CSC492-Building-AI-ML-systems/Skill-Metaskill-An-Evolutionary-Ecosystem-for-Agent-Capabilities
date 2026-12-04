@@ -70,6 +70,7 @@ For the ranking as a whole (`Ranking.notes`): when every skill with a safety sco
 
 ## 4. Recommendation
 
+- Tasks ran and every run failed, with each skill and without one: no skill is named, `Every task run failed, with each skill and without one, ...`. The tasks are the likely fault (a check that reads a file, a format or keys no prompt asks for), and the other scores would otherwise pick a winner for work nobody could pass. The recommendation says to check that each task's prompt states what its checks need.
 - At least one ranked skill: the top one, `Use [name]: highest overall (0.88) of 3 ranked skill(s).` If it has a CRITICAL safety finding, or a partial-safety flag (3), this adds `Check its safety notes before using it.`; otherwise, if its safety score is below a MEDIUM finding's score (`LOW_SAFETY`, i.e. HIGH or worse), it says so.
 - Several skills tied for first: all of them are named and none is picked, `Tied for highest overall (0.88) of 3 ranked skill(s): a, b. Nothing scored separates them.` The safety check is added if any of them is flagged, and the low-safety and lift warnings still apply.
 - No ranked skill: no skill is named, since no complete overall comparison was available: `No complete overall comparison was available, so no skill is recommended.` The notes say what is missing.
