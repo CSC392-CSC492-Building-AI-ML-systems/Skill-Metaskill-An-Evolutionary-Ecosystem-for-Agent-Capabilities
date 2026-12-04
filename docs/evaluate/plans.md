@@ -75,9 +75,13 @@ sentence the review shows:
 Matching ignores case, spacing, typographic quotes and dashes, and order, but a value matches as
 whole words: `120` is not found in `1200`, nor `Dana` in `Danaher`, and a short or non-Latin
 value cannot match every answer. (Chinese, Japanese and Korean, written without spaces between
-words, match as text.) A value of several words also matches when each of its words appears as a
-word somewhere, except in `must_not`, which looks for the phrase itself, so `not approved` is not
-found in "approved, not rejected". A value may list alternatives separated by `|` (`March 5 |
+words, match as text.) A value of several words also matches when its words appear close together
+in any order, within a stretch of the answer half again as long as the value (one word more for
+two or three words): "Smith, Dana" or "Dana R. Smith" for `Dana Smith`, "5 March" for `March 5`,
+"The CSV export stays available; we keep it" for `keep CSV export available`. Not words scattered
+through the answer: "Dana Lee and Bob
+Smith" does not say `Dana Smith`, nor "March 15 ... 5 items" `March 5`. `must_not` looks for the
+phrase itself, so `not approved` is not found in "approved, not rejected". A value may list alternatives separated by `|` (`March 5 |
 Mar 5 | 5 March`). A table is a Markdown row (two or more `|`), a tab-separated line, or a line of
 a `.csv` or `.tsv` file, not any line with a comma. `run_output` names the program in the prompt
 when the agent writes it. Values travel to the command as one quoted JSON argument, never as code.

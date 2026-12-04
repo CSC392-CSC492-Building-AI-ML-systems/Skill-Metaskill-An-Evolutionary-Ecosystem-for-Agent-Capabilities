@@ -856,3 +856,24 @@ def test_an_old_command_in_any_case_runs_nothing(command, skills, root, typed):
 def test_the_usage_names_every_command_with_metaskill():
     lines = [l for l in tools.USAGE.splitlines() if l.startswith("/metaskill")]
     assert len(lines) == 15 and all(len(l) <= 90 for l in lines)
+
+
+# --- a plan edited into a shape it cannot be read in (review of main, 3 Dec 2026) -------------
+
+
+def test_view_of_a_plan_with_an_invalid_check_says_so(command, skills, root):
+    command("evaluate plan skills/adder, skills/summer --name my-sums")
+    (folder,) = root.glob("plan-*")
+    data = json.loads((folder / "tasks.json").read_text())
+    data["tasks"][0]["checks"][0]["kind"] = "nonsense"
+    (folder / "tasks.json").write_text(json.dumps(data))
+    out = command("evaluate view my-sums")
+    assert "tasks.json cannot be used" in out and "metaskill failed" not in out
+
+
+def test_view_of_a_plan_whose_checks_file_has_another_shape_shows_the_commands(command, skills, root):
+    command("evaluate plan skills/adder, skills/summer --name my-sums")
+    (folder,) = root.glob("plan-*")
+    (folder / "checks.json").write_text(json.dumps({"checks": [], "dropped": {"x": 1}}))
+    out = command("evaluate view my-sums")
+    assert "Passes if every command exits as expected" in out and "metaskill failed" not in out

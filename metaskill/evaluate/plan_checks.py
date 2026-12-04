@@ -8,8 +8,10 @@ headings, a length).
 
 Matching ignores case, spacing, typographic quotes and dashes, and order, but a value matches as
 whole words, so 120 is not found in 1200 nor Dana in Danaher. A value of several words also matches
-when each of its words appears as a word somewhere (not for must_not, which looks for the phrase
-itself). A value may list alternatives separated by `|` ("March 5 | Mar 5 | 5 March").
+when its words appear close together in any order, within a stretch half again as long as the
+value (one word more for two or three words): "Smith, Dana" or "5 March" for "Dana Smith" or
+"March 5", but not words scattered through the answer: "Dana Lee and Bob Smith" does not say Dana
+Smith (not for must_not, which looks for the phrase itself). A value may list alternatives separated by `|` ("March 5 | Mar 5 | 5 March").
 A check tests what an answer says, not how it is worded or laid out, unless the prompt or
 every skill asks for a layout.
 """
@@ -68,10 +70,17 @@ _PRELUDE = (
     " if not a: return False\n"
     " if re.search('[\\u3040-\\u30ff\\u3400-\\u9fff\\uac00-\\ud7af]',a): return a in t\n"
     " return re.search(r'(?<!\\w)'+re.escape(a)+r'(?!\\w)',t) is not None\n"
-    # facts: the value as a phrase, or, for a value of several words, each of its words.
+    # facts: the value as a phrase, or, for a value of several words, its words close together
+    # in any order: within a run of the answer half again as long as the value (one word more
+    # for two or three words), so "keep CSV export available" is in "CSV export stays
+    # available; we keep it", but "March 5" is not in "March 15. Covers 5 items".
+    "def near(t,a):\n"
+    " aw=words(a)\n"
+    " if len(aw)<2: return False\n"
+    " tw=words(t);need=set(aw);k=len(aw)+max(1,len(aw)//2)\n"
+    " return any(need<=set(tw[i:i+k]) for i in range(len(tw)))\n"
     "def has(t,v):\n"
-    " tw=set(words(t))\n"
-    " return any(phrase(t,a) or (len(words(a))>1 and set(words(a))<=tw) for a in v.split('|'))\n"
+    " return any(phrase(t,a) or near(t,a) for a in v.split('|'))\n"
     # must_not: only the phrase itself, so 'not approved' is not found in 'approved, not rejected'.
     "def says(t,v):\n"
     " return any(phrase(t,a) for a in v.split('|'))\n"

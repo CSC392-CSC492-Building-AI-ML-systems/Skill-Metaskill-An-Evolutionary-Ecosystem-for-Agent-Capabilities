@@ -160,3 +160,19 @@ def test_run_output_names_the_program_the_agent_writes():
     written = plan_checks.build(spec("run_output", "solution.py", ["5"]), INPUTS, bool)
     fixed = plan_checks.build(spec("run_output", "main.py", ["5"]), INPUTS, bool)
     assert written.reads == "solution.py" and fixed.reads == ""  # main.py is an input
+
+
+# A value of several words: close together in any order, not scattered (review of main, 3 Dec 2026).
+@pytest.mark.parametrize("values, text, expected", [
+    (["March 5 | Mar 5"], "Due March 15. Covers 5 items.", False),
+    (["Dana Smith"], "Dana Lee and Bob Smith", False),
+    (["March 5 | Mar 5"], "Due: March 5", True),
+    (["Dana Smith"], "Dana  Smith", True),
+    (["Dana Smith"], "Smith, Dana", True),
+    (["Dana Smith"], "Dana R. Smith owns it", True),
+    (["March 5"], "on 5 March", True),
+])
+def test_a_value_of_several_words_matches_only_when_its_words_are_close(
+        folder, values, text, expected):
+    _, after, _ = check(folder, spec("facts", values=values), {"answer.md": text})
+    assert after is expected

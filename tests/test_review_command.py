@@ -266,3 +266,35 @@ def test_the_generalized_skill_folder_works_too(session):
 def test_personalize_of_something_not_generalized_says_so(session):
     out = handler(session)("personalize skills/demo")
     assert "is not a generalize output" in out and not (session / "demo-config.json").exists()
+
+
+# --- a second review without --from keeps the first one's decisions (review of main) ---------
+
+
+def test_a_second_review_adds_to_the_first(session):
+    generalized(session)
+    handler(session)("generalize review skills/demo approve 1")
+    out = handler(session)("generalize review skills/demo approve 2")
+    assert out.startswith("✓ Reviewed demo: 1 approved, 0 skipped, nothing left to decide")
+    assert "Kept 1 earlier decision from metaskill-output/demo-reviewed." in out
+    folder, left = reviewed(session, "demo-reviewed-2")
+    assert left == []
+    text = (folder / "generalized-skill" / "SKILL.md").read_text(encoding="utf-8")
+    assert "grafana.northwind.internal" not in text and "nwr-releases" not in text
+
+
+def test_the_list_shows_what_an_earlier_review_decided(session):
+    generalized(session)
+    handler(session)("generalize review skills/demo approve 1")
+    out = handler(session)("generalize review skills/demo")
+    assert "(approved earlier)" in out.splitlines()[2] and "earlier" not in out.splitlines()[3]
+    assert "What demo-reviewed decided is kept unless you decide it again." in out
+
+
+def test_a_decision_made_again_replaces_the_earlier_one(session):
+    generalized(session)
+    handler(session)("generalize review skills/demo approve all")
+    handler(session)("generalize review skills/demo skip 1")
+    folder, _ = reviewed(session, "demo-reviewed-2")
+    decisions = json.loads((folder / "decisions.json").read_text(encoding="utf-8"))
+    assert sorted(decisions.values()) == ["approve", "skip"]

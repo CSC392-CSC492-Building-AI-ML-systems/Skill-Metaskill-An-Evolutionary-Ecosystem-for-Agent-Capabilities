@@ -364,8 +364,12 @@ def all_plans(root: Path | None = None) -> list[Plan]:
 
 def summary(plan: Plan) -> str:
     """What a person reviews: each task, its input files and its actual check commands.
-    The command that shows it adds the headline (the plan, its state) and what to type next."""
-    tasks = load_tasks(plan.folder / "tasks.json")
+    The command that shows it adds the headline (the plan, its state) and what to type next.
+    Raises PlanError when tasks.json, which the reader may edit, cannot be read."""
+    try:
+        tasks = load_tasks(plan.folder / "tasks.json")
+    except TaskError as e:
+        raise PlanError(f"{plan.id}: tasks.json cannot be used: {e}") from None
     runs = _config(plan.folder).runs_per_task
     skills = [_name(s["name"]) for s in plan.data["skills"]]
     sessions = len(tasks) * 2 * runs * len(skills)
@@ -381,7 +385,7 @@ def summary(plan: Plan) -> str:
         if _describes(words, task.checks):
             # Built from templates: the commands are in tasks.json; their meaning is here.
             lines.append("  Passes if")
-            lines += [f"    • {clean(w.get('description', ''), MAX_TEXT_CHARS)}" for w in words]
+            lines += [f"    • {clean(str(w.get('description', '')), MAX_TEXT_CHARS)}" for w in words]
             continue
         lines.append("  Passes if every command exits as expected")
         for check in task.checks:
@@ -392,7 +396,7 @@ def summary(plan: Plan) -> str:
     dropped = _described_checks(plan.folder, "dropped")
     if dropped:
         lines += ["", f"Dropped while drafting ({len(dropped)}): checks that did not work",
-                  *(f"  • {clean(d, MAX_TEXT_CHARS)}" for d in dropped[:6])]
+                  *(f"  • {clean(str(d), MAX_TEXT_CHARS)}" for d in dropped[:6])]
     if any(task.fixtures for task in tasks):
         lines += ["", "The agent is given the input files: read them in fixtures/, and the "
                       "answers the checks were tried with in examples.json."]
@@ -416,7 +420,10 @@ def _home(path: Path) -> str:
 
 
 def task_count(plan: Plan) -> int:
-    return len(load_tasks(plan.folder / "tasks.json"))
+    try:
+        return len(load_tasks(plan.folder / "tasks.json"))
+    except TaskError as e:
+        raise PlanError(f"{plan.id}: tasks.json cannot be used: {e}") from None
 
 
 def _command_hash(command: str) -> str:
@@ -436,7 +443,10 @@ def _described_checks(folder: Path, part: str = "checks") -> Any:
     try:
         data = json.loads((folder / CHECKS_FILE).read_text(encoding="utf-8"))
         found = data.get(part)
-        return found if isinstance(found, (dict, list)) else ({} if part == "checks" else [])
+        # checks is {task: [...]}, dropped is a list; a file edited into another shape is
+        # read as having none, so the review shows the commands themselves.
+        wanted = dict if part == "checks" else list
+        return found if isinstance(found, wanted) else wanted()
     except (OSError, ValueError, AttributeError):
         return {} if part == "checks" else []
 

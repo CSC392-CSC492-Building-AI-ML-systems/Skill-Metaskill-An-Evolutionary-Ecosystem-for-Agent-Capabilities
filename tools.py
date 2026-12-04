@@ -656,6 +656,16 @@ def _review(rest, ctx, cwd, where):
     except (OSError, ValueError, KeyError, TypeError):
         return (f"No generalize output at {folder}. Run /metaskill generalize {skill} first, "
                 f"or name its output with --from.")
+    kept_from = folder
+    if source is None:
+        # A review before this one wrote <skill>-reviewed[-N]: its decisions are kept, and the
+        # items keep the template's numbers, so "approve 2" after "approve 1" adds to it.
+        newest = _newest_reviewed(folder, _skill_name(skill_path))
+        if newest is not None:
+            ids = {r.get("id") for r in rows if isinstance(r, dict)}
+            before = {key: verb for key, verb in _decisions_in(newest).items() if key in ids}
+            if before:
+                earlier, kept_from = {**earlier, **before}, newest
     if not items:
         return f"Nothing in {_short(cwd, folder)} is left for review."
     listed = [f"  {n}. {_printable(str(r.get('file', '')))}:{r.get('line', '?')}  "
@@ -668,7 +678,7 @@ def _review(rest, ctx, cwd, where):
     else:
         decided = _asked_decisions(items, listed, ctx)
         if decided is None:  # nothing can ask here: list them and how to decide
-            return _review_list(items, skill, source, folder, cwd)
+            return _review_list(items, skill, source, folder, cwd, earlier, kept_from)
         if not decided:
             return "Nothing decided; nothing changed."
     new = {items[n - 1]["id"]: verb for n, verb in decided.items()}
@@ -695,7 +705,7 @@ def _review(rest, ctx, cwd, where):
         if os.path.exists(decisions_path):
             os.remove(decisions_path)
     approved = sum(v == "approve" for v in new.values())
-    undecided = len(items) - len(new)
+    undecided = sum(1 for r in items if r.get("id") not in decisions)
     if result["status"] == "error":
         text = _summary(result, paths, cwd=cwd)
         if "decisions file" in str(result.get("error", "")):
@@ -710,8 +720,10 @@ def _review(rest, ctx, cwd, where):
         where.append(_label("Decisions", _short(cwd, saved), 11))
     notes = []
     if earlier:
-        notes.append(f"Kept {_count(len(earlier), 'earlier decision')} from "
-                     f"{_short(cwd, folder)}.")
+        kept = [key for key in earlier if key not in new]
+        if kept:
+            notes.append(f"Kept {_count(len(kept), 'earlier decision')} from "
+                         f"{_short(cwd, kept_from)}.")
     notes += [_warning_note(w, cwd) for w in result.get("warnings", [])
               if "findings left for review are unchanged" not in str(w)]
     after = (_next(f"/metaskill generalize review {skill} --from {_arg(cwd, output)}")
@@ -719,8 +731,37 @@ def _review(rest, ctx, cwd, where):
     return _reply(head, "\n".join(where), _notes(notes), after)
 
 
-def _review_list(items, skill, source, folder, cwd):
-    """The items left for review, without their values, and how to decide them."""
+def _newest_reviewed(template, name):
+    """The newest <name>-reviewed[-N] output beside template, or None."""
+    parent = os.path.dirname(os.path.normpath(template))
+    found = [(1, os.path.join(parent, f"{name}-reviewed"))]
+    try:
+        for entry in os.listdir(parent or "."):
+            number = re.fullmatch(rf"{re.escape(name)}-reviewed-(\d+)", entry)
+            if number:
+                found.append((int(number[1]), os.path.join(parent, entry)))
+    except OSError:
+        return None
+    found = [(n, path) for n, path in found if os.path.isfile(os.path.join(path, "findings.json"))]
+    return max(found)[1] if found else None
+
+
+def _decisions_in(folder):
+    """{finding id: approve or skip} that an output was made with; empty if unreadable."""
+    try:
+        with open(os.path.join(folder, "findings.json"), encoding="utf-8") as f:
+            rows = json.load(f)["findings"]
+        return {r["id"]: r["decision"] for r in rows
+                if isinstance(r, dict) and isinstance(r.get("id"), str)
+                and r.get("decision") in _REVIEW_VERBS}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _review_list(items, skill, source, folder, cwd, earlier=None, kept_from=None):
+    """The items left for review, without their values, and how to decide them; an item an
+    earlier review decided says so."""
+    earlier = earlier or {}
     width = max(len(_where_in(r)) for r in items)
     kinds = [_kind(r) for r in items]
     kind_width = max(len(k) for k in kinds)
@@ -728,6 +769,9 @@ def _review_list(items, skill, source, folder, cwd):
     for n, (r, kind) in enumerate(zip(items, kinds), 1):
         key = re.sub(r"[^A-Za-z0-9_]", "", str(r.get("category", "")))
         becomes = f"   → would become {{{{config.{key}}}}}" if key else ""
+        verb = earlier.get(r.get("id"))
+        if verb:
+            becomes += f"   ({'approved' if verb == 'approve' else 'skipped'} earlier)"
         lines.append(f"  {n}. {_where_in(r):<{width}}   {kind:<{kind_width}}{becomes}".rstrip())
     base = f"/metaskill generalize review {skill}" + (f" --from {_arg(cwd, source)}"
                                                        if source else "")
@@ -741,6 +785,9 @@ def _review_list(items, skill, source, folder, cwd):
     how = "\n".join(["approve replaces the value with the placeholder; skip keeps it as it is.",
                      "Look at those lines in the skill, then decide:",
                      *(f"  {e}" for e in examples)])
+    if earlier and kept_from and kept_from != folder:
+        how += (f"\nWhat {os.path.basename(os.path.normpath(kept_from))} decided is kept unless "
+                "you decide it again.")
     return _reply(head, "\n".join(lines), how)
 
 
