@@ -46,6 +46,7 @@ USAGE = (
     "  configure <skill>, <skill> [--name <name>] [--note <text>]\n"
     "  approve <plan>\n"
     "  plans\n"
+    "  view-plan <plan>    show a plan again, and what to run next\n"
     "  evaluate <plan>\n"
     "  rank <plan>\n"
     "\n"
@@ -828,6 +829,36 @@ def _approve(request):
     return (f"Approved {plan.id}. Run it with: /metaskill {operation} {_called(plan)}")
 
 
+def _view_plan(request):
+    """`/metaskill view-plan <plan>`: the plan as configure showed it (its tasks, prompts and
+    checks), whether it can run, and the command to type next."""
+    plans = _plans_module()
+    reference = request.strip()
+    if not reference or len(reference.split()) != 1:
+        return "Usage: /metaskill view-plan <plan> (/metaskill plans lists them)"
+    try:
+        plan_id = plans.resolve(reference)
+        if plan_id is None:
+            return f"There is no plan {reference}; /metaskill plans lists them."
+        plan = plans.load(plan_id)
+        shown = plans.summary(plan)
+    except plans.PlanError as e:
+        return f"metaskill view-plan failed: {e}"
+    operation = "rank" if len(plan.data["skills"]) > 1 else "evaluate"
+    called = _called(plan)
+    if plan.status != plans.APPROVED:
+        state = (f"A draft, not approved yet. Check every task and command, then: "
+                 f"/metaskill approve {called}")
+    else:
+        try:
+            _, warnings = plans.ready(plan.id, operation)
+            state = "\n".join([f"Approved. Run it with: /metaskill {operation} {called}",
+                               *(f"Warning: {w}" for w in warnings)])
+        except plans.PlanError as e:  # edited since approval, or a skill is gone
+            state = f"Approved, but it cannot run now: {e}"
+    return f"{shown}\n\n{state}"
+
+
 def _list_plans():
     plans = _plans_module()
     found = plans.all_plans()
@@ -839,6 +870,7 @@ def _list_plans():
         label = f" \"{plan.data['label']}\"" if plan.data.get("label") else ""
         lines.append(f"  {plan.id}{label}  {plan.status}  {plan.data.get('created', '')}  "
                      f"{', '.join(s['name'] for s in plan.data['skills'])}")
+    lines.append("See one again with: /metaskill view-plan <plan>")
     return "\n".join(lines)
 
 
@@ -1094,6 +1126,8 @@ def make_command_handler(ctx):
                 if rest.strip():
                     return "Usage: /metaskill plans"
                 return _list_plans()
+            if command == "view-plan":
+                return _view_plan(rest)
             # Taken out first, wherever it is, so that it never hides a skill or a plan.
             preview, preview_meant = False, False
             if command in EVALUATION:
