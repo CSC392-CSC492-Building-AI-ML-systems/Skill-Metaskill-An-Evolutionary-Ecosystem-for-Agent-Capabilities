@@ -48,7 +48,7 @@ if [ -z "$version" ]; then
 fi
 if ! version_ok "$version" "$MIN_HERMES"; then
     # Older versions run Metaskill too; only the settings menu needs MIN_HERMES.
-    warn "Hermes $version is older than $MIN_HERMES: Metaskill works, but /metaskill settings shows a list instead of a menu ('hermes update' updates it)."
+    warn "Hermes $version is older than $MIN_HERMES: Metaskill works, but /metaskill evaluate settings shows a list instead of a menu ('hermes update' updates it)."
 fi
 ok "Hermes $version"
 

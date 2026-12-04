@@ -268,13 +268,13 @@ def ready(plan_id: str, operation: str, *, root: Path | None = None
     plan = load(plan_id, root)
     if plan.status != APPROVED:
         raise PlanError(f"{plan.id} is a draft, so its tasks are not run. Review the files in "
-                        f"{plan.folder}, then: /metaskill approve {plan.id}")
+                        f"{plan.folder}, then: /metaskill evaluate approve {plan.id}")
     if _approval(plan) != plan.data.get("approved_files"):
         raise PlanError(f"{plan.id} was changed after it was approved. Review it, then: "
-                        f"/metaskill approve {plan.id}")
+                        f"/metaskill evaluate approve {plan.id}")
     count = len(plan.data["skills"])
     if operation == "evaluate" and count != 1:
-        raise PlanError(f"{plan.id} has {count} skills: use /metaskill rank {plan.id}")
+        raise PlanError(f"{plan.id} has {count} skills: use /metaskill evaluate rank {plan.id}")
     if operation == "rank" and count < 2:
         raise PlanError(f"{plan.id} has one skill: use /metaskill evaluate {plan.id}")
     warnings = []
@@ -338,7 +338,7 @@ def load(plan_id: str, root: Path | None = None) -> Plan:
                 for s in data["skills"]):
             raise ValueError("unexpected content")
     except FileNotFoundError:
-        raise PlanError(f"there is no plan {plan_id}; /metaskill plans lists them") from None
+        raise PlanError(f"there is no plan {plan_id}; /metaskill evaluate plans lists them") from None
     except (OSError, ValueError, KeyError, TypeError):
         raise PlanError(f"{plan_id}: plan.json cannot be used") from None
     return Plan(folder, data)

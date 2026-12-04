@@ -16,10 +16,10 @@ outside the folders named.
 | [3](#3-finding-skills) | Finding skills by name and path | | 5 min |
 | [4](#4-generalize) | `generalize`: strip personal values out of a skill | | 10 min |
 | [5](#5-personalize) | `personalize`: fill a template with your values | Part 4 | 10 min |
-| [6](#6-evaluate-and-rank-without-tasks) | `evaluate` and `rank`: Safety, Clarity, Config Cleanliness | A model in Hermes | 10 min |
-| [7](#7-settings) | `settings` | | 5 min |
-| [8](#8-evaluate-with-tasks) | Task runs in the Docker sandbox, `--preview`, `stop` | Docker | 20 min |
-| [9](#9-evaluation-plans) | Plans: `configure`, `approve`, `plans` | Docker | 20 min |
+| [6](#6-evaluate-and-rank-without-tasks) | `evaluate` and `evaluate rank`: Safety, Clarity, Config Cleanliness | A model in Hermes | 10 min |
+| [7](#7-settings) | `evaluate settings` | | 5 min |
+| [8](#8-evaluate-with-tasks) | Task runs in the Docker sandbox, `--preview`, `evaluate stop` | Docker | 20 min |
+| [9](#9-evaluation-plans) | Plans: `evaluate plan`, `evaluate approve`, `evaluate plans`, `evaluate view-plan` | Docker | 20 min |
 | [10](#10-optional-add-ons) | Optional add-ons (Cisco, Laya) | | 15 min |
 | [11](#11-if-something-goes-wrong) | If something goes wrong | | |
 | [12](#12-reporting-what-you-found) | Reporting what you found | | |
@@ -38,7 +38,7 @@ You need:
   On Windows, use `py --version` if `python` is not found.
 - [ ] **Hermes Agent v0.22.5 or later**, with a model set up so you can chat with it. Install it
   from <https://hermes-agent.nousresearch.com/>. Check with `hermes --version`. Older versions
-  work, but `/metaskill settings` shows a list instead of a menu.
+  work, but `/metaskill evaluate settings` shows a list instead of a menu.
 - [ ] **Docker**, installed and running, for parts 8 and 9 only. Check with `docker info`: it
   should print details, not an error.
 - [ ] **Free memory** for parts 8 and 9: about 860 MB for each session that runs at once. With
@@ -121,8 +121,8 @@ Type:
 /metaskill
 ```
 
-**You should see** a usage message that lists `evaluate`, `rank`, `generalize`, `personalize`,
-`skills`, `stop`, `settings` and the plan commands, and ends with a `Folder:` line. That folder
+**You should see** a usage message that lists `generalize` (with `generalize review`), `personalize`,
+`evaluate` (with `rank`, the plan commands, `settings` and `stop`) and `skills`, and ends with a `Folder:` line. That folder
 should be your `metaskill` folder. If it is not, quit Hermes, `cd` into the `metaskill` folder
 and start it again.
 
@@ -279,7 +279,7 @@ byte. It writes only to a temporary folder.
 
 ## 6. Evaluate and rank, without tasks
 
-`evaluate` scores one skill; `rank` compares several. Without a task file, nothing runs in
+`evaluate` scores one skill; `evaluate rank` compares several. Without a task file, nothing runs in
 Docker. The scores you get are:
 
 - **Safety**: dangerous commands (`rm -rf` without asking, force-push, dropping a database,
@@ -296,7 +296,7 @@ none is recommended**. That is expected here, not a bug.
 ### 6.1 A safe and an unsafe skill
 
 ```text
-/metaskill rank tests/safety/fixtures/skills/clean, tests/safety/fixtures/skills/destructive
+/metaskill evaluate rank tests/safety/fixtures/skills/clean, tests/safety/fixtures/skills/destructive
 ```
 
 **You should see**:
@@ -313,7 +313,7 @@ Open `ranked-evaluation.md`. Under `destructive`'s safety findings you should fi
 ### 6.2 A clear and an unclear skill
 
 ```text
-/metaskill rank metaskill/evaluate/golden/synthetic/clarity/skills/csv-dedupe, metaskill/evaluate/golden/synthetic/clarity/skills/csv-dedupe-unclear
+/metaskill evaluate rank metaskill/evaluate/golden/synthetic/clarity/skills/csv-dedupe, metaskill/evaluate/golden/synthetic/clarity/skills/csv-dedupe-unclear
 ```
 
 **You should see** `csv-dedupe` with a higher Clarity score than `csv-dedupe-unclear`. Model
@@ -346,14 +346,14 @@ Settings change how `evaluate` and `rank` run, and are saved for your Hermes pro
 
 | # | Type | You should see |
 |---|---|---|
-| 7.1 | `/metaskill settings` | A menu of three groups: Task runs; Models and judge; Sandbox, safety and reports. (Before Hermes v0.22.5: the settings as a list, with commands.) Choose **Task runs**, then `runs_per_task`, then `2`. It says `Saved runs_per_task: 3 → 2.` Choose **Exit**. |
-| 7.2 | `/metaskill settings show` | Every setting with its value and default. `runs_per_task` shows `2 (saved)`. |
-| 7.3 | `/metaskill settings set run_per_task 5` (typo) | Refused: `did you mean runs_per_task?`. Nothing saved. |
-| 7.4 | `/metaskill settings set runs_per_task 0` | Refused with the reason (must be 1 or more). Nothing saved. |
-| 7.5 | `/metaskill settings set runs_per_task 1` | Saved, with a note that 1 run skips Robustness. |
-| 7.6 | `/metaskill settings reset` | All settings back to their defaults. `settings show` now says `(default)` everywhere. |
+| 7.1 | `/metaskill evaluate settings` | A menu of three groups: Task runs; Models and judge; Sandbox, safety and reports. (Before Hermes v0.22.5: the settings as a list, with commands.) Choose **Task runs**, then `runs_per_task`, then `2`. It says `Saved runs_per_task: 3 → 2.` Choose **Exit**. |
+| 7.2 | `/metaskill evaluate settings show` | Every setting with its value and default. `runs_per_task` shows `2 (saved)`. |
+| 7.3 | `/metaskill evaluate settings set run_per_task 5` (typo) | Refused: `did you mean runs_per_task?`. Nothing saved. |
+| 7.4 | `/metaskill evaluate settings set runs_per_task 0` | Refused with the reason (must be 1 or more). Nothing saved. |
+| 7.5 | `/metaskill evaluate settings set runs_per_task 1` | Saved, with a note that 1 run skips Robustness. |
+| 7.6 | `/metaskill evaluate settings reset` | All settings back to their defaults. `settings show` now says `(default)` everywhere. |
 
-**Leave `runs_per_task` at 2 for part 8** (`/metaskill settings set runs_per_task 2`): it halves
+**Leave `runs_per_task` at 2 for part 8** (`/metaskill evaluate settings set runs_per_task 2`): it halves
 the number of sessions.
 
 ---
@@ -383,7 +383,7 @@ check again.
 ### 8.1 Preview first (no cost)
 
 ```text
-/metaskill rank document-to-action-items, meeting-action-items --tasks examples/skill-comparison/tasks.json --config examples/skill-comparison/eval-config.json --preview
+/metaskill evaluate rank document-to-action-items, meeting-action-items --tasks examples/skill-comparison/tasks.json --config examples/skill-comparison/eval-config.json --preview
 ```
 
 **You should see** `Preview: nothing was run.`, then
@@ -397,7 +397,7 @@ model, and that the deep safety tier makes model calls for each skill. **Nothing
 The same command without `--preview`:
 
 ```text
-/metaskill rank document-to-action-items, meeting-action-items --tasks examples/skill-comparison/tasks.json --config examples/skill-comparison/eval-config.json
+/metaskill evaluate rank document-to-action-items, meeting-action-items --tasks examples/skill-comparison/tasks.json --config examples/skill-comparison/eval-config.json
 ```
 
 **You should see**:
@@ -417,7 +417,7 @@ What to expect from the scores is in `examples/skill-comparison/README.md` ("Wha
 Start the 8.2 command again. Within a minute, type:
 
 ```text
-/metaskill stop
+/metaskill evaluate stop
 ```
 
 **You should see** `Stopping 1 running evaluation(s)...`, then the rank command ends saying the
@@ -425,8 +425,8 @@ evaluation was stopped and **no report was written**. `docker ps` shows no metas
 left.
 
 If Hermes is still busy with the rank command and will not take a new one, press **Ctrl-C** once
-to stop waiting, then type `/metaskill stop`. Ctrl-C alone does not stop the evaluation, which runs
-in Hermes' background service; `/metaskill stop` does. With `/metaskill stop` sent when nothing
+to stop waiting, then type `/metaskill evaluate stop`. Ctrl-C alone does not stop the evaluation, which runs
+in Hermes' background service; `/metaskill evaluate stop` does. With `/metaskill evaluate stop` sent when nothing
 is running, you should see `No metaskill evaluation is running.`
 
 ### 8.4 A task file inside a skill is refused
@@ -452,13 +452,13 @@ and waits for a person to approve it before anything is scored.
 
 | # | Type | You should see |
 |---|---|---|
-| 9.1 | `/metaskill configure document-to-action-items, meeting-action-items --name ta-demo` | A new plan with an ID like `plan-1a2b3c`, the folder its files are in, each drafted task with its checks in plain words (and any dropped while drafting). Nothing is scored yet. |
-| 9.2 | `/metaskill plans` | `ta-demo` listed as waiting for approval. |
-| 9.3 | `/metaskill rank ta-demo` | Refused: the plan is not approved yet. Nothing runs. |
+| 9.1 | `/metaskill evaluate plan document-to-action-items, meeting-action-items --name ta-demo` | A new plan with an ID like `plan-1a2b3c`, the folder its files are in, each drafted task with its checks in plain words (and any dropped while drafting). Nothing is scored yet. |
+| 9.2 | `/metaskill evaluate plans` | `ta-demo` listed as waiting for approval. |
+| 9.3 | `/metaskill evaluate rank ta-demo` | Refused: the plan is not approved yet. Nothing runs. |
 | 9.4 | Open the plan folder from 9.1 and read `tasks.json`. | Prompts and checks that make sense for both skills. Note anything odd. |
-| 9.5 | `/metaskill approve ta-demo` | The plan is approved. |
-| 9.6 | `/metaskill rank ta-demo --tasks examples/skill-comparison/tasks.json` | Refused: a plan brings its own tasks. Nothing runs. |
-| 9.7 | `/metaskill rank ta-demo` | A ranking like 8.2's, on the plan's tasks. |
+| 9.5 | `/metaskill evaluate approve ta-demo` | The plan is approved. |
+| 9.6 | `/metaskill evaluate rank ta-demo --tasks examples/skill-comparison/tasks.json` | Refused: a plan brings its own tasks. Nothing runs. |
+| 9.7 | `/metaskill evaluate rank ta-demo` | A ranking like 8.2's, on the plan's tasks. |
 | 9.8 | `/metaskill ta-demo` | Nothing runs: it tells you which command runs a plan. |
 
 Optional: edit the plan's `tasks.json` after approving (adding a space is enough), then run 9.7
@@ -507,14 +507,14 @@ and run 4.1 again with `--output ta-output/laya`. In `ta-output/laya/findings.js
 | `No skill found for tests/...` | Hermes was not started in the `metaskill` folder. Check the `Folder:` line of `/metaskill`. |
 | `could not be evaluated: ImportError` when calling evaluate from Python directly | Expected: evaluate needs Hermes to read skill files. Run it inside Hermes. |
 | `running the tasks needs what dependencies lists` | Docker is not running, or the sandbox image is missing. Start Docker and run the `docker pull` in part 8. |
-| A task run is slow, or some runs show as errors | Fewer sessions run at once when memory is low (each needs about 860 MB). Close other programs, or `/metaskill settings set max_parallel_runs 4`. Runs that could not be made are listed as errors and are not counted against the skill. |
+| A task run is slow, or some runs show as errors | Fewer sessions run at once when memory is low (each needs about 860 MB). Close other programs, or `/metaskill evaluate settings set max_parallel_runs 4`. Runs that could not be made are listed as errors and are not counted against the skill. |
 | `the judge model's provider did not answer` | Your model provider failed or hit a rate limit. Wait a minute and run the step again. |
 | Clarity or Config Cleanliness is `skipped` | No model is available for the judge. Check that you can chat with Hermes normally. |
 | Every skill is "unranked" | Expected without tasks (part 6). With tasks (part 8), check the warnings line for why. |
 | A message about sending the request to the agent | You typed something after `/metaskill` that is not a command. Use one of the commands in this guide. |
 
 To clean up afterwards, delete the `ta-output/` and `evaluation-reports/` folders in the
-`metaskill` folder, and run `/metaskill settings reset`.
+`metaskill` folder, and run `/metaskill evaluate settings reset`.
 
 ---
 

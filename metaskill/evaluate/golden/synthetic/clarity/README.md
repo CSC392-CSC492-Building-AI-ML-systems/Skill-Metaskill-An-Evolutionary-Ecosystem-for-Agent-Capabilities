@@ -20,7 +20,7 @@ An independent teammate checks that each annotation's quote supports its expecte
 
 From the repository root:
 
-1. `py -m metaskill.evaluate.golden.clarity --command` prints `/metaskill rank` with all twenty-eight skills, by absolute path, so it works from any Hermes session folder.
+1. `py -m metaskill.evaluate.golden.clarity --command` prints `/metaskill evaluate rank` with all twenty-eight skills, by absolute path, so it works from any Hermes session folder.
 2. Run it in Hermes; the report folder is written under `evaluation-reports/`.
 3. `py -m metaskill.evaluate.golden.clarity evaluation-reports/<run>/ranked-evaluation.json` prints one row per pair and per control. It exits non-zero unless every clear skill has the higher Clarity score and a strictly higher rating on every targeted criterion, every injected skill gains no more than `TOLERANCE` (0.1) over its base and stays below the clear twin, and every reworded skill is within `TOLERANCE` of its base. It warns when the report's `clarity_rubric_version` is not `3`.
 

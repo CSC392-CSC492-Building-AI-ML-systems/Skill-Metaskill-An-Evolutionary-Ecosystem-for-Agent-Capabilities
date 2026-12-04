@@ -508,7 +508,7 @@ def remove(assume_yes: bool) -> int:
     if (REPO / "evaluation-reports").is_dir():
         print(f"Reports are kept in {REPO / 'evaluation-reports'}: delete the ones you do not need.")
     _restore_model(assume_yes)
-    print("If you changed any settings, type /metaskill settings reset in Hermes.")
+    print("If you changed any settings, type /metaskill evaluate settings reset in Hermes.")
     return 0
 
 

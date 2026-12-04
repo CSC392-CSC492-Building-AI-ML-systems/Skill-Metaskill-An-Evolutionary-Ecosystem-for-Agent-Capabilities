@@ -7,7 +7,7 @@ outside both skill folders: evaluate refuses a task file inside a skill it evalu
 because the agent would see the checks.
 
 ```
-/metaskill rank <clarity>/skills/ab-test-readout, <clarity>/skills/ab-test-readout-unclear --tasks <clarity>/tasks/ab-test-readout/tasks.json
+/metaskill evaluate rank <clarity>/skills/ab-test-readout, <clarity>/skills/ab-test-readout-unclear --tasks <clarity>/tasks/ab-test-readout/tasks.json
 ```
 
 Use absolute paths: a relative `--tasks` path is resolved against the Hermes session's

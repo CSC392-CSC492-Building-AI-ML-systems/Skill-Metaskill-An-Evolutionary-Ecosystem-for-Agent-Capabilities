@@ -1,4 +1,4 @@
-"""The user's saved evaluate settings: `/metaskill settings` (docs/evaluate/settings.md).
+"""The user's saved evaluate settings: `/metaskill evaluate settings` (docs/evaluate/settings.md).
 
 The user sets them once, from a menu or with one-line commands, instead of writing a JSON
 file for `--config`. They are saved per Hermes profile in
@@ -29,11 +29,11 @@ from .models import (
     MAX_AGENT_TIMEOUT, MAX_INFRA_RETRIES, MAX_JUDGE_RETRIES,
     MAX_PARALLEL_RUNS, MAX_RUNS_PER_TASK, EvaluationConfig)
 
-USAGE = ("Usage: /metaskill settings [show | set <setting> <value> | reset [<setting>]]\n"
-         "  /metaskill settings            the settings menu\n"
-         "  /metaskill settings show       every setting, its value and its default\n"
-         "  /metaskill settings set <setting> <value>\n"
-         "  /metaskill settings reset [<setting>]   one setting, or all, back to the default")
+USAGE = ("Usage: /metaskill evaluate settings [show | set <setting> <value> | reset [<setting>]]\n"
+         "  /metaskill evaluate settings            the settings menu\n"
+         "  /metaskill evaluate settings show       every setting, its value and its default\n"
+         "  /metaskill evaluate settings set <setting> <value>\n"
+         "  /metaskill evaluate settings reset [<setting>]   one setting, or all, back to the default")
 MAX_TEXT_CHARS = 200  # of a text setting such as a model name or a folder
 
 
@@ -148,8 +148,8 @@ def load_saved(path: Path | None = None) -> tuple[dict[str, Any], list[str]]:
         # set and reset of one setting work on such a file (they read it with _read), so
         # the user can fix the one value rather than lose every setting.
         raise SettingsError(f"the saved settings in {path} cannot be used: {e}; fix it with "
-                            "/metaskill settings set <setting> <value>, or "
-                            "/metaskill settings reset <setting>") from None
+                            "/metaskill evaluate settings set <setting> <value>, or "
+                            "/metaskill evaluate settings reset <setting>") from None
     return values, warnings
 
 
@@ -166,10 +166,10 @@ def _read(path: Path) -> dict[str, Any]:
     except (OSError, ValueError) as e:
         raise SettingsError(f"the saved settings in {path} cannot be read "
                             f"({type(e).__name__}); fix the file, or remove it with "
-                            "/metaskill settings reset") from None
+                            "/metaskill evaluate settings reset") from None
     if not isinstance(data, dict):
         raise SettingsError(f"the saved settings in {path} are not a JSON object; fix the "
-                            "file, or remove it with /metaskill settings reset")
+                            "file, or remove it with /metaskill evaluate settings reset")
     return data
 
 
@@ -242,7 +242,7 @@ def setting(name: str) -> Setting:
     if name.split(".", 1)[0] == "weights":
         raise SettingsError(f"weights is not a setting: {NOT_SETTINGS['weights']}")
     close = difflib.get_close_matches(name, list(BY_NAME), n=1)
-    hint = f"; did you mean {close[0]}?" if close else "; /metaskill settings show lists them"
+    hint = f"; did you mean {close[0]}?" if close else "; /metaskill evaluate settings show lists them"
     raise SettingsError(f"there is no setting {_shown_key(name)}{hint}")
 
 
@@ -336,7 +336,7 @@ def set_value(name: str, text: str, path: Path | None = None) -> tuple[str, str]
     except SettingsError as e:  # another saved setting is still invalid: say which
         raise SettingsError(f"saved {item.name}: {shown(item, old)} → "
                             f"{shown(item, value)}, but {path} still holds a setting that "
-                            f"cannot be used ({e}); fix it with /metaskill settings set "
+                            f"cannot be used ({e}); fix it with /metaskill evaluate settings set "
                             "<setting> <value>, or reset <setting>") from None
     return shown(item, old), shown(item, value)
 
@@ -471,7 +471,7 @@ def menu(ask: Ask, path: Path | None = None) -> str | None:
         if answer == BACK:
             continue
         if answer == CUSTOM:
-            changes.append(f"For a custom {item.name}, type: /metaskill settings set "
+            changes.append(f"For a custom {item.name}, type: /metaskill evaluate settings set "
                            f"{item.name} <value>")
             break
         old = shown(item, current)

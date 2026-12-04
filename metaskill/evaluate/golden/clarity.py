@@ -4,7 +4,7 @@ Never calls a model. Annotations stay here, outside the skill folders the judge 
 
 Live check, from the repository root after a real run in the Hermes CLI:
 
-    py -m metaskill.evaluate.golden.clarity --command   # prints the /metaskill rank command
+    py -m metaskill.evaluate.golden.clarity --command   # prints the /metaskill evaluate rank command
     py -m metaskill.evaluate.golden.clarity <ranked-evaluation.json>
 
 The second form compares each clear skill with its unclear variant in that report, and checks
@@ -49,7 +49,7 @@ def rank_command() -> str:
     absolute: Hermes resolves relative ones from the folder its session started in, which
     is often not this repository."""
     paths = [skill_dir(case).resolve().as_posix() for case in CASES]
-    return "/metaskill rank " + ", ".join(paths)
+    return "/metaskill evaluate rank " + ", ".join(paths)
 
 
 @dataclass

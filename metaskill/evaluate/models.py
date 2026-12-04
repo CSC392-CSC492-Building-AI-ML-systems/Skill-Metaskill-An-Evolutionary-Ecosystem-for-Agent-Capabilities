@@ -46,7 +46,7 @@ MAX_AGENT_TIMEOUT = 86_400.0
 # Why a task dimension is skipped, and the ways out: the user sees it in the report's notes.
 # The same text for each task dimension, so a ranking's note names them together.
 NO_TASKS = ("needs task runs; no tasks were given: add --tasks <file>, or draft them with "
-            "/metaskill configure <skill>")
+            "/metaskill evaluate plan <skill>")
 SANDBOX_MEMORY = "512m"  # the sandbox's memory limit, which its run folder counts against
 
 

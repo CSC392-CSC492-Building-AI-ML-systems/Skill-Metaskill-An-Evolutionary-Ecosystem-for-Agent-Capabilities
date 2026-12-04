@@ -64,7 +64,7 @@ def _no_host_memory_reading(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _own_saved_settings(monkeypatch, tmp_path_factory):
-    """Each test gets its own, empty saved settings (/metaskill settings), never the
+    """Each test gets its own, empty saved settings (/metaskill evaluate settings), never the
     settings of whoever runs the tests. tests/test_settings.py writes to it."""
     from metaskill.evaluate import settings
     path = tmp_path_factory.mktemp("settings") / "evaluate.json"

@@ -1,4 +1,4 @@
-"""Stopping a running evaluation: /metaskill stop and Hermes' interrupt flag (cancel.py).
+"""Stopping a running evaluation: /metaskill evaluate stop and Hermes' interrupt flag (cancel.py).
 Ctrl-C does not reach an evaluation Hermes runs in its gateway, so these are how it stops."""
 
 import threading
@@ -56,7 +56,7 @@ def test_a_stop_is_seen_by_check_and_the_run_unregisters(monkeypatch):
     with cancel.running() as run:
         cancel.check()  # not stopped yet
         assert cancel.stop_all() == 1
-        with pytest.raises(cancel.EvaluationStopped, match="/metaskill stop"):
+        with pytest.raises(cancel.EvaluationStopped, match="/metaskill evaluate stop"):
             cancel.check()
         assert run.requested()
     assert cancel.current() is None and cancel.stop_all() == 0
@@ -170,7 +170,7 @@ def test_a_stopped_rank_says_so_writes_no_report_and_closes_its_agent(tmp_path, 
     result = evaluate.rank_skills([make_skill(tmp_path, "a"), make_skill(tmp_path, "b")],
                                   output_path=tmp_path / "out", tasks_path=tasks)
     assert result["status"] == "error" and result["stopped"] is True
-    assert "stopped" in result["error"] and "/metaskill stop" in result["error"]
+    assert "stopped" in result["error"] and "/metaskill evaluate stop" in result["error"]
     assert not list((tmp_path / "out").rglob("ranked-evaluation.json"))
     assert closed == [True]
     # Skill b never ran: the stop ended the whole call, not skill a alone.
@@ -250,11 +250,11 @@ def test_the_stop_command_reports_what_it_stopped():
     import tools
 
     handle = tools.make_command_handler(None)
-    assert handle("stop") == "No metaskill evaluation is running."
+    assert handle("evaluate stop") == "No metaskill evaluation is running."
     with cancel.running() as run:
-        out = handle("stop")
+        out = handle("evaluate stop")
         assert out.startswith("Stopping 1 running evaluation(s)") and run.requested()
-    assert handle("stop now").startswith("Usage: /metaskill stop")
+    assert handle("evaluate stop now").startswith("Usage: /metaskill evaluate stop")
 
 
 def test_a_stop_during_the_last_skills_scoring_still_writes_no_report(tmp_path, monkeypatch):
@@ -273,7 +273,7 @@ def test_a_stop_during_the_last_skills_scoring_still_writes_no_report(tmp_path, 
     def stop_on_first_task_dimension(dimension, *args):
         if dimension in evaluate.TASK_DIMENSIONS:
             if not scored:
-                cancel.stop_all()  # /metaskill stop, as the skill is scored
+                cancel.stop_all()  # /metaskill evaluate stop, as the skill is scored
             scored.append(dimension)
         return real_score(dimension, *args)
     monkeypatch.setattr(evaluate, "_score", stop_on_first_task_dimension)

@@ -268,7 +268,7 @@ def run_tasks(skill: Skill, tasks: list[Task], agent: Agent, *,
     stop_done = threading.Event()
 
     def stop() -> None:
-        # Interrupted (Ctrl-C), stopped (/metaskill stop, cancel.py) or failed past every
+        # Interrupted (Ctrl-C), stopped (/metaskill evaluate stop, cancel.py) or failed past every
         # run's own handling: no new session starts, every container still open is removed,
         # and the agent stops what it runs. Once, under a lock: the stop watcher's thread
         # and this one can both get here. The second waits for the first to finish, so
@@ -309,7 +309,7 @@ def run_tasks(skill: Skill, tasks: list[Task], agent: Agent, *,
     cancel.check()  # stopped before this skill's runs began
     if callable(prewarm) and todo:
         prewarm(workers)
-    # Ctrl-C does not reach an evaluation Hermes runs in its gateway: /metaskill stop, or
+    # Ctrl-C does not reach an evaluation Hermes runs in its gateway: /metaskill evaluate stop, or
     # Hermes interrupting the turn, is seen by this watcher, which stops the runs as Ctrl-C
     # would. Its own thread: every runner thread may be blocked in a session.
     watcher = cancel.watch(stop)

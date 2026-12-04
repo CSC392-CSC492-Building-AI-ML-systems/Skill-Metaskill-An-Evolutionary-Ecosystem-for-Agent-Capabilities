@@ -71,7 +71,7 @@ def test_each_task_dimension_names_both_ways_to_give_tasks(tmp_path):
     for dimension in (Dimension.QUALITY, Dimension.ROBUSTNESS, Dimension.EFFICIENCY):
         detail = dimensions[dimension].detail
         assert detail.startswith("needs task runs; no tasks were given")
-        assert "--tasks <file>" in detail and "/metaskill configure <skill>" in detail
+        assert "--tasks <file>" in detail and "/metaskill evaluate plan <skill>" in detail
 
 
 @pytest.mark.parametrize("option", ["--tasks <file>", "--config <file>", "--preview"])
@@ -163,7 +163,7 @@ def test_no_hint_without_a_task_file_or_for_rank(tmp_path):
     make_skill(tmp_path / "demo", "skill")
     assert "task file beside" not in command(tmp_path)("evaluate demo/skill")
     write_tasks(tmp_path / "demo" / "tasks.json")
-    assert "task file beside" not in command(tmp_path)("rank demo/skill")
+    assert "task file beside" not in command(tmp_path)("evaluate rank demo/skill")
 
 
 # --- Preview -------------------------------------------------------------------------------
@@ -195,8 +195,8 @@ def test_a_preview_without_tasks_says_what_would_be_skipped(tmp_path):
     assert "Saved" not in output and not (tmp_path / "evaluation-reports").exists()
 
 
-@pytest.mark.parametrize("line", ["rank s, t --preview --tasks tasks.json",
-                                  "rank s, t --tasks tasks.json --preview",
+@pytest.mark.parametrize("line", ["evaluate rank s, t --preview --tasks tasks.json",
+                                  "evaluate rank s, t --tasks tasks.json --preview",
                                   "evaluate s --preview --tasks tasks.json"])
 def test_preview_goes_anywhere_among_the_options(tmp_path, line):
     make_skill(tmp_path, "s")
@@ -226,14 +226,14 @@ def test_the_quality_pilot_has_no_preview(tmp_path):
 
 @pytest.mark.parametrize("line", [
     "evaluate s --tasks tasks.json --tasks tasks.json --preview",
-    "rank s --preview --tasks tasks.json --tasks tasks.json",
-    "rank s --config c.json --config c.json --preview",
+    "evaluate rank s --preview --tasks tasks.json --tasks tasks.json",
+    "evaluate rank s --config c.json --config c.json --preview",
     "evaluate s --tasks tasks.json --tasks tasks.json --preview=yes",
     "evaluate s --preview=yes",
     "evaluate s \u2014preview",
-    "rank s --tasks tasks.json --PREVIEW",
-    "rank s --tasks tasks.json --tasks tasks.json --Preview",
-    "rank s --tasks tasks.json --tasks tasks.json \u2014preview",
+    "evaluate rank s --tasks tasks.json --PREVIEW",
+    "evaluate rank s --tasks tasks.json --tasks tasks.json --Preview",
+    "evaluate rank s --tasks tasks.json --tasks tasks.json \u2014preview",
 ])
 def test_a_preview_that_cannot_be_read_never_goes_to_the_agent(tmp_path, line):
     make_skill(tmp_path, "s")
@@ -243,7 +243,7 @@ def test_a_preview_that_cannot_be_read_never_goes_to_the_agent(tmp_path, line):
     assert sent == [] and output.startswith("Nothing was run. To preview:")
 
 
-@pytest.mark.parametrize("operation", ["evaluate", "rank"])
+@pytest.mark.parametrize("operation", ["evaluate", "evaluate rank"])
 def test_a_preview_with_no_skill_asks_which(tmp_path, operation):
     assert f"metaskill {operation}: which skill?" in command(tmp_path)(f"{operation} --preview")
 
@@ -264,7 +264,7 @@ def test_task_files_beside_and_inside_a_skill_are_both_named(tmp_path):
 
 def test_the_ranking_names_the_task_dimensions_together(tmp_path):
     make_skill(tmp_path, "s")
-    output = command(tmp_path, llm=None)("rank s")
+    output = command(tmp_path, llm=None)("evaluate rank s")
     assert "quality, robustness, efficiency (skipped: needs task runs;" in output
     assert output.count("--tasks <file>") == 1
 

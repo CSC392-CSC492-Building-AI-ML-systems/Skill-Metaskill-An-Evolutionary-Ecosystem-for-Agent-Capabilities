@@ -46,7 +46,7 @@ The runner still checks the sandbox itself once before running anything (runner.
 
 ## Hermes' `ctx.ask_choice` (the settings menu)
 
-`/metaskill settings` asks with `ctx.ask_choice` ([settings.md](settings.md) 2), which Hermes added in **v0.22.5** (commit `49520132f4`, "plugin slash commands can ask the user to pick an option"). It is not listed by `missing_dependencies()`: on an older Hermes the command prints the settings and the one-line commands instead of the menu, and nothing else needs it.
+`/metaskill evaluate settings` asks with `ctx.ask_choice` ([settings.md](settings.md) 2), which Hermes added in **v0.22.5** (commit `49520132f4`, "plugin slash commands can ask the user to pick an option"). It is not listed by `missing_dependencies()`: on an older Hermes the command prints the settings and the one-line commands instead of the menu, and nothing else needs it.
 
 ## In the tool
 

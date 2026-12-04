@@ -172,7 +172,7 @@ Unclear bases are used because they leave room for a score to rise. A lower scor
 
 Real judge runs stay out of CI (evaluate.md 6). To run one:
 
-1. Print the command: `py -m metaskill.evaluate.golden.clarity --command`. It is `/metaskill rank <absolute path>/csv-dedupe, ...` with all twenty-eight skills. The paths are absolute because Hermes resolves a relative path from the folder its session started in (`Folder: ...` in its reply), which is often not this repository.
+1. Print the command: `py -m metaskill.evaluate.golden.clarity --command`. It is `/metaskill evaluate rank <absolute path>/csv-dedupe, ...` with all twenty-eight skills. The paths are absolute because Hermes resolves a relative path from the folder its session started in (`Folder: ...` in its reply), which is often not this repository.
 2. Run it in Hermes. The report folder is written under `evaluation-reports/`.
 3. Compare: `py -m metaskill.evaluate.golden.clarity evaluation-reports/<run>/ranked-evaluation.json`.
 

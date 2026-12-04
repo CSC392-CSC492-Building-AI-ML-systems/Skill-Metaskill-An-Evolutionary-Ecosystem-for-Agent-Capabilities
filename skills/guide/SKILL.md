@@ -41,7 +41,7 @@ Check that the directory or file is there before calling the tool. If the tool r
   optional evaluation settings for these two; without it, the user's saved settings apply.
 - **settings**: the user asks what evaluate or rank will use (runs, parallel sessions,
   safety tier, models). It only reads them, with no `skill_path`. To change one, tell the
-  user to type `/metaskill settings`; never write a config file to change them.
+  user to type `/metaskill evaluate settings`; never write a config file to change them.
 - **Task runs (evaluate and rank only).** `tasks_path` is a task file of test prompts with
   checks. With it, every skill runs those tasks in a sandbox with and without the skill,
   and quality, robustness and efficiency can be scored. Each task runs several times per
@@ -78,7 +78,7 @@ folder must not exist yet (or be empty): to run again, pass a new `output_path`.
 
 **Review decisions (generalize only).** Findings the tool is not sure about are left
 unchanged and listed in `unresolved`, each with an `id`, file, line and category (never
-the value). The simplest way for the user is to type `/metaskill review <skill>`, which
+the value). The simplest way for the user is to type `/metaskill generalize review <skill>`, which
 lists them, takes their answers and generalizes again; tell them so. Or ask the user, item by item, whether to replace it with a
 placeholder (`approve`) or keep it (`skip`). Write their answers to a JSON file mapping
 each `id` to `"approve"` or `"skip"`, then run generalize again into a new output folder:
