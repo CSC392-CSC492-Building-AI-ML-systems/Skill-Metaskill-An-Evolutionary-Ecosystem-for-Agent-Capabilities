@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .display import home_path
 from .models import (
     MAX_AGENT_TIMEOUT, MAX_INFRA_RETRIES, MAX_JUDGE_RETRIES,
     MAX_PARALLEL_RUNS, MAX_RUNS_PER_TASK, EvaluationConfig)
@@ -398,18 +399,10 @@ def show(path: Path | None = None) -> str:
         lines += ["", "* changed from its default"]
     if warnings:
         lines += ["", "Notes", *(f"  • {w}" for w in warnings)]
-    where = _home(path)
+    where = home_path(path)
     lines += ["", f"Saved in  {where}" if path.exists() else f"Saved in  {where} (nothing saved yet)",
               "", "Change one with: /metaskill evaluate settings set <setting> <value>"]
     return "\n".join(lines)
-
-
-def _home(path: Path) -> str:
-    """path, starting with ~ when it is under the home folder."""
-    try:
-        return "~/" + Path(path).relative_to(Path.home()).as_posix()
-    except ValueError:
-        return str(path)
 
 
 def _line(item: Setting, saved: dict[str, Any], base: dict[str, Any]) -> str:

@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from . import plan_checks
+from .display import count, home_path
 from .judge import (
     MAX_REASON_CHARS, Judge, JudgeError, JudgeUnavailable, clean, skill_sources, strip_hidden)
 from .models import EvaluationConfig, Skill
@@ -396,23 +397,11 @@ def summary(plan: Plan) -> str:
     if any(task.fixtures for task in tasks):
         lines += ["", "The agent is given the input files: read them in fixtures/, and the "
                       "answers the checks were tried with in examples.json."]
-    lines += ["", f"A run     {sessions} agent runs ({_plural(len(tasks), 'task')} × "
-                  f"{_plural(runs, 'run')} × with and without × "
-                  f"{_plural(len(skills), 'skill')}), plus judge calls",
-              f"Files     {_home(plan.folder)}/"]
+    lines += ["", f"A run     {sessions} agent runs ({count(len(tasks), 'task')} × "
+                  f"{count(runs, 'run')} × with and without × "
+                  f"{count(len(skills), 'skill')}), plus judge calls",
+              f"Files     {home_path(plan.folder)}/"]
     return "\n".join(lines)
-
-
-def _plural(number: int, word: str) -> str:
-    return f"{number} {word}" + ("" if number == 1 else "s")
-
-
-def _home(path: Path) -> str:
-    """path, starting with ~ when it is under the home folder."""
-    try:
-        return "~/" + Path(path).relative_to(Path.home()).as_posix()
-    except ValueError:
-        return str(path)
 
 
 def task_count(plan: Plan) -> int:

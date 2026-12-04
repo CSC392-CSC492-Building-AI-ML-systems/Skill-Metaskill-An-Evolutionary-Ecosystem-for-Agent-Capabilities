@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 
 from ..links import is_link
+from .display import count
 from .models import EvaluationConfig, JudgeType, SafetyTier, Task
 from .tasks import TaskError, load_tasks
 
@@ -86,7 +87,7 @@ def preview(skills: list[str], config: EvaluationConfig, tasks: list[Task] | Non
             t for t in tasks if any(c.judge is JudgeType.LLM for c in t.checks)]
         tasks = [t for t in tasks if t not in unjudged]
         if unjudged:
-            lines.append(_labelled("Not run", f"{_count(len(unjudged), 'task')} with LLM "
+            lines.append(_labelled("Not run", f"{count(len(unjudged), 'task')} with LLM "
                                    "checks: no judge model is available here"))
         if tasks:
             lines += _sessions(len(skills), config, tasks)
@@ -112,19 +113,15 @@ def _labelled(label: str, text: str) -> str:
     return f"{label:<13} {text}"
 
 
-def _count(number: int, word: str) -> str:
-    return f"{number} {word}" + ("" if number == 1 else "s")
-
-
 def _sessions(skills: int, config: EvaluationConfig, tasks: list[Task]) -> list[str]:
     """The lines about the task runs of `tasks`, at least one, for `skills` skills."""
     runs = config.runs_per_task
     each = len(tasks) * 2 * runs  # one skill's sessions: with and without it
     sessions = each * skills
     return [
-        _labelled("Agent runs", f"{sessions}  ({_count(len(tasks), 'task')} × "
-                                f"{_count(runs, 'run')} × with and without the skill × "
-                                f"{_count(skills, 'skill')})"),
+        _labelled("Agent runs", f"{sessions}  ({count(len(tasks), 'task')} × "
+                                f"{count(runs, 'run')} × with and without the skill × "
+                                f"{count(skills, 'skill')})"),
         _labelled("Agent model", f"{_model(config.agent_provider, config.agent_model)} · up "
                                  f"to {config.agent_max_iterations} turns and "
                                  f"{config.agent_timeout:g} s a run · "

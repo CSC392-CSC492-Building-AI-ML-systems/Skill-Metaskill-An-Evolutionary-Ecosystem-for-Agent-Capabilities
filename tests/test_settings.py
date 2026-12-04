@@ -67,7 +67,8 @@ def test_show_lists_every_setting_with_its_default_and_the_file(saved_file):
     assert shows(text, "agent_model", "Hermes' own")
     assert text.index("\nCommon\n") < text.index("\nAdvanced\n") < text.index("sandbox_disk")
     # From ~ when under the home folder, as the temp folder is on Windows.
-    assert f"Saved in  {settings._home(saved_file)} (nothing saved yet)" in text
+    from metaskill.evaluate.display import home_path
+    assert f"Saved in  {home_path(saved_file)} (nothing saved yet)" in text
 
 
 def test_set_validates_saves_and_shows_the_change(saved_file):

@@ -455,7 +455,7 @@ def test_command_prints_a_failure(monkeypatch):
         "warnings": ["x could not be evaluated: ImportError"]}
     monkeypatch.setattr(evaluate_pkg, "evaluate_skill", module.evaluate_skill)
     out = tools.make_command_handler(FakeCtx())("evaluate x")
-    assert out == "✗ Could not evaluate x (ImportError)"
+    assert out.startswith("✗ Could not evaluate x (ImportError)\n\nTook ")
 
 
 def test_command_prints_the_table_and_what_is_missing(monkeypatch):

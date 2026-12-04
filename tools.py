@@ -1122,8 +1122,8 @@ def _saved(artifacts):
 
 # --- Replies: what the user reads ------------------------------------------------------
 #
-# Each reply starts with a headline saying what happened (✓ done, ✗ failed, no mark for a
-# list or a preview), then the results, then where they were saved, then notes, then the
+# Each reply starts with a headline saying what happened (✓ done, ⚠ done but with problems
+# the notes name, ✗ failed, no mark for a list or a preview), then the results, then where they were saved, then notes, then the
 # exact command to type next. Paths are relative to the session folder, or start with ~.
 # The agent gets the tool's JSON instead, so nothing here is written for it.
 
@@ -1230,7 +1230,7 @@ def _summary(result, paths=(), cwd=None, typed=None, skill=None, plan=None):
     if result.get("preview"):
         return _preview_reply(result, cwd, typed)
     if isinstance(result.get("ranking"), dict) and result["ranking"].get("rows"):
-        return _evaluate_reply(result, cwd, plan)
+        return _evaluate_reply(result, cwd, plan, skill)
     if result.get("operation") == "generalize":
         return _generalize_reply(result, paths, cwd, skill)
     if result.get("operation") == "personalize":
@@ -1251,8 +1251,9 @@ def _failed_reply(result, cwd):
     if error == "no skill could be evaluated":
         found = [re.match(r"(.+) could not be evaluated: (\S+)$", w) for w in warnings]
         if found and all(found):
-            return "\n".join(f"✗ Could not evaluate {m[1].rstrip('/').rpartition('/')[2]} "
-                             f"({m[2]})" for m in found)
+            head = "\n".join([*(f"✗ Could not evaluate {m[1].rstrip('/').rpartition('/')[2]} "
+                                f"({m[2]})" for m in found), *_missing_lines(result)])
+            return _reply(head, _took(result))
     head = "\n".join([f"✗ metaskill {_typed(result.get('operation', ''))} failed: {error}",
                       *_missing_lines(result)])
     return _reply(head, _notes(warnings), _took(result))
@@ -1269,7 +1270,7 @@ def _score(value):
     return "-" if value is None else f"{value:.2f}"
 
 
-def _evaluate_reply(result, cwd, plan):
+def _evaluate_reply(result, cwd, plan, skill=None):
     data = result["ranking"]
     rows, tasks_ran = data["rows"], data.get("tasks_ran")
     columns = [h for h in rows[0]["scores"] if any(r["scores"][h] is not None for r in rows)]
@@ -1277,6 +1278,11 @@ def _evaluate_reply(result, cwd, plan):
     names = ", ".join(r["name"] for r in rows)
     of_plan = f" (plan {plan})" if plan else ""
     single = len(rows) == 1
+    # The skills as typed (a path, say) where the reply says what to run: a name may not find
+    # a skill that was given by its path.
+    typed = skill if skill and not plan else names
+    if single and " " in typed and "," not in typed and not typed.startswith('"'):
+        typed = f'"{typed}"'  # a path with a space, pasted back whole
     first = rows[0]
     if single:
         what = f"Evaluated {first['name']}{of_plan}"
@@ -1286,7 +1292,7 @@ def _evaluate_reply(result, cwd, plan):
             head = f"✓ {what} without tasks: no overall score without tasks"
         else:
             head = f"✓ {what}: no overall score, as a dimension has none"
-        table = _grid(headings, [[_score(first["scores"][h]) for h in columns]])
+        table = _grid(headings, [[_score(first["scores"][h]) for h in columns]]) if columns else ""
     else:
         ranked = any(r["rank"] is not None for r in rows)
         what = f"Ranked {len(rows)} skills{of_plan}" if ranked else (
@@ -1300,6 +1306,8 @@ def _evaluate_reply(result, cwd, plan):
         else:
             table = _grid(["Skill", *headings],
                           [[r["name"], *(_score(r["scores"][h]) for h in columns)] for r in rows])
+    if not columns:
+        table = "No dimension has a score: the notes say why."
     if data.get("every_run_failed"):
         head = (f"✗ {what}, but no task run passed, with "
                 f"{'the skill' if single else 'any skill'} or without one")
@@ -1311,9 +1319,13 @@ def _evaluate_reply(result, cwd, plan):
                                f"{first['baseline_runs']} ({first['lift']:+.2f})")
     elif single and not tasks_ran:
         after = _label("Not scored", "Quality, Robustness and Efficiency need tasks.\n"
-                                     f"Draft some with /metaskill evaluate plan {names}", 12)
+                                     f"Draft some with /metaskill evaluate plan {typed}", 12)
     elif not single and data.get("recommendation"):
-        after = _wrapped("Recommendation", _printable(data["recommendation"]))
+        recommendation = _printable(data["recommendation"])
+        drafted = f"/metaskill evaluate plan {names}"
+        if recommendation.endswith(drafted):  # the skills as typed, so a path is found
+            recommendation = recommendation[:-len(drafted)] + f"/metaskill evaluate plan {typed}"
+        after = _wrapped("Recommendation", recommendation)
     report = next((a for a in result.get("artifacts", []) if str(a).endswith(".md")), None)
     saved = "\n".join(filter(None, [report and _label("Report", _short(cwd, report)),
                                     _took(result)]))
