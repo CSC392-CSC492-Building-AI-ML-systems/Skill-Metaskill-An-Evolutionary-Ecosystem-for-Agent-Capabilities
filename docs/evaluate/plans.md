@@ -34,6 +34,7 @@ to type. It is not sent to the agent, which cannot run a plan.
 | `tasks.json` | an ordinary task file |
 | `fixtures/<task_id>/` | the tasks' input files |
 | `examples.json` | for each task, files that make its checks pass; used only to validate, never given to an agent |
+| `checks.json` | each check in plain words, and the checks dropped while drafting, with why |
 | `config.json` | an ordinary evaluation config; `runs_per_task` is 2 in a new plan |
 
 Edit any of them before approving.
@@ -52,11 +53,51 @@ says.
 The note is shown in the review and kept in `plan.json`.
 
 If the skills do clearly unrelated jobs, no plan is made; skills for the same job are compared
-however much their descriptions differ in detail or quality. It asks for up to 3 tasks, each
-with input files, `exit_code` check commands and an example answer. The reply is untrusted: names
-must be plain file names that every system can write (not `NUL` or one ending in a dot), sizes and counts are capped (the model is told the limits), a check may
-span several lines but holds no other control characters, and anything else rejects the draft with
-the reason.
+however much their descriptions differ in detail or quality. With one skill, the tasks test its
+job with the skill and without it. It asks for up to 3 tasks, each with input files, the files a
+correct answer writes (`example`), and checks.
+
+**Checks are templates, not code** (`plan_checks.py`). The model picks a `kind` and fills in
+values; Metaskill writes the check, a short command using python3's standard library only, and a
+sentence the review shows:
+
+| Kind | Passes when |
+|---|---|
+| `facts` | the file mentions every value |
+| `must_not` | the file mentions none of the values (specific wrong claims, not common words) |
+| `json_keys` / `json_value` | the file is JSON with these keys / a key holding these values |
+| `table_columns` / `table_row` | the file has a table with these columns / a row with these values |
+| `headings` | the file has these headings or section labels |
+| `max_words` / `min_words` | the file has at most / at least so many words |
+| `file_changed` / `file_unchanged` | an input file was edited / left as it was |
+| `run_output` | `python3 <file>`, given an input, prints every value |
+
+Matching ignores case, spacing, typographic quotes and dashes, and order, but a value matches as
+whole words: `120` is not found in `1200`, nor `Dana` in `Danaher`, and a short or non-Latin
+value cannot match every answer. (Chinese, Japanese and Korean, written without spaces between
+words, match as text.) A value of several words also matches when each of its words appears as a
+word somewhere, except in `must_not`, which looks for the phrase itself, so `not approved` is not
+found in "approved, not rejected". A value may list alternatives separated by `|` (`March 5 |
+Mar 5 | 5 March`). A table is a Markdown row (two or more `|`), a tab-separated line, or a line of
+a `.csv` or `.tsv` file, not any line with a comma. `run_output` names the program in the prompt
+when the agent writes it. Values travel to the command as one quoted JSON argument, never as code.
+
+`checks.json` records each description with a hash of its command. If `tasks.json` is edited
+after drafting, the review shows the edited command rather than the old description.
+
+**The prompt says what the checks need.** The model is told to leave out of the prompt what the
+skills teach (a file name, a format), so a run without a skill has to guess it. But when a check
+needs something the skills do not all say, the agent could not know it, and every run would fail
+for that rather than for its work. So Metaskill adds it to the prompt: the file to write, JSON
+keys, table columns, headings, a length (`Write your answer to answer.md; use the headings
+Decisions, Actions.`). What every skill says is left for the skills to teach. Before this, on
+3 Dec 2026, 36 of 64 runs of drafted plans failed only because a check read a file no prompt
+mentioned ([benchmarks/plan_drafting/RESULTS.md](../../benchmarks/plan_drafting/RESULTS.md)).
+
+The reply is untrusted: names must be plain file names that every system can write (not `NUL` or
+one ending in a dot), sizes and counts are capped (the model is told the limits), values are
+plain printable text, and anything else rejects the draft with the reason. A check filled in
+wrongly (an unknown kind, no file, a value too long) is dropped, not the draft.
 
 **These are requests to a model, not guarantees.** A draft may still give away the answer, test
 too little, or favour a skill whose instructions it follows closely. Read every prompt and check
@@ -64,10 +105,16 @@ before approving. A run in which skills show no lift suggests the tasks are too 
 
 ## 3. Validation
 
-Each task is tried in the sandbox: its checks must **fail on the untouched workspace** and **all
-pass once the example files are added**. A draft that fails is asked for once more, with the
-reason; if it fails again nothing is saved. `approve` validates again, since the files may have
-been edited. A plan's checks must be `exit_code` commands, so that they can be validated.
+Each check is run in the sandbox on the untouched workspace and again with the example files.
+A check that fails on the example answer, or passes before any work is done (except `must_not`
+and `file_unchanged`, which guard the work), is **dropped**, and the review lists it with why. A
+task left with no check that tells work from none is dropped. Only when no task is left is the
+draft asked for once more, with the reasons; if that fails too nothing is saved. `approve`
+validates again, since the files may have been edited: then every check must hold, as before.
+
+Dropping a check rather than the draft is what makes drafting reliable: on 3 Dec 2026, 14 or 15
+of 15 `configure` commands made a plan, against 7 of 15 when one broken check rejected the draft
+([benchmarks/plan_drafting/RESULTS.md](../../benchmarks/plan_drafting/RESULTS.md)).
 
 Validation shows a check can tell the example from nothing done. It does not show the check is
 right or fair: that is what the review is for.
@@ -92,3 +139,5 @@ A plan runs with its own `config.json`, not the user's saved settings (`/metaski
   tool has no approve operation. It is not a security boundary against an agent that can edit
   files under the Hermes home.
 - Drafting costs one or two model calls, and validation needs Docker.
+- Templates test what an answer says, does or how it is laid out, not tone or style: a skill whose
+  value is how its text reads gets little credit. Plans written by hand (`--tasks`) can use any check.

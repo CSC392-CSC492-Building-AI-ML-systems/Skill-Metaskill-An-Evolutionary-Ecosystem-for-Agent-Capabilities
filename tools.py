@@ -15,8 +15,10 @@ import importlib
 import json
 import os
 import re
+import tempfile
 import time
 import unicodedata
+from pathlib import PurePath
 
 DEFAULT_OUTPUT_DIR = "metaskill-output"
 
@@ -28,7 +30,10 @@ USAGE = (
     "usage: /metaskill evaluate <skill> [--tasks <file>] [--config <file>] [--preview] [--quality-pilot] | "
     "rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview] | "
     "generalize <skill> [--decisions <file>] [--output <dir>] | "
-    "personalize <skill> --config <file> [--output <dir>] | skills [text] | quality-pilot | "
+    "review <skill> [--from <dir>] [approve all | approve 1,3 skip 2] (decide what generalize "
+    "left for review) | "
+    "personalize <skill> [--config <file>] [--output <dir>] (without --config, writes one to "
+    "fill in) | skills [text] | quality-pilot | "
     "stop (stops running evaluations; Ctrl-C does not) | "
     "settings [show | set <setting> <value> | reset [<setting>]] (evaluate's settings)\n"
     "Plans: configure <skill>, <skill> [--name <name>] [--note <text>] | approve <plan> | plans | "
@@ -535,6 +540,236 @@ def _plans_module():
     return importlib.import_module(module)
 
 
+_REVIEW_USAGE = ("Usage: /metaskill review <skill> [--from <generalize output>] "
+                 "[approve all | skip all | approve 1,3 skip 2]")
+_REVIEW_FROM = re.compile(r"\s+--from\s+(\"[^\"]*\"|'[^']*'|\S+)")
+_REVIEW_VERBS = ("approve", "skip")
+
+
+def _review(rest, ctx, cwd, where):
+    """`/metaskill review <skill> [--from <dir>] [approve all | skip all | approve 1,3 skip 2]`:
+    decide the findings generalize left for review, then generalize again with those
+    decisions. Each item is shown by number, file, line and kind, never its value: the text
+    may reach the agent. With no decisions typed, Hermes asks about each item when it can
+    (ctx.ask_choice); otherwise the items are listed with how to decide them."""
+    request = f" {rest}"
+    source = None
+    found = _REVIEW_FROM.search(request)
+    if found:
+        source = found[1].strip("\"'")
+        request = request[:found.start()] + request[found.end():]
+    words = request.split()
+    first = next((i for i, w in enumerate(words) if w.lower() in _REVIEW_VERBS), len(words))
+    skill, typed = " ".join(words[:first]).strip("\"'"), words[first:]
+    if not skill or any(w.startswith("--") for w in words):
+        return f"{_REVIEW_USAGE}\n{where}"
+    paths, problems = _find_skills("generalize", skill, cwd)
+    if problems or not paths:
+        return "\n".join([*problems, SKILL_HELP, where])
+    skill_path = paths[0]
+    folder = _in_session(cwd, source) if source else _in_session(
+        cwd, default_output_path("generalize", skill_path))
+    try:
+        with open(os.path.join(folder, "findings.json"), encoding="utf-8") as f:
+            rows = json.load(f)["findings"]
+        items = [r for r in rows if isinstance(r, dict) and r.get("status") == "review"]
+        # Decisions this output already applied (a -reviewed output, or one generalized with
+        # --decisions): kept, since generalize starts again from the original skill.
+        earlier = {r["id"]: r["decision"] for r in rows
+                   if isinstance(r, dict) and isinstance(r.get("id"), str)
+                   and r.get("decision") in _REVIEW_VERBS}
+    except (OSError, ValueError, KeyError, TypeError):
+        return (f"No generalize output at {folder}. Run /metaskill generalize {skill} first, "
+                f"or name its output with --from.")
+    if not items:
+        return f"Nothing in {folder} is left for review."
+    listed = [f"  {n}. {_printable(str(r.get('file', '')))}:{r.get('line', '?')}  "
+              f"{_printable(str(r.get('category', '')))} ({_printable(str(r.get('rule', '')))})"
+              for n, r in enumerate(items, 1)]
+    if typed:
+        decided = _typed_decisions(typed, len(items))
+        if isinstance(decided, str):
+            return f"{decided}\n{_REVIEW_USAGE}"
+    else:
+        decided = _asked_decisions(items, listed, ctx)
+        if decided is None:  # nothing can ask here: list them and how to decide
+            return "\n".join([f"Left for review in {folder}:", *listed,
+                              "Look at each line in the skill, then decide, for example:",
+                              f"  /metaskill review {skill} approve all",
+                              f"  /metaskill review {skill} approve 1,3 skip 2",
+                              "approve replaces the value with a placeholder; skip keeps it."])
+        if not decided:
+            return "Nothing decided; nothing changed."
+    new = {items[n - 1]["id"]: verb for n, verb in decided.items()}
+    decisions = {**earlier, **new}
+    output = _next_free(os.path.join(os.path.dirname(os.path.normpath(folder)),
+                                     f"{_skill_name(skill_path)}-reviewed"))
+    # Written beside the run, then kept in the new output: generalize never writes into an
+    # output that exists, and each output keeps the decisions that made it.
+    try:
+        handle, decisions_path = tempfile.mkstemp(prefix="metaskill-decisions-", suffix=".json")
+        with os.fdopen(handle, "w", encoding="utf-8") as f:
+            json.dump(decisions, f, indent=2)
+    except OSError as exc:
+        return f"metaskill review failed: could not write its decisions ({type(exc).__name__})"
+    saved = os.path.join(output, "decisions.json")
+    try:
+        result = run("generalize", skill_path, output_path=output, ctx=ctx,
+                     decisions_path=decisions_path)
+        if result["status"] != "error" and os.path.isdir(output):
+            os.replace(decisions_path, saved)
+    except OSError:
+        pass  # the output is made; only its record of the decisions is missing
+    finally:
+        if os.path.exists(decisions_path):
+            os.remove(decisions_path)
+    approved = sum(v == "approve" for v in new.values())
+    head = (f"Approved {approved}, skipped {len(new) - approved}; "
+            f"{len(items) - len(new)} left undecided.")
+    if earlier:
+        head += f" Kept the {len(earlier)} earlier decision(s) in {_shown_path(cwd, folder)}."
+    if result["status"] != "error" and os.path.isfile(saved):
+        head += f" Decisions saved in {_shown_path(cwd, saved)}."
+    text = f"{head}\n{_summary(result, paths)}"
+    if result["status"] == "error":
+        if "decisions file" in str(result.get("error", "")):
+            text += (f"\nThe skill may have changed since {_shown_path(cwd, folder)} was made: "
+                     f"run /metaskill generalize {skill} again, then review its output.")
+    else:
+        text += (f"\nNext: /metaskill personalize {_arg(cwd, output)} "
+                 "(it writes a config to fill in)")
+    return text
+
+
+def _starter_config(template, cwd):
+    """`/metaskill personalize <template>` without --config: write a config to fill in, with
+    every field the template needs left empty, and say what each is and what to run next.
+    Never overwrites a file, and never shows a value (they are all empty)."""
+    folder = os.path.normpath(template)
+    if os.path.basename(folder) == "generalized-skill":
+        folder = os.path.dirname(folder)
+    try:
+        with open(os.path.join(folder, "config.example.json"), encoding="utf-8") as f:
+            fields = json.load(f)
+        if not isinstance(fields, dict):
+            raise ValueError("not an object")
+    except (OSError, ValueError):
+        return (f"{_shown_path(cwd, folder)} is not a generalize output (it has no "
+                "config.example.json). Run /metaskill generalize <skill> first, then personalize "
+                "its output.")
+    try:
+        with open(os.path.join(folder, "config.schema.json"), encoding="utf-8") as f:
+            described = json.load(f).get("properties", {})
+    except (OSError, ValueError, AttributeError):
+        described = {}
+    name = re.sub(r"-(template|reviewed(-\d+)?)$", "", os.path.basename(folder)) or "skill"
+    target = os.path.join(cwd or os.getcwd(), f"{name}-config.json")
+    shown, run_next = _shown_path(cwd, target), (
+        f"/metaskill personalize {_arg(cwd, folder)} --config {_arg(cwd, target)}")
+    if os.path.lexists(target):
+        try:
+            with open(target, encoding="utf-8") as f:
+                have = json.load(f)
+            missing = [key for key in fields if key not in have]
+        except (OSError, ValueError, TypeError):
+            missing = []
+        if missing:  # e.g. more items were approved since it was written
+            return (f"{shown} already exists, but this template also needs: "
+                    f"{', '.join(_printable(str(k)) for k in missing)}. Add each with your "
+                    f"value (or delete {shown} to get a new one), then run:\n  {run_next}")
+        return f"{shown} already exists: fill it in, then run:\n  {run_next}"
+    if not fields:
+        return f"{_shown_path(cwd, folder)} has no placeholders: there is nothing to personalize."
+    try:
+        # Only the user can read it: it will hold their values, secrets among them.
+        handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(handle, "w", encoding="utf-8") as f:
+            json.dump({key: "" for key in fields}, f, indent=2)
+            f.write("\n")
+    except OSError as exc:
+        return f"metaskill personalize: could not write {shown} ({type(exc).__name__})"
+    lines = [f"Wrote {shown}, with {len(fields)} field(s) to fill in:"]
+    for key in fields:
+        info = described.get(key) if isinstance(described, dict) else None
+        info = info if isinstance(info, dict) else {}
+        note = _printable(str(info.get("description", "")))
+        secret = " (secret: kept out of every report)" if info.get("sensitive") else ""
+        lines.append(f"  {_printable(str(key))}: {note}{secret}")
+    lines += ["Put your value between each pair of quotes, then run:", f"  {run_next}"]
+    return "\n".join(lines)
+
+
+def _typed_decisions(words, count):
+    """{item number: verb} from words like "approve all" or "approve 1,3 skip 2", applied in
+    order, so "approve all skip 2" approves all but item 2; or why they cannot be read."""
+    decided, verb = {}, None
+    for word in words:
+        low = word.lower()
+        if low in _REVIEW_VERBS:
+            verb = low
+            continue
+        if verb is None:
+            return f"Say approve or skip before {word!r}."
+        if low == "all":
+            decided.update({n: verb for n in range(1, count + 1)})
+            continue
+        for part in filter(None, low.split(",")):
+            if not part.isdigit() or not 1 <= int(part) <= count:
+                return f"{part!r} is not an item number (1 to {count})."
+            decided[int(part)] = verb
+    if not decided:
+        return "Name the items: all, or numbers such as 1,3."
+    return decided
+
+
+def _asked_decisions(items, listed, ctx):
+    """{item number: verb} asked one by one through Hermes, or None if nothing can ask."""
+    ask = getattr(ctx, "ask_choice", None)
+    if not callable(ask):
+        return None
+    choices = [{"value": "approve", "label": "Approve: replace it with a placeholder"},
+               {"value": "skip", "label": "Skip: keep it as written"},
+               {"value": "rest", "label": "Approve this and all the rest"},
+               {"value": "stop", "label": "Stop here"}]
+    decided = {}
+    for n, line in enumerate(listed, 1):
+        picked = ask(f"Item {n} of {len(items)}:{line.split('.', 1)[1]}. Look at that line "
+                     "in the skill. Replace the value with a placeholder?", choices)
+        if picked is None and n == 1:
+            return None
+        if picked in (None, "stop"):
+            break
+        if picked == "rest":
+            decided.update({m: "approve" for m in range(n, len(items) + 1)})
+            break
+        decided[n] = picked
+    return decided
+
+
+def _next_free(path):
+    """path, or path-2, path-3...: generalize never writes into an output that exists."""
+    candidate, n = path, 2
+    while os.path.exists(candidate):
+        candidate, n = f"{path}-{n}", n + 1
+    return candidate
+
+
+def _shown_path(cwd, path):
+    """A path as the user would type it: relative to their session folder when inside it,
+    with / on every system (Windows reads it too)."""
+    try:
+        relative = os.path.relpath(path, cwd) if cwd else path
+    except ValueError:  # another drive on Windows
+        relative = path
+    return PurePath(path if relative.startswith("..") else relative).as_posix()
+
+
+def _arg(cwd, path):
+    """_shown_path, quoted when it has a space, so a printed command pastes back whole."""
+    shown = _shown_path(cwd, path)
+    return f'"{shown}"' if any(c.isspace() for c in shown) else shown
+
+
 def _configure(request, ctx, cwd, where):
     """`/metaskill configure <skills> [--name <name>] [--note <text>]`: draft a plan and
     show it."""
@@ -870,6 +1105,8 @@ def make_command_handler(ctx):
                 return "Text-only Quality pilot (no agent tools).\n" + _summary(result)
             if command == "configure":
                 return _configure(f" {rest}", ctx, cwd, where)
+            if command == "review":
+                return _review(rest, ctx, cwd, where)
             if command == "approve":
                 if not rest.strip():
                     return "Usage: /metaskill approve <plan> (/metaskill plans lists them)"
@@ -913,6 +1150,8 @@ def make_command_handler(ctx):
                 if problems or not paths:
                     return "\n".join([*problems, SKILL_HELP, where])
                 target = paths if operation == "rank" else paths[0]
+                if operation == "personalize" and not config_path:
+                    return _starter_config(target, cwd)
                 if quality_pilot:
                     if config_path or tasks_path:
                         return "The Quality pilot uses fixed settings; omit --config and --tasks."
