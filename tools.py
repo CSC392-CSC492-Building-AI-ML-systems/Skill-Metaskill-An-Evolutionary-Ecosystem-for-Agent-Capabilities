@@ -710,8 +710,10 @@ def _review_list(items, skill, source, folder, cwd):
     kind_width = max(len(k) for k in kinds)
     lines = []
     for n, (r, kind) in enumerate(zip(items, kinds), 1):
-        key = re.sub(r"[^A-Za-z0-9_]", "", str(r.get("category", "")))
-        becomes = f"   → would become {{{{config.{key}}}}}" if key else ""
+        # Generalize's own name for it (pipeline.py), never a guess from the category.
+        placeholder = str(r.get("would_become", ""))
+        becomes = (f"   → would become {placeholder}"
+                   if re.fullmatch(r"\{\{config\.[a-z][a-z0-9_]{0,63}\}\}", placeholder) else "")
         lines.append(f"  {n}. {_where_in(r):<{width}}   {kind:<{kind_width}}{becomes}".rstrip())
     base = f"/metaskill generalize review {skill}" + (f" --from {_arg(cwd, source)}"
                                                        if source else "")
@@ -1138,13 +1140,19 @@ def _short(cwd, path):
     return shown
 
 
-def _tidy(text, cwd):
-    """text with the session folder and the home folder taken out of the paths in it."""
+def _tidy(text, cwd, home=None):
+    """text with the session folder and the home folder taken out of the paths in it,
+    written with / or \\ (Windows messages use either). A folder that is a drive's or the
+    system's root is left alone: taking out `/` would take every slash out of the text."""
     text = _printable(str(text))
-    if cwd:
-        text = text.replace(PurePath(cwd).as_posix().rstrip("/") + "/", "")
-    home = PurePath(os.path.expanduser("~")).as_posix()
-    return text.replace(home + "/", "~/")
+    for folder, replacement in ((cwd, ""), (home or os.path.expanduser("~"), "~")):
+        base = str(folder or "").rstrip("/\\")
+        if not base or re.fullmatch(r"[A-Za-z]:", base):
+            continue
+        for written in {base.replace("\\", "/"), base.replace("/", "\\")}:
+            for sep in ("/", "\\"):
+                text = text.replace(written + sep, replacement + sep if replacement else "")
+    return text
 
 
 def _count(number, word):
@@ -1313,10 +1321,34 @@ def _evaluate_reply(result, cwd, plan):
              *(n if single else f"{r['name']}: {n}" for r in rows for n in r.get("notes", [])),
              *(_warning_note(w, cwd) for w in result.get("warnings", [])),
              *result.get("hints", [])]
-    if not tasks_ran:  # the headline already says why nothing is ranked
-        notes = [n for n in notes if not n.startswith(("Not ranked:", "No skill is ranked:"))
-                 and not (": Not ranked:" in n)]
+    if not tasks_ran:  # the headline says tasks are missing; keep any other reason
+        notes = [kept for n in notes if (kept := _without_task_reasons(n))]
     return _reply(head, table, after, saved, _notes([_tidy(n, cwd) for n in notes]))
+
+
+_TASK_DIMENSIONS = frozenset({"quality", "robustness", "efficiency"})
+_UNRANKED = re.compile(r"(?P<lead>(?:.*: )?(?:Not ranked|No skill is ranked): no score for )"
+                       r"(?P<why>.*?)\.?$", re.DOTALL)
+
+
+def _without_task_reasons(note):
+    """A `Not ranked: no score for ...` note without the dimensions that need tasks, which
+    the headline already covers; None if nothing else is in it. Other notes as they are.
+    Its groups, `quality, robustness (skipped: ...)`, are split at `; ` outside brackets,
+    since a reason may hold one."""
+    match = _UNRANKED.fullmatch(note)
+    if match is None:
+        return note
+    groups, depth, start, why = [], 0, 0, match["why"]
+    for i, ch in enumerate(why):
+        depth += {"(": 1, ")": -1}.get(ch, 0)
+        if depth == 0 and why.startswith("; ", i):
+            groups.append(why[start:i])
+            start = i + 2
+    groups.append(why[start:])
+    kept = [g for g in groups
+            if not set(map(str.strip, g.split(" (", 1)[0].split(","))) <= _TASK_DIMENSIONS]
+    return f"{match['lead']}{'; '.join(kept)}." if kept else None
 
 
 def _kind(row):

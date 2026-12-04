@@ -364,9 +364,10 @@ def test_when_every_run_failed_no_skill_is_recommended():
     assert "Use " not in text
     one_passed = [task_run(1, True, Variant.BASELINE), task_run(1, False)]
     # Not every run failed, but the skill passes fewer than no skill: none is recommended.
-    assert rank([result("a", tests=one_passed)]).recommendation.startswith(
-        "None of these: a ranks first (0.40), but it passes no more task runs than having no "
-        "skill (0 of 1 task runs, against 1 of 1 with no skill).")
+    # One skill alone is not "these".
+    assert rank([result("a", tests=one_passed)]).recommendation == (
+        "No need for a: it passes no more task runs than having no skill (0 of 1 task runs, "
+        "against 1 of 1 with no skill).")
     assert rank([result("a")]).recommendation.startswith("Use a")  # no tasks ran
 
 
@@ -638,3 +639,15 @@ def test_rows_give_the_ranking_as_data():
     assert [r["name"] for r in data["rows"]] == ["a", "b"] and data["rows"][0]["rank"] == 1
     assert data["rows"][0]["scores"]["Config Cleanliness"] == 0.5
     assert data["recommendation"].startswith("Use a") and data["tasks_ran"] is False
+
+
+def test_none_of_these_is_not_followed_by_how_to_use_it():
+    # The top skill is no better than no skill and has a critical finding: the reply says
+    # not to use any, so it must not then say to check it "before using it".
+    critical = Finding(Dimension.SAFETY, "destructive-unconfirmed", Severity.CRITICAL,
+                       "own-checks", "recursive-delete", "rm -rf /", "SKILL.md:3")
+    one_passed = [task_run(1, True, Variant.BASELINE), task_run(1, False)]
+    text = rank([result("a", tests=one_passed, findings=[critical], clarity=0.9),
+                 result("b", tests=one_passed)]).recommendation
+    assert text.startswith("None of these: a ranks first")
+    assert "before using" not in text

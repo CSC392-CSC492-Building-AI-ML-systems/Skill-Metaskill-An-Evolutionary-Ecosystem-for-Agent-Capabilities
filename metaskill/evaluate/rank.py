@@ -339,9 +339,13 @@ def _recommend(ranked: list[RankedSkill], unranked: list[RankedSkill],
         if not runs:  # a lift with no runs to count (made by hand): said as a lift alone
             lift = None
         if alone and lift is not None and lift <= 0:  # no better than no skill: none to use
-            text = (f"None of these: {first.name} ranks first ({first.overall:.2f}), but it "
+            # Said as a reason not to use it, so no "check it before using it" follows.
+            if len(ranked) + len(unranked) == 1:
+                return (f"No need for {first.name}: it passes no more task runs than having "
+                        f"no skill ({_passes(first.result)}).")
+            return (f"None of these: {first.name} ranks first ({first.overall:.2f}), but it "
                     f"passes no more task runs than having no skill ({_passes(first.result)}).")
-        elif alone:
+        if alone:
             text = f"Use {first.name}: it has the highest overall score ({first.overall:.2f})"
             text += (f", and it passes {_passes(first.result)} ({lift:+.2f})."
                      if lift is not None else ".")

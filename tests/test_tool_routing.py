@@ -915,3 +915,34 @@ def test_a_file_named_tilde_something_in_the_session_stays_that_file(home_and_se
     result = tools.run("evaluate", "skill", ctx=SessionCtx(session), tasks_path="~tasks.json")
     assert result.get("status") != "error", result
     assert os.path.samefile(seen["tasks_path"], session / "~tasks.json")
+
+
+@pytest.mark.parametrize("note, kept", [
+    ("Not ranked: no score for quality, robustness, efficiency (skipped: no tasks).", None),
+    ("Not ranked: no score for quality, robustness, efficiency (skipped: no tasks); clarity "
+     "(skipped: no judge model is available).",
+     "Not ranked: no score for clarity (skipped: no judge model is available)."),
+    ("demo: Not ranked: no score for quality (skipped: x); config_cleanliness (skipped: a; b).",
+     "demo: Not ranked: no score for config_cleanliness (skipped: a; b)."),
+    ("No skill is ranked: no score for efficiency (skipped: x); safety (error: Cisco failed).",
+     "No skill is ranked: no score for safety (error: Cisco failed)."),
+    ("Safety is partial for every skill.", "Safety is partial for every skill."),
+])
+def test_without_tasks_only_the_task_reasons_leave_a_not_ranked_note(note, kept):
+    assert tools._without_task_reasons(note) == kept
+
+
+@pytest.mark.parametrize("text, cwd, home, shown", [
+    # A root session folder: taking out "/" would take out every slash.
+    ("Saved to evaluation-reports/2026/x.md", "/", "/home/u", "Saved to evaluation-reports/2026/x.md"),
+    ("Saved to /work/p/evaluation-reports/x.md", "/work/p", "/home/u", "Saved to evaluation-reports/x.md"),
+    ("At /home/u/notes, not /home/user2/x", "/tmp/s", "/home/u", "At ~/notes, not /home/user2/x"),
+    # Windows messages write paths with \ or /.
+    (r"See C:\Users\dana\my demo\tasks.json and C:/Users/dana/my demo/out.md",
+     r"C:\Users\dana\my demo", r"C:\Users\dana", "See tasks.json and out.md"),
+    (r"Settings in C:\Users\dana\AppData\x.json", r"D:\work", r"C:\Users\dana",
+     r"Settings in ~\AppData\x.json"),
+    (r"At C:\x\y.md", "C:\\", r"C:\Users\dana", r"At C:\x\y.md"),  # a drive's root
+])
+def test_tidy_takes_out_the_session_and_home_folders(text, cwd, home, shown):
+    assert tools._tidy(text, cwd, home) == shown

@@ -370,6 +370,13 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
     existing_keys = {k for text in texts.values() for k in PLACEHOLDER_PATTERN.findall(text)}
     fields, keys = assign_config_fields(selected, reserved_names=existing_keys)
     schema, example = build_config_template(fields)
+    # The key each finding left for review would get if every one of them were approved,
+    # named as above, so `generalize review` can show it (a partial approval can number a
+    # clashing name differently).
+    pending = [(f, texts[f.file][f.start:f.end]) for f in findings
+               if f.action is Action.REPLACE or (f.action is Action.REVIEW
+                                                 and decisions.get(f.id) != "skip")]
+    _, if_approved = assign_config_fields(pending, reserved_names=existing_keys)
 
     replacements: dict[str, list[Replacement]] = {}
     for finding, _ in selected:
@@ -398,6 +405,8 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
             row = _row(f, "keep", "skipped", decision, suggestion=suggestion)
         else:
             row = _row(f, "review", "review", suggestion=suggestion)
+            if f.id in if_approved:
+                row["would_become"] = f"{{{{config.{if_approved[f.id]}}}}}"
             unresolved.append(row)
         rows.append(row)
 

@@ -1,6 +1,7 @@
 """/metaskill generalize review: decide what generalize left for review, then generalize again."""
 
 import json
+import re
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -266,3 +267,16 @@ def test_the_generalized_skill_folder_works_too(session):
 def test_personalize_of_something_not_generalized_says_so(session):
     out = handler(session)("personalize skills/demo")
     assert "is not a generalize output" in out and not (session / "demo-config.json").exists()
+
+
+def test_each_item_shows_the_placeholder_generalize_would_give_it(session):
+    generalized(session)
+    out = handler(session)("generalize review skills/demo")
+    shown = re.findall(r"would become (\{\{config\.\w+\}\})", out)
+    assert len(shown) == 2
+    handler(session)("generalize review skills/demo approve all")
+    rows = json.loads((session / "metaskill-output/demo-reviewed/findings.json").read_text(
+        encoding="utf-8"))["findings"]
+    made = {r["placeholder"] for r in rows if r["status"] == "replaced"}
+    assert set(shown) <= made  # the names it showed are the names approval made
+    assert "{{config.organization_host}}" in shown and "{{config.chat_channel}}" in shown
