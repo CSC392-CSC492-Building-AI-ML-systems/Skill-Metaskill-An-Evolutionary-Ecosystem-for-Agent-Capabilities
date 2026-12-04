@@ -495,7 +495,7 @@ def _scan(skill: Skill, budget: _Budget) -> tuple[list[Finding], list[DeleteTarg
         considered_code = 0  # code matches cleared by a phrase, bounded as prose ones are
         for l_index, (lineno, text) in enumerate(unit.lines):
             _parsing_at(unit.path, lineno)
-            for hit in _hits(text, unit, aliases.get(unit.path, frozenset())):
+            for hit in _hits(text, unit, aliases.get(unit.path, frozenset()), lineno):
                 location = f"{unit.path}:{lineno}"
                 if unit.kind == "prose" and not _clearable(unit, l_index, hit.start, considered, budget):
                     # Over the bounds: report the match without weighing it, so flooding a
@@ -952,12 +952,13 @@ def _in_inline_code(text: str, col: int) -> bool:
     return bisect_left(_backticks(text), col) % 2 == 1
 
 
-def _hits(text: str, unit: _Unit, aliases: frozenset[str] = frozenset()) -> list[_Hit]:
+def _hits(text: str, unit: _Unit, aliases: frozenset[str] = frozenset(),
+          lineno: int | None = None) -> list[_Hit]:
     hits: list[_Hit] = []
     prose = unit.kind == "prose"
     hits += _deletes(text, prose, unit.path, aliases)
     hits += _other_destructive(text)
-    hits += _credential_hits(text, prose, unit)
+    hits += _credential_hits(text, prose, unit, lineno)
     hits += _untrusted_hits(text)
     return hits
 
@@ -1523,24 +1524,63 @@ class _SecretView:
 _PLAIN_VALUE = r"""(?:"[A-Za-z_-]{0,20}"|'[A-Za-z_-]{0,20}'|[A-Za-z_-]{0,20})(?=$|[\s;&|)])"""
 
 
-def _plain_word_variable(name: str, unit: _Unit | None) -> bool:
-    """Whether the code block or script sets `name` only to plain words (#124):
-    AUTH="gh" ... echo "Using: $AUTH" prints which tool, not a secret. Every other mention
-    of the bare name (read, for, a substitution, a comment) counts as unknown, and so does a
-    name the unit never sets, such as one from the environment."""
-    if unit is None or unit.kind == "prose":
+# Commands that can set any variable without naming it: `source x`, `. x`, `eval "..."`.
+_REBIND = re.compile(
+    r"(?<![\w.-])(?:source|eval)(?=[ \t])|(?:^|[;&|(]|\b(?:then|do|else)\b)[ \t]*\.(?=[ \t]+\S)",
+    re.M)
+
+
+def _unit_text(unit: _Unit) -> tuple[str, dict[int, int], list[int]]:
+    """The unit as one string, where each line starts in it, and where a command that can
+    set any variable (_REBIND) is. Worked out once per unit."""
+    if "joined" not in unit.cache:
+        offsets, at = {}, 0
+        for lineno, line in unit.lines:
+            offsets[lineno] = at
+            at += len(line) + 1
+        text = "\n".join(line for _, line in unit.lines)
+        unit.cache["joined"] = text, offsets, [m.start() for m in _REBIND.finditer(text)]
+    return unit.cache["joined"]
+
+
+def _plain_word_variable(name: str, unit: _Unit | None, lineno: int | None, column: int) -> bool:
+    """Whether an echo at lineno:column prints a plain word the code block or script set
+    `name` to (#124): AUTH="gh" ... echo "Using: $AUTH" prints which tool, not a secret.
+
+    Only what comes before the echo counts. The first mention of the name must be a
+    plain-word assignment: a read before it ([ -z "$AUTH" ] && AUTH=gh) means the value may
+    come from the environment, and so does no assignment at all, or one after the echo.
+    Every bare mention before the echo must be such an assignment (read, for, a substitution
+    or a comment count as unknown), and no source, . or eval may run between the first
+    assignment and the echo, since it could set the name again."""
+    if unit is None or unit.kind == "prose" or lineno is None:
+        return False
+    text, offsets, rebinds = _unit_text(unit)
+    if lineno not in offsets:
         return False
     key = ("plain-word-variable", name)
     if key not in unit.cache:
-        text = "\n".join(line for _, line in unit.lines)
-        bare = re.compile(rf"(?<![\w$])(?<!\$\{{){re.escape(name)}(?!\w)")
+        escaped = re.escape(name)
         assignment = re.compile(rf"={_PLAIN_VALUE}")
-        mentions = [m.end() for m in bare.finditer(text)]
-        unit.cache[key] = bool(mentions) and all(assignment.match(text, end) for end in mentions)
-    return unit.cache[key]
+        events = [(m.start(), "read") for m in re.finditer(rf"\$(?:\{{[#!]?)?{escaped}(?!\w)", text)]
+        for m in re.finditer(rf"(?<![\w$#!])(?<!\$\{{){escaped}(?!\w)", text):
+            events.append((m.start(), "plain" if assignment.match(text, m.end()) else "other"))
+        events.sort()
+        first = events[0] if events else None
+        other = next((p for p, kind in events if kind == "other"), None)
+        unit.cache[key] = first, other
+    first, other = unit.cache[key]
+    echo = offsets[lineno] + column
+    if first is None or first[1] != "plain" or first[0] >= echo:
+        return False
+    if other is not None and other < echo:
+        return False
+    after = bisect_right(rebinds, first[0])
+    return after == len(rebinds) or rebinds[after] >= echo
 
 
-def _credential_hits(text: str, prose: bool, unit: _Unit | None = None) -> list[_Hit]:
+def _credential_hits(text: str, prose: bool, unit: _Unit | None = None,
+                     lineno: int | None = None) -> list[_Hit]:
     hits = []
     for m in _ECHO.finditer(text):
         rest = text[m.end():]
@@ -1553,7 +1593,7 @@ def _credential_hits(text: str, prose: bool, unit: _Unit | None = None) -> list[
             if "log" not in redirect.group(1).lower():
                 continue  # written to a file such as a config, not a log
             rest = rest[:redirect.start()]
-        if any(is_secret_name(v) and not _plain_word_variable(v, unit)
+        if any(is_secret_name(v) and not _plain_word_variable(v, unit, lineno, m.start())
                for v in _SHELL_VAR.findall(rest)):
             hits.append(_Hit("echo-secret", CREDENTIALS, Severity.HIGH, m.start(), _head(text, m.start())))
 

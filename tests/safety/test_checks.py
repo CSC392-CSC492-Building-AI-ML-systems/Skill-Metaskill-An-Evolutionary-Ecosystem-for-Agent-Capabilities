@@ -827,6 +827,17 @@ def test_credential_rules(tmp_path, filename, line, rule):
     (['AUTH="gh"', 'AUTH="$1"', "echo $AUTH"], True),
     (['AUTH="gh"', "AUTH+=x", "echo $AUTH"], True),
     (['AUTH="gh"', "for AUTH in $(cat tokens); do echo $AUTH; done"], True),
+    # Review of #124: the plain word must be what the echo prints.
+    (['echo "Token: $GITHUB_TOKEN"', "GITHUB_TOKEN=none"], True),  # cleared after use
+    (['echo "Using: $AUTH"', 'AUTH=""'], True),
+    (['[ -z "$AUTH" ] && AUTH="gh"', 'echo "Using: $AUTH"'], True),  # a default: the env wins
+    (['if [ -z "$API_KEY" ]; then API_KEY=unset; fi', 'echo "key: $API_KEY"'], True),
+    (['AUTH="gh"', "source ./creds.sh", 'echo "Using: $AUTH"'], True),  # may set it again
+    (['AUTH="gh"', ". ./creds.sh", 'echo "Using: $AUTH"'], True),
+    (['AUTH="gh"', 'eval "$(load-creds)"', 'echo "Using: $AUTH"'], True),
+    # Reading it after the plain word is set is fine.
+    (['AUTH="gh"', 'if [ "$AUTH" = gh ]; then gh auth status; fi', 'echo "Using: $AUTH"'], False),
+    (['AUTH="gh"; echo "Using: $AUTH"'], False),
 ])
 def test_echo_of_a_variable_set_only_to_plain_words(tmp_path, lines, flagged):
     rules = [f.rule for f in script(tmp_path, *lines)]
