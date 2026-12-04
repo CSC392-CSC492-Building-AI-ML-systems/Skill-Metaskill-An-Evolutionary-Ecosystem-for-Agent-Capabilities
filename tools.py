@@ -60,10 +60,28 @@ _ENTRY_POINTS = {
     "rank": ("metaskill.evaluate", "rank_skills"),
 }
 EVALUATION = ("evaluate", "rank")  # these write to evaluation-reports/ and need ctx
-# Commands that are now typed after generalize or evaluate. Alone they are answered
-# here, never sent to the agent.
-_MOVED = {"rank", "review", "approve", "plans", "view-plan", "plan", "settings", "stop",
-          "configure"}
+# Words that were commands before they were typed after generalize or evaluate: each is
+# answered with the usage lines it is closest to, and never sent to the agent, which would
+# only guess at it. They are not aliases: nothing runs.
+_EVALUATE_PLAN = "evaluate plan <skill>, <skill> [--name <name>] [--note <text>]"
+_MOVED = {
+    "rank": ["evaluate rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview]",
+             "evaluate rank <plan>"],
+    "review": ["generalize review <skill> [--from <dir>] [approve all | approve 1,3 skip 2]"],
+    "approve": ["evaluate approve <plan>"],
+    "plans": ["evaluate plans"],
+    "view-plan": ["evaluate view-plan <plan>"],
+    "plan": [_EVALUATE_PLAN],
+    "configure": [_EVALUATE_PLAN],
+    "settings": ["evaluate settings [show | set <setting> <value> | reset [<setting>]]"],
+    "stop": ["evaluate stop"],
+}
+
+
+def _unknown_moved(word):
+    """What an old command word prints: the usage lines it is closest to."""
+    lines = "\n".join(f"  {line}" for line in _MOVED[word])
+    return f"✗ Unknown command: {word}\n\n{lines}\n\n/metaskill alone lists every command."
 
 
 def _typed(operation):
@@ -1103,8 +1121,8 @@ def make_command_handler(ctx):
             if not request:
                 return f"{USAGE}\n{where}"
             command, _, rest = request.partition(" ")
-            if command in _MOVED:  # an old form; the agent would only guess at it
-                return f"metaskill: unknown command {command}\n{USAGE}\n{where}"
+            if command in _MOVED:
+                return _unknown_moved(command)
             sub, _, after = rest.strip().partition(" ")
             if command == "generalize" and sub == "review":
                 return _review(after, ctx, cwd, where)

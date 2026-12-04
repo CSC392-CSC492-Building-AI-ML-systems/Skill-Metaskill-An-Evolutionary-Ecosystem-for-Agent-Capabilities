@@ -363,6 +363,7 @@ The Metaskill plugin stays installed. To turn it off: `hermes plugins disable me
 | What you see | What to do |
 |---|---|
 | `/metaskill` gives "unknown command" | In a terminal, run `./setup.sh` again, then restart Hermes. |
+| `✗ Unknown command: rank` (or `review`, `configure`, `approve`...) | That command moved under `generalize` or `evaluate`, and nothing ran. Type the form it shows, such as `/metaskill evaluate rank a, b`. |
 | `No skill found for ...` | Check the name with `/metaskill skills`. For a path, check the `Folder:` line of `/metaskill`: paths start from there. |
 | A demo skill is not found | Restart Hermes after `./demo.sh install`. |
 | `the drafted tasks did not pass validation` | Run the same `evaluate plan` command again: each draft is different. |

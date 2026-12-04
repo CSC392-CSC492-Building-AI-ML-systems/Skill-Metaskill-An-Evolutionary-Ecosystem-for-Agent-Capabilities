@@ -539,10 +539,30 @@ def test_a_plan_id_without_an_operation_is_answered_too(command, skills, root):
     assert "there is no plan plan-000000" in command("plan-000000")
 
 
-@pytest.mark.parametrize("word", ["plan", "rank", "review", "configure", "myplan", "help", "skills/adder", "a,b"])
+@pytest.mark.parametrize("word", ["myplan", "help", "skills/adder", "a,b"])
 def test_an_unknown_single_word_gets_the_usage(command, skills, word):
     out = command(word)  # the fixture fails the test if it is sent to the agent
     assert out.startswith(f"metaskill: unknown command {word}\n") and "Usage:" in out
+
+
+@pytest.mark.parametrize("typed, shown", [
+    ("rank a, b", "  evaluate rank <skill>, <skill>"),
+    ("rank actions", "  evaluate rank <plan>"),
+    ("review skills/adder approve all", "  generalize review <skill>"),
+    ("configure skills/adder, skills/summer --name x", "  evaluate plan <skill>, <skill>"),
+    ("plan skills/adder", "  evaluate plan <skill>, <skill>"),
+    ("approve x", "  evaluate approve <plan>"),
+    ("plans", "  evaluate plans"),
+    ("view-plan x", "  evaluate view-plan <plan>"),
+    ("settings show", "  evaluate settings [show"),
+    ("stop", "  evaluate stop"),
+])
+def test_an_old_command_shows_its_usage_and_runs_nothing(command, skills, root, typed, shown):
+    out = command(typed)  # the fixture fails the test if it is sent to the agent
+    word = typed.split()[0]
+    assert out.startswith(f"✗ Unknown command: {word}\n\n") and shown in out
+    assert out.endswith("/metaskill alone lists every command.") and "Usage:" not in out
+    assert not saved(root)  # no plan was drafted
 
 
 @pytest.mark.parametrize("options", [

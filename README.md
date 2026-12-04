@@ -167,7 +167,7 @@ reply.
 
 The commands that moved under `generalize` and `evaluate` (`review`, `rank`, `plan`, `approve`,
 `plans`, `view-plan`, `settings`, `stop`, and the older `configure`) are not sent to the agent on
-their own: `/metaskill rank a, b` prints the usage, which shows the new form.
+their own: `/metaskill rank a, b` runs nothing and prints the `evaluate rank` usage lines.
 
 ```yaml
 plugins:
