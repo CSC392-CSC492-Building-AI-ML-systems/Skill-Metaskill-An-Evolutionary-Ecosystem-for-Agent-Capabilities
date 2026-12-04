@@ -543,10 +543,11 @@ def _prune(folder: Path, sandbox: Any, skills: list[Skill]) -> None:
         try:
             before, after = _run_checks(task, example, sandbox)
         except (JudgeError, OSError) as e:
-            # The sandbox failed (SandboxError and RunFailed are JudgeErrors), as validate
-            # reports it: the task is dropped with why, and the draft is asked for again.
-            dropped.append(clean(f"{task.task_id}: could not be tried in the sandbox: {e}",
-                                 MAX_REASON_CHARS))
+            # The sandbox failed (SandboxError and RunFailed are JudgeErrors): the task is
+            # dropped and the draft asked for again. Its type only: the message can hold a
+            # local path or Docker's own output, and this reaches the agent (AGENTS.md rule 1).
+            dropped.append(f"{task.task_id}: could not be tried in the sandbox "
+                           f"({type(e).__name__})")
             continue
         keep = []
         for i, info in enumerate(infos):

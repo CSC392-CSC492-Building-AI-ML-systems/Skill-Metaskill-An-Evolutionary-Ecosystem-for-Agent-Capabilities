@@ -855,6 +855,21 @@ def test_credential_rules(tmp_path, filename, line, rule):
       'else', '  AUTH=git', 'fi', 'echo "Using: $AUTH"'], False),
     (['if gh auth status; then', '  AUTH=gh', 'elif git ok; then', '  AUTH=git', 'else',
       '  AUTH=none', 'fi', 'echo "Using: $AUTH"'], False),
+    # Review of #131: a block word counts only where a command starts, and here-documents
+    # are text, not code.
+    (['for f in $FILES; do echo done; AUTH=gh; done', 'echo "$AUTH"'], True),
+    (['for f in $FILES; do printf "%s\\n" fi esac; AUTH=gh; done', 'echo "$AUTH"'], True),
+    (['cat <<EOF', 'if you want, then run it', 'EOF', 'AUTH=gh', 'echo "$AUTH"'], False),
+    (["cat <<-'END'", '\tfor each item, do this', '\tEND', 'AUTH=gh', 'echo "$AUTH"'], False),
+    (['cat <<EOF', 'AUTH=gh', 'EOF', 'echo "$AUTH"'], True),  # set only in the text
+    # Every branch's assignment must always run, not only the first.
+    (['if x; then AUTH=gh; else y && AUTH=git; fi', 'echo "$AUTH"'], True),
+    (['if x; then', '  AUTH=gh', 'else', '  y || AUTH=git', 'fi', 'echo "$AUTH"'], True),
+    (['if x; then', '  AUTH=gh', 'else', '  for f in a; do AUTH=git; done', 'fi',
+      'echo "$AUTH"'], True),  # in a loop inside the branch
+    # A subshell or a pipe sets the name in another process: it does not last.
+    (['( AUTH=demo )', 'echo "$AUTH"'], True),
+    (['true | AUTH=demo', 'echo "$AUTH"'], True),
     # A name that holds a credential's value is a secret, however plain the word.
     (['DB_PASSWORD=changeme', 'echo "pw: $DB_PASSWORD"'], True),
     (['API_TOKEN=none', 'echo "$API_TOKEN"'], True),

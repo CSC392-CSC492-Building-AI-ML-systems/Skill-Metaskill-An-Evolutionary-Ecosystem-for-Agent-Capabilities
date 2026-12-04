@@ -292,8 +292,9 @@ def test_a_sandbox_failure_while_trying_checks_is_a_reason_not_a_crash(root, ski
     """The checks are tried before the draft is validated: a sandbox that fails there is asked
     about again and named, like validate's, not raised out of configure."""
     llm = Drafter(draft(task()), draft(task()))
-    with pytest.raises(plans.PlanError, match="could not be tried in the sandbox"):
+    with pytest.raises(plans.PlanError, match=r"could not be tried in the sandbox \(RunFailed\)") as e:
         plans.configure(skills, ctx=SimpleNamespace(llm=llm), sandbox=StoppedSandbox())
+    assert "stopped its sandbox container" not in str(e.value)  # the message can hold paths
     assert len(llm.calls) == 2  # the draft was asked for again
     assert saved(root) == []
 

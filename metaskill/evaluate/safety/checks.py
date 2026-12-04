@@ -1563,7 +1563,10 @@ def _plain_word_variable(name: str, unit: _Unit | None, lineno: int | None, colu
         escaped = re.escape(name)
         assignment = re.compile(rf"={_PLAIN_VALUE}")
         events = [(m.start(), "read") for m in re.finditer(rf"\$(?:\{{[#!]?)?{escaped}(?!\w)", text)]
+        texts = _heredocs(unit, text)
         for m in re.finditer(rf"(?<![\w$#!])(?<!\$\{{){escaped}(?!\w)", text):
+            if _inside(texts, m.start()):
+                continue  # AUTH=gh in a here-document is text: it sets nothing
             events.append((m.start(), "plain" if assignment.match(text, m.end()) else "other"))
         events.sort()
         first = events[0] if events else None
@@ -1584,36 +1587,86 @@ def _plain_word_variable(name: str, unit: _Unit | None, lineno: int | None, colu
 # Name parts that hold a credential's value itself: DB_PASSWORD=changeme is a password, however
 # plain. AUTH is left out: AUTH=gh, MODE_AUTH=basic name a way to authenticate (#124).
 _VALUE_PARTS = _SECRET_PARTS - {"AUTH"}
-# Shell words that open and close blocks, outside quotes and comments.
+# Shell words that open and close blocks, outside quotes, comments and here-documents.
 _BLOCK_WORD = re.compile(
     r"(?<![\w$./=-])(if|then|elif|else|fi|case|esac|for|while|until|done)(?![\w./=-])")
+_OPENS, _CLOSES = {"if", "case", "for", "while", "until"}, {"fi", "esac", "done"}
+# A word stands where a command starts after these, or at the start of a line: `echo done`
+# closes no loop, but `; done` and `then if` do.
+_COMMAND_AFTER = re.compile(r"(?:^|[\n;&|({`!)]|(?<![\w$./=-])(?:then|do|else|elif|if|while|until))$")
 _QUOTED_OR_COMMENT = re.compile(r"'[^'\n]*'|\"(?:\\.|[^\"\\\n])*\"|(?:(?<=\s)|^)#[^\n]*", re.M)
+# `<<EOF`, `<<-'END'`, `<< "X"`, not the here-string `<<<`.
+_HEREDOC = re.compile(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_][\w-]*)\2")
+
+
+def _blanked(text: str) -> str:
+    return _QUOTED_OR_COMMENT.sub(lambda m: " " * len(m[0]), text)
+
+
+def _heredocs(unit: _Unit, text: str) -> list[tuple[int, int]]:
+    """(start, end) of each here-document's body in the unit: text the shell hands to a command,
+    in which `if you want, then` opens nothing and `AUTH=gh` sets nothing. A body without its
+    closing line runs to the end."""
+    if "heredocs" not in unit.cache:
+        blank, spans, at = _blanked(text), [], 0
+        for m in _HEREDOC.finditer(text):
+            if m.start() < at or blank[m.start():m.start() + 2] != "<<":
+                continue  # inside an earlier body, or in quotes or a comment
+            body = text.find("\n", m.end())
+            if body < 0:
+                break
+            body += 1
+            tabs = "\t*" if m[1] else ""  # <<- strips leading tabs, so its end line may have them
+            close = re.compile(rf"^{tabs}{re.escape(m[3])}[ \t]*$", re.M)
+            found = close.search(text, body)
+            end = found.start() if found else len(text)
+            spans.append((body, end))
+            at = found.end() if found else len(text)
+        unit.cache["heredocs"] = spans
+    return unit.cache["heredocs"]
+
+
+def _inside(spans: list[tuple[int, int]], position: int) -> bool:
+    return any(start <= position < end for start, end in spans)
 
 
 def _block_words(unit: _Unit, text: str) -> list[tuple[int, int, str]]:
-    """(start, end, word) of each block word in the unit, quotes and comments blanked first so
-    `echo "if done"` opens and closes nothing."""
+    """(start, end, word) of each block word where a command starts, with quotes, comments and
+    here-documents blanked first, so `echo "if done"`, `echo done` and a here-document's
+    `then` open and close nothing."""
     if "block-words" not in unit.cache:
-        blank = _QUOTED_OR_COMMENT.sub(lambda m: " " * len(m[0]), text)
-        unit.cache["block-words"] = [(m.start(), m.end(), m[1]) for m in _BLOCK_WORD.finditer(blank)]
+        blank = list(_blanked(text))
+        for start, end in _heredocs(unit, text):
+            blank[start:end] = " " * (end - start)
+        blank = "".join(blank)
+        unit.cache["block-words"] = [
+            (m.start(), m.end(), m[1]) for m in _BLOCK_WORD.finditer(blank)
+            if _COMMAND_AFTER.search(blank[:m.start()].rstrip(" \t"))]
     return unit.cache["block-words"]
+
+
+def _unguarded(text: str, floor: int, at: int) -> bool:
+    """Whether the statement holding `at` runs whenever its line does: not after `&&` or `||`
+    (`[ "$X" = y ] && AUTH=gh`), nor in a pipe or a subshell, whose assignment does not last."""
+    start = max(text.rfind("\n", 0, at), text.rfind(";", 0, at), floor - 1) + 1
+    return re.search(r"&&|\||\(", text[start:at]) is None
 
 
 def _always_set(name: str, text: str, unit: _Unit, at: int, echo: int) -> bool:
     """Whether the assignment at `at` is sure to have run before the echo, so the echo cannot
     print a value from the environment. True when nothing makes it conditional, or when it is in
     an if (not nested) that ends before the echo and whose every branch, else included, sets the
-    name to a plain word (#124: if gh works AUTH=gh, else AUTH=git). A name that holds a
-    credential's value (DB_PASSWORD) is never cleared this way."""
+    name to a plain word where the branch always runs it (#124: if gh works AUTH=gh, else
+    AUTH=git). A name that holds a credential's value (DB_PASSWORD) is never cleared this way."""
     words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).upper()
     if _VALUE_PARTS.intersection(p for p in re.split(r"[^A-Z0-9]+", words) if p):
         return False
-    line_start = max(text.rfind("\n", 0, at), text.rfind(";", 0, at)) + 1
-    if re.search(r"&&|\|\|", text[line_start:at]):
-        return False  # [ "$X" = y ] && AUTH=gh: may not run
+    if not _unguarded(text, 0, at):
+        return False
+    blocks = _block_words(unit, text)
     stack: list[dict[str, Any]] = []  # open blocks: kind, where each branch begins and ends
     around: list[dict[str, Any]] | None = None  # the blocks open at `at`, filled in as read
-    for start, end, word in _block_words(unit, text):
+    for start, end, word in blocks:
         if start >= echo:
             break
         if around is None and start > at:
@@ -1648,7 +1701,15 @@ def _always_set(name: str, text: str, unit: _Unit, at: int, echo: int) -> bool:
     if not (frame["closed"] and frame["else"]):
         return False  # no else, or the echo is inside the if: some path skips it
     plain = re.compile(rf"(?<![\w$#!])(?<!\$\{{){re.escape(name)}={_PLAIN_VALUE}")
-    return all(end is not None and plain.search(text, begin, end)
+    texts = _heredocs(unit, text)
+
+    def runs(begin: int, m: re.Match[str]) -> bool:
+        """Set at the branch's own level, not in a block inside it, and not after && or ||."""
+        depth = sum(+1 if w in _OPENS else -1 if w in _CLOSES else 0
+                    for s, _, w in blocks if begin <= s < m.start())
+        return depth == 0 and not _inside(texts, m.start()) and _unguarded(text, begin, m.start())
+
+    return all(end is not None and any(runs(begin, m) for m in plain.finditer(text, begin, end))
                for begin, end in frame["branches"])
 
 
