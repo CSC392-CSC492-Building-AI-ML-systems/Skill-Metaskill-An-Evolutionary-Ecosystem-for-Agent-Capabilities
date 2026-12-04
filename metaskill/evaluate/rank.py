@@ -327,6 +327,10 @@ def _why(result: SkillResult, dimension: Dimension) -> str:
 def _recommend(ranked: list[RankedSkill], unranked: list[RankedSkill],
                mixed: bool) -> str:
     """Which skill to use, based on the ranking (evaluate.md 5.2)."""
+    if _every_run_failed(ranked + unranked):
+        return ("Every task run failed, with each skill and without one, so the tasks tell the "
+                "skills apart by nothing they did: check that each task's prompt says what its "
+                "checks need (the report lists each failure). No skill is recommended.")
     if ranked:
         top = [e for e in ranked if e.rank == 1]
         first, alone = top[0], len(top) == 1
@@ -349,6 +353,14 @@ def _recommend(ranked: list[RankedSkill], unranked: list[RankedSkill],
         return ("No complete overall comparison was available, so no skill is "
                 "recommended.")
     return "No skills to rank."
+
+
+def _every_run_failed(entries: list[RankedSkill]) -> bool:
+    """Whether tasks ran and no run passed, with any skill or without. Then the tasks, not the
+    skills, are the likely fault, e.g. a check that reads a file no prompt asks for, and a
+    ranking by the other scores would read as a verdict on work nobody could pass."""
+    runs = [t for e in entries for t in e.result.tests]
+    return bool(runs) and not any(t.passed for t in runs)
 
 
 def _lift_warning(entry: RankedSkill, alone: bool) -> str:

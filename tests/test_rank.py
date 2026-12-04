@@ -355,6 +355,18 @@ def test_recommendation_warns_about_lift_of_zero_or_less():
     assert "lift" not in rank([result("a", lift=0.2)]).recommendation
 
 
+def test_when_every_run_failed_no_skill_is_recommended():
+    # 3 Dec 2026: every run of a drafted plan failed on a file no prompt asked for, and the
+    # recommendation still picked a skill by its Clarity.
+    failed = [task_run(1, False), task_run(1, False, Variant.BASELINE)]
+    text = rank([result("a", tests=failed, clarity=0.9), result("b", tests=failed)]).recommendation
+    assert text.startswith("Every task run failed") and "No skill is recommended." in text
+    assert "Use " not in text
+    one_passed = [task_run(1, True, Variant.BASELINE), task_run(1, False)]
+    assert rank([result("a", tests=one_passed)]).recommendation.startswith("Use a")
+    assert rank([result("a")]).recommendation.startswith("Use a")  # no tasks ran
+
+
 def test_a_tie_for_first_names_every_skill_and_picks_none():
     tied = rank([result("b", lift=0.2), result("a", lift=0.2), result("c", quality=0.1)])
     text = tied.recommendation
