@@ -272,13 +272,13 @@ def test_command_forwards_other_requests_and_says_so():
 def test_command_without_args_shows_usage():
     ctx = FakeCtx()
     out = tools.make_command_handler(ctx)("   ")
-    assert "usage:" in out
+    assert "Usage:" in out
     assert ctx.injected == []
 
 
 def test_command_reports_when_message_not_accepted():
     out = tools.make_command_handler(FakeCtx(accepts=False))("compare my skills")
-    assert "could not send" in out and "allow_gateway_injection" in out and "usage:" in out
+    assert "could not send" in out and "allow_gateway_injection" in out and "Usage:" in out
 
 
 def test_command_runs_a_path_itself_and_prints_the_result(fake_evaluate):
