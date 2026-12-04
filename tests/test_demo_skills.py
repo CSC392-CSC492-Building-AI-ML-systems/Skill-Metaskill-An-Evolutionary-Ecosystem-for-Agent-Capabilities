@@ -110,6 +110,7 @@ def test_remove_deletes_only_what_the_demo_made(home, tmp_path):
     (tmp_path / "evaluation-reports" / "2026-12-01-T10-00-00").mkdir(parents=True)
     (tmp_path / "demo-clean-config.json").write_text("{}", encoding="utf-8")
     (tmp_path / "their-config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "my-config.json").write_text("{}", encoding="utf-8")  # a generic name: theirs
     assert demo.main(["remove", "--yes"]) == 0
     assert not home.exists() and other.is_dir()
     assert not (tmp_path / "metaskill-output" / "demo-clean-template").exists()
@@ -117,6 +118,7 @@ def test_remove_deletes_only_what_the_demo_made(home, tmp_path):
     assert (tmp_path / "evaluation-reports" / "2026-12-01-T10-00-00").is_dir()  # never deleted
     assert not (tmp_path / "demo-clean-config.json").exists()
     assert (tmp_path / "their-config.json").exists()
+    assert (tmp_path / "my-config.json").exists()
 
 
 def test_remove_works_from_any_folder(home, tmp_path, monkeypatch):

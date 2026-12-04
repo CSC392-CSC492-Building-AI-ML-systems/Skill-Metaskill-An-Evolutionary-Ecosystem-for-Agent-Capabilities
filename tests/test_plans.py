@@ -855,4 +855,4 @@ def test_an_old_command_in_any_case_runs_nothing(command, skills, root, typed):
 
 def test_the_usage_names_every_command_with_metaskill():
     lines = [l for l in tools.USAGE.splitlines() if l.startswith("/metaskill")]
-    assert len(lines) == 14 and all(len(l) <= 90 for l in lines)
+    assert len(lines) == 15 and all(len(l) <= 90 for l in lines)

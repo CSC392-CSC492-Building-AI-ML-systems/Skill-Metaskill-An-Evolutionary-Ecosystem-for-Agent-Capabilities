@@ -171,7 +171,8 @@ A refused run writes nothing and lists every problem at once, so you can fix the
 
 | Error | Cause | Fix |
 |---|---|---|
-| `config: 'x' is required but missing` | A required field is absent or `""` | Add a value |
+| `config: 'x' is required but missing` | A required field is absent | Add it with a value |
+| `config: 'x' is empty: put your value between its quotes` | A required field is `""`, as in the config `/metaskill personalize <template>` writes | Fill in its value |
 | `config: 'x' must be a string, not a number` | Also `a boolean`, `an array`, `an object` | Quote the value |
 | `config: 'x' contains a line break or control character` | A value with `\n`, a C1 control or U+2028/U+2029 could break the file it lands in | Put it on one line; tabs are allowed |
 | `config: 'x' contains characters a shell would run as code in <script>: <rule>` | The value would run as code or break the script where its placeholder stands (section 4.3) | Change the value, or quote the placeholder in the template |
@@ -184,7 +185,7 @@ A refused run writes nothing and lists every problem at once, so you can fix the
 | `skill path: expected the output of generalize, ...` | `skill_path` has no `generalized-skill/` and `config.schema.json` | Point it at the generalize output |
 | `skill path: config.schema.json is missing` / `refusing to read generalized-skill through a symlink` | An incomplete or linked template | Re-run generalize |
 | `config.schema.json: ...` | The schema uses something unsupported (section 4.1) | Edit the schema or re-run generalize |
-| `output path: already exists and is not an empty directory` | A previous result is there | Choose a new path, or delete the old result yourself |
+| `output path: already exists and is not an empty directory` | A previous result is at the `--output` path; `/metaskill` says which folder (`... already exists and is not empty: name another folder with --output, or delete that one`). Without `--output`, the command writes the next free folder (`<skill>-personalized-2`) instead | Choose a new path, or delete the old result yourself |
 | `output path: must be outside the generalized skill` | The output is inside the template, or contains it | Choose a separate folder |
 | `output path: refusing to write through a symlink` | The output path is a symlink | Use a real directory |
 | `generalized-skill: over the limit of 500 files or 26214400 bytes` | The template is too large | Remove unneeded files |

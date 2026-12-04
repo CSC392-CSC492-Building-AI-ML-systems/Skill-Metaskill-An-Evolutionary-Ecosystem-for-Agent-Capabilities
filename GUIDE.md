@@ -348,8 +348,8 @@ In a terminal, from the `metaskill` folder:
 ```
 
 This removes the demo skills from Hermes, then asks before deleting each file or folder
-the guide wrote in this folder: `metaskill-output/demo-*`, the `demo-*-config.json` files
-and `my-config.json`. Your other skills and outputs are untouched, and so is
+the guide wrote in this folder: `metaskill-output/demo-*` and the `demo-*-config.json`
+files. Your other skills and outputs are untouched, and so is
 `evaluation-reports/`: delete the reports you do not need yourself. If `./setup.sh` switched your model to
 gpt-6-luna, it asks whether to switch back to the one you had (unless you have changed it
 since). Then, in Hermes, `/metaskill evaluate settings reset` if you changed any settings.

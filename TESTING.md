@@ -206,7 +206,7 @@ Check:
 
 | # | Type | You should see |
 |---|---|---|
-| 4.3a | The 4.2 command again, unchanged | An error that the output already exists. Nothing is overwritten. |
+| 4.3a | The 4.2 command again, unchanged | `ta-output/first already exists and is not empty: name another folder with --output, or delete that one`. Nothing is overwritten. (Without `--output`, a second run writes the next free folder, such as `<skill>-template-2`.) |
 | 4.3b | `/metaskill generalize tests/fixtures/personalize` | An error that the folder has no `SKILL.md`. Nothing is written. |
 
 If the Laya add-on (part 10) is installed, it can find more values, so 4.2 may still leave some
@@ -260,7 +260,7 @@ Then:
 
 | # | Type | You should see |
 |---|---|---|
-| 5.2e | The 5.1 command again, unchanged | `output path: already exists and is not an empty directory`. The earlier result is untouched. |
+| 5.2e | The 5.1 command again, unchanged | `... already exists and is not empty: name another folder with --output, or delete that one`. The earlier result is untouched. |
 | 5.2f | `/metaskill personalize ta-output/template` (no `--config`) | It writes `template-config.json` in the folder with every field empty, lists each field, and says which command to run once it is filled in. Run it again: it says the file already exists and does not overwrite it. |
 
 ### 5.3 Optional: the same without Hermes

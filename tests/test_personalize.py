@@ -127,7 +127,7 @@ def test_routes_through_the_metaskill_tool(bundle, values, tmp_path):
 
 @pytest.mark.parametrize("change, message", [
     ({"workdir": None}, "'workdir' is required but missing"),
-    ({"workdir": ""}, "'workdir' is required but missing"),
+    ({"workdir": ""}, "'workdir' is empty: put your value between its quotes"),
     ({"workdir": 42}, "'workdir' must be a string, not a number"),
     ({"workdir": ["a"]}, "'workdir' must be a string, not an array"),
     ({"contact_email": "not-an-address"}, "'contact_email' is not a valid email"),

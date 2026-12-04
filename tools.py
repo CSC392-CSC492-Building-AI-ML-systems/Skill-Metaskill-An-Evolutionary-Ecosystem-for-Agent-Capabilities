@@ -49,12 +49,14 @@ USAGE = (
     "/metaskill evaluate stop                           stop a run (Ctrl-C does not)\n"
     "\n"
     "/metaskill skills [text]                           list skills you can use\n"
+    "/metaskill quality-pilot                           bundled synthetic task only\n"
     "\n"
     "Options: evaluate and evaluate rank take --tasks <file>, --config <file> and\n"
     "--preview (says what would run; runs nothing). generalize takes --output <dir> and\n"
     "--decisions <file>; generalize review takes --from <dir>; personalize takes\n"
     "--output <dir>; evaluate plan takes --note <text>. evaluate settings takes\n"
-    "show | set <setting> <value> | reset [<setting>].\n"
+    "show | set <setting> <value> | reset [<setting>]. A skill named like a word after\n"
+    "evaluate (rank, plan, plans, view, approve, settings, stop) needs a path: ./plans.\n"
     f"{SKILL_HELP}"
 )
 
@@ -66,6 +68,8 @@ _ENTRY_POINTS = {
     "rank": ("metaskill.evaluate", "rank_skills"),
 }
 EVALUATION = ("evaluate", "rank")  # these write to evaluation-reports/ and need ctx
+# What can follow /metaskill, in any case. A malformed one of these prints its usage.
+_COMMANDS = ("generalize", "personalize", "evaluate", "skills", "quality-pilot")
 # Words that were commands before they were typed after generalize or evaluate: each is
 # answered with the usage lines it is closest to, and never sent to the agent, which would
 # only guess at it. They are not aliases: nothing runs.
@@ -89,6 +93,16 @@ def _unknown_moved(word):
     """What an old command word prints: the usage lines it is closest to."""
     lines = "\n".join(f"  /metaskill {line}" for line in _MOVED[word])
     return f"✗ Unknown command: {word}\n\n{lines}\n\n/metaskill alone lists every command."
+
+
+def _command_usage(command):
+    """The usage lines of one command, for a request of that command that could not be read."""
+    typed = _typed(command)
+    lines = [line for line in USAGE.splitlines() if line.startswith(f"/metaskill {typed} ")
+             or line == f"/metaskill {typed}"]
+    return "\n".join([f"✗ /metaskill {typed} could not read that: an option it does not take, "
+                      "or one given twice. Nothing was run.", "", *lines,
+                      "", "/metaskill alone lists every command and its options."])
 
 
 def _typed(operation):
@@ -117,7 +131,8 @@ def default_output_path(operation, skill_path):
         parent = os.path.dirname(os.path.normpath(skill_path))
         if parent:
             name = _skill_name(parent)
-    name = name.removesuffix("-template") or name
+    # As the config to fill in is named: without -template, -reviewed or -reviewed-N.
+    name = re.sub(r"-(template|reviewed(-\d+)?)$", "", name) or name
     return os.path.join(DEFAULT_OUTPUT_DIR, f"{name}-personalized")
 
 
@@ -363,8 +378,9 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
             kwargs["preview"] = True
     else:
         # From the resolved path: skill_path can be a list, which has no name to take.
+        # The default never collides: a second run writes <skill>-template-2, and so on.
         default = os.path.join(cwd, default_output_path(operation, target))
-        kwargs = {"output_path": output_path or default}
+        kwargs = {"output_path": output_path or _next_free(default)}
         if operation == "personalize":
             kwargs["config_path"] = config_path
         if decisions_path:
@@ -377,6 +393,10 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
         failed["elapsed_seconds"] = round(time.monotonic() - started, 1)
         return failed
     elapsed = round(time.monotonic() - started, 1)  # the whole run, task sessions included
+    if (isinstance(result, dict) and result.get("status") == "error" and output_path
+            and "already exists" in str(result.get("error", ""))):
+        result["error"] = (f"{_shown_path(cwd, output_path)} already exists and is not empty: "
+                           "name another folder with --output, or delete that one")
 
     response = {
         "operation": operation,
@@ -947,13 +967,14 @@ def _view_plan(request):
     except plans.PlanError as e:
         return f"metaskill evaluate view failed: {e}"
     operation = "evaluate rank" if len(plan.data["skills"]) > 1 else "evaluate"
+    checked = "rank" if len(plan.data["skills"]) > 1 else "evaluate"  # as plans.ready names it
     called = _called(plan)
     label = _plan_label(plan)
     if plan.status != plans.APPROVED:
         return _reply(f"Plan {label}: a draft, not approved yet. Check every task and command.",
                       shown, _next(f"/metaskill evaluate approve {called}"))
     try:
-        _, warnings = plans.ready(plan.id, operation)
+        _, warnings = plans.ready(plan.id, checked)
     except plans.PlanError as e:  # edited since approval, or a skill is gone
         return _reply(f"✗ Plan {label}: approved, but it cannot run now: {e}", shown)
     return _reply(f"Plan {label}: approved, ready to run", shown, _notes(warnings),
@@ -1491,6 +1512,14 @@ def make_command_handler(ctx):
             command, _, rest = request.partition(" ")
             if command.casefold() in _MOVED:
                 return _unknown_moved(command.casefold())
+            if command.casefold() in _COMMANDS and command != command.casefold():
+                command = command.casefold()  # Evaluate, as a phone keyboard may type it
+                request = f"{command} {rest}".strip()
+            words = rest.split()
+            if (command == "evaluate" and len(words) > 1 and words[0].casefold() == "--preview"
+                    and words[1].casefold() == "rank"):  # --preview may come before rank too
+                rest = " ".join([*words[1:], "--preview"])
+                request = f"{command} {rest}"
             sub, _, after = rest.strip().partition(" ")
             sub = sub.casefold() if command in ("generalize", "evaluate") else sub
             if command == "generalize" and sub == "review":
@@ -1586,6 +1615,10 @@ def make_command_handler(ctx):
             # A preview is free; the agent, asked instead, could start paid task runs.
             if preview_meant:
                 return _PREVIEW_USAGE
+            # An option it does not take, or one given twice: the agent, asked instead, would
+            # guess, and could start paid task runs.
+            if command in _ENTRY_POINTS:
+                return _command_usage(command)
             if len(request.split()) == 1:
                 return _one_word(request, where)
             if not ctx.inject_message(f"Use the metaskill tool to: {request}"):

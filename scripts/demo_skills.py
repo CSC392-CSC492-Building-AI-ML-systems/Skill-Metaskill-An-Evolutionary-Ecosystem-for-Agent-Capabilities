@@ -494,7 +494,7 @@ def remove(assume_yes: bool) -> int:
     # Only what the demo made, in this repository (where the guide starts Hermes), never
     # wherever this happens to be run from: other outputs and every report are the reader's.
     made = [*sorted((REPO / "metaskill-output").glob("demo-*")),
-            *sorted(REPO.glob("demo-*-config.json")), REPO / "my-config.json"]
+            *sorted(REPO.glob("demo-*-config.json"))]
     for path in made:
         if not path.exists() or path.is_symlink():
             continue
