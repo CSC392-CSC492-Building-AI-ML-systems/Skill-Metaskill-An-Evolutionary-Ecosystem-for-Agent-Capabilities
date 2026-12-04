@@ -177,7 +177,9 @@ def validate_config(schema: Schema, config: object) -> tuple[dict[str, str], lis
     for name, spec in sorted(schema.fields.items()):
         value = config.get(name)
         if value is None or value == "":
-            if spec.required:
+            if spec.required and value == "":
+                errors.append(f"config: {name!r} is empty: put your value between its quotes")
+            elif spec.required:
                 errors.append(f"config: {name!r} is required but missing")
             continue
         if not isinstance(value, str):
