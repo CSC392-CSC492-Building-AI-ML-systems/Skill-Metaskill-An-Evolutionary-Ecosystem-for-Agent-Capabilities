@@ -241,8 +241,10 @@ A name counts as a secret when one of its parts is KEY, TOKEN, SECRET, PASSWORD,
 - The first mention of the name is a plain-word assignment. A read before it means the value may come from the environment: `[ -z "$AUTH" ] && AUTH="gh"` only sets a default. The same goes for a name set only after the `echo` (`GITHUB_TOKEN=none` to clear it after use), or never set.
 - Every other bare mention before the `echo` is also a plain-word assignment. `read AUTH`, `for AUTH in`, `AUTH=$(...)`, `AUTH+=`, a value with digits or symbols, or a comment counts as unknown. Reading `$AUTH` after it is set is fine.
 - No `source`, `.` or `eval` runs between the first assignment and the `echo`, since it could set the name again without naming it.
+- The first assignment always runs before the `echo`. It may not follow `&&` or `||` (`[ "$MODE" = demo ] && AUTH=demo`), or sit in a loop, a `case` or a nested `if`. In an `if`, the `if` must end before the `echo` and have an `else`, and every branch must set the name to a plain word, as the `github` skill does. Otherwise some path leaves the environment's value to be printed.
+- The name does not hold a credential's value. A name with `PASSWORD`, `PASS`, `TOKEN`, `KEY`, `SECRET` or `CREDENTIAL` in it (`DB_PASSWORD=changeme`) keeps its finding however plain the word: a password can be letters only. `AUTH` names a way to authenticate, so `AUTH` and `MODE_AUTH` can be cleared.
 
-Limits: an assignment in another code block of the same Markdown file is not seen, so that `echo` keeps its finding. The rule reads the order of the text, not the order the shell runs it in, so a plain-word assignment inside a function that is never called, or in a branch that is never taken, still counts.
+Limits: an assignment in another code block of the same Markdown file is not seen, so that `echo` keeps its finding. The rule reads the order of the text, not the order the shell runs it in, so a plain-word assignment inside a function that is never called still counts. Block words (`if`, `fi`, `done`, ...) inside quotes and comments are ignored, but other text the shell does not run as code, such as a here-document, is read as code.
 
 Not covered here: secrets written into the skill itself (that is Configuration Cleanliness), and secrets sent to a third party (Cisco's `data_exfiltration`).
 

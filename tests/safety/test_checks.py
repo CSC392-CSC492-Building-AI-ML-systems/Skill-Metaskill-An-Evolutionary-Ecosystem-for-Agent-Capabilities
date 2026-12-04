@@ -838,6 +838,26 @@ def test_credential_rules(tmp_path, filename, line, rule):
     # Reading it after the plain word is set is fine.
     (['AUTH="gh"', 'if [ "$AUTH" = gh ]; then gh auth status; fi', 'echo "Using: $AUTH"'], False),
     (['AUTH="gh"; echo "Using: $AUTH"'], False),
+    # Review of #126: set only on some paths, so the environment's value may be printed.
+    (['if [ "$MODE" = demo ]; then AUTH=demo; fi', 'echo "Using: $AUTH"'], True),
+    (['if [ "$MODE" = demo ]; then', '  AUTH=demo', 'elif [ -n "$CI" ]; then', '  AUTH=ci',
+      'fi', 'echo "Using: $AUTH"'], True),  # no else
+    (['if gh auth status; then', '  AUTH="gh"', 'else', '  AUTH="$GH_TOKEN"', 'fi',
+      'echo "Using: $AUTH"'], True),  # one branch is not a plain word
+    (['if a; then', '  if b; then AUTH=gh; else AUTH=git; fi', 'else', '  AUTH=none', 'fi',
+      'echo "Using: $AUTH"'], True),  # nested: not followed
+    (['[ "$MODE" = demo ] && AUTH=demo', 'echo "Using: $AUTH"'], True),
+    (['for f in $FILES; do AUTH=gh; done', 'echo "Using: $AUTH"'], True),  # may run 0 times
+    (['case "$M" in a) AUTH=gh ;; esac', 'echo "Using: $AUTH"'], True),
+    (['if x; then', '  AUTH=gh', 'else', '  AUTH=git', '  echo "Using: $AUTH"', 'fi'], True),
+    # Block words inside quotes and comments open and close nothing.
+    (['if gh auth status; then', '  AUTH="gh"  # fi, done', '  echo "if this is done, fi"',
+      'else', '  AUTH=git', 'fi', 'echo "Using: $AUTH"'], False),
+    (['if gh auth status; then', '  AUTH=gh', 'elif git ok; then', '  AUTH=git', 'else',
+      '  AUTH=none', 'fi', 'echo "Using: $AUTH"'], False),
+    # A name that holds a credential's value is a secret, however plain the word.
+    (['DB_PASSWORD=changeme', 'echo "pw: $DB_PASSWORD"'], True),
+    (['API_TOKEN=none', 'echo "$API_TOKEN"'], True),
 ])
 def test_echo_of_a_variable_set_only_to_plain_words(tmp_path, lines, flagged):
     rules = [f.rule for f in script(tmp_path, *lines)]

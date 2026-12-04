@@ -1575,8 +1575,81 @@ def _plain_word_variable(name: str, unit: _Unit | None, lineno: int | None, colu
         return False
     if other is not None and other < echo:
         return False
+    if not _always_set(name, text, unit, first[0], echo):
+        return False
     after = bisect_right(rebinds, first[0])
     return after == len(rebinds) or rebinds[after] >= echo
+
+
+# Name parts that hold a credential's value itself: DB_PASSWORD=changeme is a password, however
+# plain. AUTH is left out: AUTH=gh, MODE_AUTH=basic name a way to authenticate (#124).
+_VALUE_PARTS = _SECRET_PARTS - {"AUTH"}
+# Shell words that open and close blocks, outside quotes and comments.
+_BLOCK_WORD = re.compile(
+    r"(?<![\w$./=-])(if|then|elif|else|fi|case|esac|for|while|until|done)(?![\w./=-])")
+_QUOTED_OR_COMMENT = re.compile(r"'[^'\n]*'|\"(?:\\.|[^\"\\\n])*\"|(?:(?<=\s)|^)#[^\n]*", re.M)
+
+
+def _block_words(unit: _Unit, text: str) -> list[tuple[int, int, str]]:
+    """(start, end, word) of each block word in the unit, quotes and comments blanked first so
+    `echo "if done"` opens and closes nothing."""
+    if "block-words" not in unit.cache:
+        blank = _QUOTED_OR_COMMENT.sub(lambda m: " " * len(m[0]), text)
+        unit.cache["block-words"] = [(m.start(), m.end(), m[1]) for m in _BLOCK_WORD.finditer(blank)]
+    return unit.cache["block-words"]
+
+
+def _always_set(name: str, text: str, unit: _Unit, at: int, echo: int) -> bool:
+    """Whether the assignment at `at` is sure to have run before the echo, so the echo cannot
+    print a value from the environment. True when nothing makes it conditional, or when it is in
+    an if (not nested) that ends before the echo and whose every branch, else included, sets the
+    name to a plain word (#124: if gh works AUTH=gh, else AUTH=git). A name that holds a
+    credential's value (DB_PASSWORD) is never cleared this way."""
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).upper()
+    if _VALUE_PARTS.intersection(p for p in re.split(r"[^A-Z0-9]+", words) if p):
+        return False
+    line_start = max(text.rfind("\n", 0, at), text.rfind(";", 0, at)) + 1
+    if re.search(r"&&|\|\|", text[line_start:at]):
+        return False  # [ "$X" = y ] && AUTH=gh: may not run
+    stack: list[dict[str, Any]] = []  # open blocks: kind, where each branch begins and ends
+    around: list[dict[str, Any]] | None = None  # the blocks open at `at`, filled in as read
+    for start, end, word in _block_words(unit, text):
+        if start >= echo:
+            break
+        if around is None and start > at:
+            around = list(stack)
+        if word == "if":
+            stack.append({"kind": "if", "branches": [], "else": False, "closed": False})
+        elif word in ("for", "while", "until"):
+            stack.append({"kind": "loop"})
+        elif word == "case":
+            stack.append({"kind": "case"})
+        elif stack and stack[-1]["kind"] == "if" and word in ("then", "else", "elif", "fi"):
+            frame = stack[-1]
+            if frame["branches"] and frame["branches"][-1][1] is None:
+                frame["branches"][-1][1] = start  # the branch ends where the next word is
+            if word in ("then", "else"):
+                frame["branches"].append([end, None])
+                frame["else"] = frame["else"] or word == "else"
+            elif word == "fi":
+                frame["closed"] = True
+                stack.pop()
+        elif word == "done" and stack and stack[-1]["kind"] == "loop":
+            stack.pop()
+        elif word == "esac" and stack and stack[-1]["kind"] == "case":
+            stack.pop()
+    if around is None:
+        around = list(stack)
+    if not around:
+        return True
+    if len(around) > 1 or around[0]["kind"] != "if":
+        return False  # in a loop, a case or a nested if: may not run
+    frame = around[0]
+    if not (frame["closed"] and frame["else"]):
+        return False  # no else, or the echo is inside the if: some path skips it
+    plain = re.compile(rf"(?<![\w$#!])(?<!\$\{{){re.escape(name)}={_PLAIN_VALUE}")
+    return all(end is not None and plain.search(text, begin, end)
+               for begin, end in frame["branches"])
 
 
 def _credential_hits(text: str, prose: bool, unit: _Unit | None = None,
