@@ -7,6 +7,8 @@ A [Hermes Agent](https://hermes-agent.nousresearch.com/) plugin that works on He
 - **personalize**: fill a generalized skill's placeholders with your own values.
 - **evaluate** and **rank**: score skills for Safety, Clarity, Configuration Cleanliness and,
   from test tasks run in a Docker sandbox, Quality, Robustness and Efficiency.
+- **improve**: rewrite a skill from its last evaluation's feedback, into a copy whose new
+  scores the next evaluation shows next to the old ones.
 - **merge**: combining skills. Planned, not built.
 
 **Testing it by hand?** Follow [GUIDE.md](GUIDE.md): every feature, step by step, with what you
@@ -60,6 +62,7 @@ Type these in a Hermes session. Relative paths start from the folder Hermes was 
 /metaskill personalize <skill> --config <file> [--output <dir>]
 /metaskill evaluate <skill> [--tasks <file>] [--config <file>] [--preview]
 /metaskill rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview]
+/metaskill improve <skill> [--report <file>] [--output <dir>]
 /metaskill skills [text]
 /metaskill settings [show | set <setting> <value> | reset [<setting>]]
 /metaskill configure <skill>, <skill> [--name <name>] [--note <text>]
@@ -127,6 +130,30 @@ With [gVisor](https://gvisor.dev) registered in Docker, runs use it automaticall
 ([docs/evaluate/runner.md](docs/evaluate/runner.md) 2.6).
 
 Full design: [docs/evaluate.md](docs/evaluate.md).
+
+### improve
+
+Reads the newest report in `evaluation-reports/` that scored the skill (or the one named with
+`--report`), gives the model the skill and that report's feedback (each dimension's score,
+Clarity's ratings, Safety and Config Cleanliness findings, failed task runs), and writes
+`metaskill-output/<skill>-improved/` (or `--output`):
+
+```text
+improved-skill/     the skill, with SKILL.md rewritten; its other files are copies
+improvement.json    the scores before, the report they came from, what was changed
+CHANGES.md          the same to read, with the diff of SKILL.md
+```
+
+One model call. The source skill is never changed: review `CHANGES.md`, then evaluate (or rank)
+`improved-skill/`, and each score is shown before and after:
+
+```text
+tidy, improved by /metaskill improve: clarity 0.40 -> 0.85 (+0.45); safety 0.80 -> 0.80 (+0.00)
+```
+
+Only SKILL.md's body and a one-line description are rewritten; scripts are not. Scores from a
+model judge vary between runs, so a small change is not proof either way. Details and limits:
+[docs/improve.md](docs/improve.md).
 
 ### Plans
 
@@ -212,6 +239,7 @@ coding agents are in [AGENTS.md](AGENTS.md).
 | `metaskill/generalize/` | Detect personal values, write placeholders and the config schema |
 | `metaskill/personalize/` | Fill a template from a validated config |
 | `metaskill/evaluate/` | Scoring, sandboxed task runs, ranking, plans, settings |
+| `metaskill/improve/` | Rewrite a skill from its evaluation's feedback |
 | `metaskill/merge/` | Combining skills (planned) |
 | `skills/guide/` | The bundled `metaskill:guide` skill the agent reads |
 | `plugins/` | Optional add-ons: `metaskill-cisco`, `metaskill-laya` |

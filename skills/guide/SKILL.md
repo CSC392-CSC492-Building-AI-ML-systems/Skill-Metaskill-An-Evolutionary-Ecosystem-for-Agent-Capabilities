@@ -1,6 +1,6 @@
 ---
 name: guide
-description: How to run the metaskill tool - find the skill's path, pick generalize, personalize, evaluate or rank, find the config.
+description: How to run the metaskill tool - find the skill's path, pick generalize, personalize, evaluate, rank or improve, find the config.
 metadata:
   hermes:
     requires_tools: [metaskill]
@@ -9,8 +9,8 @@ metadata:
 # Using the metaskill tool
 
 `metaskill` turns a Hermes skill into a shareable template (**generalize**) or fills a
-template with a user's values (**personalize**), scores a skill (**evaluate**) or compares
-several (**rank**). Follow these steps in order.
+template with a user's values (**personalize**), scores a skill (**evaluate**), compares
+several (**rank**) or rewrites one from its last evaluation's feedback (**improve**). Follow these steps in order.
 
 ## 1. Resolve the skill to a path
 
@@ -50,6 +50,13 @@ Check that the directory or file is there before calling the tool. If the tool r
   Without `tasks_path`, no task runs and those dimensions are skipped. A response's `hints`
   may name a task file found beside the skill: tell the user, and pass it only if they ask.
 
+- **improve**: the user wants a skill made better, or its evaluation's problems fixed. It
+  needs an earlier evaluate or rank report that scored the skill: if the response says there
+  is none, offer to evaluate it first. It makes one model call, writes an improved copy
+  (`improved-skill/` in the output) and never changes the skill. Tell the user to review
+  `CHANGES.md`, then evaluate the copy (the response's `next`): that evaluation shows each
+  score before and after in `improvements`.
+
 If the request is unclear, ask the user which one they want.
 
 ## 4. For personalize, find the config
@@ -70,10 +77,11 @@ metaskill(operation="personalize", skill_path="<dir>", config_path="<file>")
 metaskill(operation="evaluate", skill_path="<dir>")
 metaskill(operation="rank", skill_path="<dir1>,<dir2>")
 metaskill(operation="rank", skill_path="<dir1>,<dir2>", tasks_path="<task file>")
+metaskill(operation="improve", skill_path="<dir>")
 ```
 
-`output_path` is optional and defaults to `./metaskill-output/<skill>-template` or
-`./metaskill-output/<skill>-personalized`. The source skill is never modified. The output
+`output_path` is optional and defaults to `./metaskill-output/<skill>-template`,
+`./metaskill-output/<skill>-personalized` or `./metaskill-output/<skill>-improved`. The source skill is never modified. The output
 folder must not exist yet (or be empty): to run again, pass a new `output_path`.
 
 **Review decisions (generalize only).** Findings the tool is not sure about are left

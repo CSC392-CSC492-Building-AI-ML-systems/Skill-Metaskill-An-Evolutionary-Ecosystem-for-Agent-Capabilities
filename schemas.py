@@ -5,12 +5,12 @@ Step-by-step guidance lives in the bundled skill (skills/guide/SKILL.md).
 """
 
 # settings only reads evaluate's saved settings: the user changes them with /metaskill settings.
-OPERATIONS = ("generalize", "personalize", "evaluate", "rank", "settings")
+OPERATIONS = ("generalize", "personalize", "evaluate", "rank", "improve", "settings")
 
 METASKILL = {
     "name": "metaskill",
     "description": (
-        "Generalize, personalize, evaluate or rank Hermes skills. "
+        "Generalize, personalize, evaluate, rank or improve skills. "
         "Read skill metaskill:guide first. Returns counts and paths, "
         "never detected values; do not quote them to the user."
     ),

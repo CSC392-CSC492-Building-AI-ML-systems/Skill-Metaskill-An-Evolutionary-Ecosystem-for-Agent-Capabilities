@@ -28,7 +28,8 @@ USAGE = (
     "usage: /metaskill evaluate <skill> [--tasks <file>] [--config <file>] [--preview] [--quality-pilot] | "
     "rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview] | "
     "generalize <skill> [--decisions <file>] [--output <dir>] | "
-    "personalize <skill> --config <file> [--output <dir>] | skills [text] | quality-pilot | "
+    "personalize <skill> --config <file> [--output <dir>] | "
+    "improve <skill> [--report <file>] [--output <dir>] | skills [text] | quality-pilot | "
     "stop (stops running evaluations; Ctrl-C does not) | "
     "settings [show | set <setting> <value> | reset [<setting>]] (evaluate's settings)\n"
     "Plans: configure <skill>, <skill> [--name <name>] [--note <text>] | approve <plan> | plans | "
@@ -43,6 +44,7 @@ _ENTRY_POINTS = {
     "personalize": ("metaskill.personalize", "personalize_skill"),
     "evaluate": ("metaskill.evaluate", "evaluate_skill"),
     "rank": ("metaskill.evaluate", "rank_skills"),
+    "improve": ("metaskill.improve", "improve_skill"),
 }
 EVALUATION = ("evaluate", "rank")  # these write to evaluation-reports/ and need ctx
 
@@ -62,6 +64,8 @@ def default_output_path(operation, skill_path):
     name = _skill_name(skill_path)
     if operation == "generalize":
         return os.path.join(DEFAULT_OUTPUT_DIR, f"{name}-template")
+    if operation == "improve":
+        return os.path.join(DEFAULT_OUTPUT_DIR, f"{name}-improved")
     # personalize reads generalize's output, gcp-template or its generalized-skill folder:
     # either is the gcp skill, so the result is gcp-personalized.
     if name == "generalized-skill":
@@ -247,7 +251,7 @@ def _list_skills(text, cwd):
 
 
 def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tasks_path=None,
-        plan_id=None, settings_mode=None, preview=False, decisions_path=None):
+        plan_id=None, settings_mode=None, preview=False, decisions_path=None, report_path=None):
     """Validate arguments, route to the pipeline, and return a response dict."""
     if operation not in _ENTRY_POINTS:
         return _error(operation, f"unknown operation; expected one of {', '.join(_ENTRY_POINTS)}")
@@ -256,6 +260,7 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
     output_path = output_path and _in_session(cwd, output_path)
     tasks_path = tasks_path and _in_session(cwd, tasks_path)
     decisions_path = decisions_path and _in_session(cwd, decisions_path)
+    report_path = report_path and _in_session(cwd, report_path)
     names = skill_path if isinstance(skill_path, list) else (
         _skill_names(operation, skill_path, cwd) if skill_path else [])
     paths = [_in_session(cwd, name) for name in names]
@@ -285,6 +290,10 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
         return _error(operation, "decisions_path is only for generalize")
     if decisions_path and not os.path.isfile(decisions_path):
         return _error(operation, "decisions_path does not exist or is not a file")
+    if report_path and operation != "improve":
+        return _error(operation, "report_path is only for improve")
+    if report_path and not os.path.exists(report_path):
+        return _error(operation, "report_path does not exist")
 
     entry_point = _load_entry_point(operation)
     if entry_point is None:
@@ -309,6 +318,8 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
             kwargs["config_path"] = config_path
         if decisions_path:
             kwargs["decisions_path"] = decisions_path
+        if operation == "improve":
+            kwargs.update(report_path=report_path, reports_dir=_reports_dir(cwd), ctx=ctx)
     started = time.monotonic()
     try:
         result = entry_point(target, **kwargs)
@@ -329,6 +340,11 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
     response.update(result or {})
     response["operation"] = operation
     response["elapsed_seconds"] = elapsed
+    # An improved copy (/metaskill improve) shows its scores before and after.
+    if operation in EVALUATION and response["status"] == "ok" and not preview:
+        improvements = _improvements(paths, response.get("artifacts", []))
+        if improvements:
+            response["improvements"] = improvements
     # One skill evaluated with no tasks, which a task file beside it could have given. For
     # rank, every skill must run the same tasks, so none is picked for the user.
     if (operation == "evaluate" and not tasks_path and not preview
@@ -337,6 +353,36 @@ def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tas
         if not response["hints"]:
             del response["hints"]
     return response
+
+
+def _improve_module():
+    module = "metaskill.improve"
+    if __package__:
+        module = f"{__package__}.{module}"
+    return importlib.import_module(module)
+
+
+def _reports_dir(cwd):
+    """Where evaluate and rank write reports for this session: the saved output_dir setting,
+    or evaluation-reports, from the session's folder. improve looks there for feedback."""
+    folder = "evaluation-reports"
+    try:
+        module = "metaskill.evaluate"
+        if __package__:
+            module = f"{__package__}.{module}"
+        config, _, _ = importlib.import_module(module)._config(None, None)
+        folder = str(config.output_dir)
+    except Exception:  # unreadable settings: evaluate itself says why; the default here
+        pass
+    return _in_session(cwd, folder)
+
+
+def _improvements(paths, artifacts):
+    """improve.compare, or nothing if it fails: the evaluation itself succeeded."""
+    try:
+        return _improve_module().compare(paths, artifacts)
+    except Exception:
+        return []
 
 
 def _task_file_hints(skill, config_path):
@@ -746,6 +792,7 @@ def _summary(result, paths=()):
         lines.append(f"{label}: {missing['package']}" + (f" ({how})" if how else ""))
     if result.get("unresolved"):
         lines.append(f"Unresolved: {len(result['unresolved'])}")
+    lines += result.get("improvements", [])
     lines += result.get("hints", [])
     lines += _saved(result.get("artifacts", []))
     if not result.get("preview") and isinstance(result.get("elapsed_seconds"), (int, float)):
@@ -778,6 +825,31 @@ def _duration(seconds):
     minutes, secs = divmod(int(round(seconds)), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours}h {minutes:02d}m {secs:02d}s" if hours else f"{minutes}m {secs:02d}s"
+
+
+# A trailing `--report FILE` or `--output DIR`; quoted, or up to the other option.
+_IMPROVE_OPTION = re.compile(
+    r"\s+--(report|output)\s+(\"[^\"]*\"|'[^']*'|(?:(?!\s+--(?:report|output)\s).)+?)\s*$")
+_IMPROVE_USAGE = "Usage: /metaskill improve <skill> [--report <file>] [--output <dir>]"
+
+
+def _improve_command(rest, ctx, cwd, where):
+    """`/metaskill improve <skill> [--report FILE] [--output DIR]`."""
+    request, options = f" {rest}", {}
+    while (option := _IMPROVE_OPTION.search(request)) is not None:
+        if option[1] in options:
+            return _IMPROVE_USAGE
+        options[option[1]] = option[2].strip("\"'")
+        request = request[:option.start()]
+    skill = request.strip().strip("\"'")
+    if not skill or skill.startswith("--"):
+        return f"{_IMPROVE_USAGE}\n{SKILL_HELP}\n{where}"
+    paths, problems = _find_skills("improve", skill, cwd)
+    if problems or not paths:
+        return "\n".join([*problems, SKILL_HELP, where])
+    result = run("improve", paths[0], output_path=options.get("output"), ctx=ctx,
+                 report_path=options.get("report"))
+    return _summary(result)
 
 
 def _stop_evaluations():
@@ -838,6 +910,8 @@ def make_command_handler(ctx):
                 return "Text-only Quality pilot (no agent tools).\n" + _summary(result)
             if command == "configure":
                 return _configure(f" {rest}", ctx, cwd, where)
+            if command == "improve":
+                return _improve_command(rest, ctx, cwd, where)
             if command == "approve":
                 if not rest.strip():
                     return "Usage: /metaskill approve <plan> (/metaskill plans lists them)"

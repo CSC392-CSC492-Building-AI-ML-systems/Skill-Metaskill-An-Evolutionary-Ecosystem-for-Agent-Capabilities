@@ -11,7 +11,7 @@ from .metaskill.evaluate.judge import JUDGE_TASK
 GUIDE_SKILL = Path(__file__).parent / "skills" / "guide" / "SKILL.md"
 # The same text as the SKILL.md frontmatter; a colon here would break that YAML line.
 GUIDE_DESCRIPTION = (
-    "How to run the metaskill tool - find the skill's path, pick generalize, personalize, evaluate or rank, "
+    "How to run the metaskill tool - find the skill's path, pick generalize, personalize, evaluate, rank or improve, "
     "find the config."
 )
 # Hermes reads index conditions from what is registered, not from the file, so this repeats
@@ -52,6 +52,6 @@ def register(ctx):
     ctx.register_command(
         "metaskill",
         handler=tools.make_command_handler(ctx),
-        description="Evaluate, rank, generalize or personalize skills",
-        args_hint="evaluate|rank|generalize|personalize <skill> [--config FILE] [--tasks FILE] | skills [text]",
+        description="Evaluate, rank, improve, generalize or personalize skills",
+        args_hint="evaluate|rank|improve|generalize|personalize <skill> [--config FILE] [--tasks FILE] | skills [text]",
     )

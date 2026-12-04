@@ -47,13 +47,13 @@ def test_schema_requires_the_operation():
     params = schemas.METASKILL["parameters"]
     assert params["required"] == ["operation"]
     assert params["properties"]["operation"]["enum"] == [
-        "generalize", "personalize", "evaluate", "rank", "settings"]
+        "generalize", "personalize", "evaluate", "rank", "improve", "settings"]
 
 
 def test_schema_stays_small():
     # Sent to the model every turn; guard against it growing unnoticed.
     # Guidance belongs in skills/guide/SKILL.md, not here.
-    assert len(json.dumps(schemas.METASKILL)) < 700
+    assert len(json.dumps(schemas.METASKILL)) < 720  # 700 before the improve operation
 
 
 def test_generalize_routes_with_default_output(fake_pipelines):

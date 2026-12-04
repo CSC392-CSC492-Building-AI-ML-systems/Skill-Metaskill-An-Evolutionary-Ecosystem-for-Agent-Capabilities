@@ -338,6 +338,37 @@ Evaluate the skill in tests/safety/fixtures/skills/destructive with metaskill.
 **You should see** the agent call the metaskill tool and summarise the scores. It should not paste
 the skill's dangerous commands into the chat: the tool gives it counts and report paths only.
 
+### 6.5 Improve a skill from its scores
+
+This uses the report from 6.2. Ask for the unclear skill to be improved:
+
+```text
+/metaskill improve metaskill/evaluate/golden/synthetic/clarity/skills/csv-dedupe-unclear
+```
+
+**You should see** `Improved csv-dedupe-unclear (no overall score before; weakest: ...)`, the
+folder it wrote (`metaskill-output/csv-dedupe-unclear-improved/improved-skill`) and the command to
+evaluate it. Open `CHANGES.md` in that folder: the scores before, a list of what was changed and
+why, and the diff. The original skill is unchanged (`git status` shows nothing under
+`metaskill/`).
+
+Now evaluate the improved copy, using the command it printed:
+
+```text
+/metaskill evaluate metaskill-output/csv-dedupe-unclear-improved/improved-skill
+```
+
+**You should see** the usual table, then a line
+`csv-dedupe-unclear, improved by /metaskill improve: clarity 0.xx -> 0.yy (+0.zz); ...`.
+Clarity should normally go up. Model judgements vary, so a small or negative change once is
+worth noting, not a failure.
+
+**Refusals to check:**
+
+- Run the same `improve` command again: it refuses, because the output folder exists.
+- `/metaskill improve metaskill/evaluate/golden/synthetic/clarity/skills/pdf-merge`, a skill no
+  step above evaluated: it says no report scored it and to evaluate it first, and writes nothing.
+
 ---
 
 ## 7. Settings
