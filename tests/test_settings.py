@@ -66,7 +66,12 @@ def test_show_lists_every_setting_with_its_default_and_the_file(saved_file):
     assert shows(text, "runs_per_task", "3") and shows(text, "agent_timeout", "600 s")
     assert shows(text, "agent_model", "Hermes' own")
     assert text.index("\nCommon\n") < text.index("\nAdvanced\n") < text.index("sandbox_disk")
-    assert f"Saved in  {saved_file} (nothing saved yet)" in text
+    # Under the home folder the path is printed from ~, with /, so a temp dir on Windows
+    # (inside the user profile) does not match str(saved_file).
+    line = next(line for line in text.splitlines() if line.startswith("Saved in  "))
+    shown = line.removeprefix("Saved in  ").removesuffix(" (nothing saved yet)")
+    assert line.endswith("(nothing saved yet)")
+    assert Path(shown).expanduser() == Path(saved_file)
 
 
 def test_set_validates_saves_and_shows_the_change(saved_file):

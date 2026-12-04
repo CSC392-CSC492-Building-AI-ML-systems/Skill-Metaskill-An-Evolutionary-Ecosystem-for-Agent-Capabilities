@@ -1203,11 +1203,13 @@ def _short(cwd, path):
 
 
 def _tidy(text, cwd):
-    """text with the session folder and the home folder taken out of the paths in it."""
-    text = _printable(str(text))
+    """text with the session folder and the home folder taken out of the paths in it.
+    A Windows path is written with /, which that system reads too, so the session folder
+    (itself written with /) can be taken out of it."""
+    text = _printable(str(text)).replace("\\", "/")
     if cwd:
-        text = text.replace(PurePath(cwd).as_posix().rstrip("/") + "/", "")
-    home = PurePath(os.path.expanduser("~")).as_posix()
+        text = text.replace(PurePath(cwd).as_posix().replace("\\", "/").rstrip("/") + "/", "")
+    home = PurePath(os.path.expanduser("~")).as_posix().replace("\\", "/")
     return text.replace(home + "/", "~/")
 
 

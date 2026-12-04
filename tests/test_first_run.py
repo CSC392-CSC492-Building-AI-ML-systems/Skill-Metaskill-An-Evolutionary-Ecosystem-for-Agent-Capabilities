@@ -145,6 +145,14 @@ def test_evaluate_names_the_file_with_a_preview_command_and_runs_nothing(tmp_pat
     assert skill.is_dir()
 
 
+def test_a_windows_path_is_shown_relative_to_the_session():
+    text = tools._tidy(
+        'with: /metaskill evaluate "\\tmp\\sess\\my demo\\skill" '
+        '--tasks "\\tmp\\sess\\my demo\\tasks.json" --preview',
+        "/tmp/sess")
+    assert '--tasks "my demo/tasks.json"' in text and '"my demo/skill"' in text
+
+
 def test_the_tool_gets_the_hint_too_for_a_skill_md(tmp_path):
     skill = make_skill(tmp_path / "demo", "skill")
     write_tasks(tmp_path / "demo" / "tasks.json")
