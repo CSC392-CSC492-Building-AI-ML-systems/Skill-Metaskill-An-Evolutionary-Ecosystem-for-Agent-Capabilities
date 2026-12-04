@@ -25,11 +25,11 @@ class _SessionCtx:
 
 
 def test_usage_documents_output_flag():
-    line = tools.USAGE.split("\n")[0]
-    gen_start = line.index("generalize ")
-    pers_start = line.index("personalize ")
-    assert "--output <dir>" in line[gen_start:line.index("|", gen_start)]
-    assert "--output <dir>" in line[pers_start:line.index("|", pers_start)]
+    lines = tools.USAGE.splitlines()
+    generalize = next(line for line in lines if "generalize " in line)
+    personalize = next(line for line in lines if "personalize " in line)
+    assert "--output <dir>" in generalize
+    assert "--output <dir>" in personalize
 
 
 @pytest.mark.parametrize("request_text, expected", [

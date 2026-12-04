@@ -77,9 +77,8 @@ def test_each_task_dimension_names_both_ways_to_give_tasks(tmp_path):
 @pytest.mark.parametrize("option", ["--tasks <file>", "--config <file>", "--preview"])
 @pytest.mark.parametrize("operation", ["evaluate <skill>", "rank <skill>, <skill>"])
 def test_the_usage_shows_every_option_of_evaluate_and_rank(operation, option):
-    usage = tools.USAGE.split("\n")[0]
-    start = usage.index(operation)
-    assert option in usage[start:usage.index("|", start)]
+    line = next(line for line in tools.USAGE.splitlines() if operation in line)
+    assert option in line
 
 
 # --- The task file beside a skill ----------------------------------------------------------

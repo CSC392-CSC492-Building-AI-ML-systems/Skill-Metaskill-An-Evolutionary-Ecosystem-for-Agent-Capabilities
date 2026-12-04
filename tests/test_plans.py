@@ -453,7 +453,7 @@ def test_a_plan_id_without_an_operation_is_answered_too(command, skills, root):
 @pytest.mark.parametrize("word", ["plan", "myplan", "help", "skills/adder", "a,b"])
 def test_an_unknown_single_word_gets_the_usage(command, skills, word):
     out = command(word)  # the fixture fails the test if it is sent to the agent
-    assert out.startswith(f"metaskill: unknown command {word}\n") and "usage:" in out
+    assert out.startswith(f"metaskill: unknown command {word}\n") and "Usage:" in out
 
 
 @pytest.mark.parametrize("options", [
