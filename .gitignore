@@ -6,3 +6,6 @@ docs/*_temp.md
 *_temp.md
 notes/
 evaluation-reports/
+
+# Configs /metaskill personalize writes to fill in: they hold your values.
+/*-config.json

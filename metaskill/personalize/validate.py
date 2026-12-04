@@ -25,7 +25,8 @@ def check_output_dir(output: Path, source: Path) -> None:
         raise PersonalizeError(["output path: already exists and is not an empty directory"])
 
 
-_SHELL_SUFFIXES = frozenset({".sh", ".bash", ".zsh", ".ksh", ".dash", ".ash"})
+# .env too: settings.env and prod.env are dotenv files, sourced like .env.
+_SHELL_SUFFIXES = frozenset({".sh", ".bash", ".zsh", ".ksh", ".dash", ".ash", ".env"})
 # Files a shell reads as code without a #! line: dotenv files (often sourced with `. .env`)
 # and shell startup files.
 _SHELL_NAMES = frozenset({
