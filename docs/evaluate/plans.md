@@ -10,7 +10,7 @@ is made.
 /metaskill evaluate approve plan-1a2b3c       # or the name
 /metaskill evaluate rank plan-1a2b3c          # evaluate <plan> for a plan with one skill
 /metaskill evaluate plans
-/metaskill evaluate view-plan plan-1a2b3c     # the review again, its state and what to run next
+/metaskill evaluate view plan-1a2b3c     # the review again, its state and what to run next
 ```
 
 A `/metaskill` command cannot stop to ask a question, so the review is a step of its own between

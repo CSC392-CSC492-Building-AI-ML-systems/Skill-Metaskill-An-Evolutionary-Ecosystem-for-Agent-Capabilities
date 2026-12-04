@@ -45,6 +45,10 @@ PLAN_ID = re.compile(r"plan-[0-9a-f]{6}")
 # starting like an ID, so the two cannot be confused.
 PLAN_NAME = re.compile(r"(?!(?i:plan-))[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 DRAFT, APPROVED = "draft", "approved"
+# Words typed after /metaskill evaluate: a plan named one would make "evaluate <name>" run
+# that command instead (a plan named stop would stop the running evaluations).
+RESERVED_NAMES = frozenset({"rank", "plan", "plans", "view", "view-plan", "approve",
+                            "settings", "stop"})
 RUNS_PER_TASK = 2  # in a new plan's config.json; Robustness needs at least two
 MAX_TASKS, MAX_FILES, MAX_CHECKS = 3, 4, 4
 MAX_FILE_CHARS, MAX_TEXT_CHARS = 4_000, 1_000
@@ -322,6 +326,8 @@ def _check_name(name: str, root: Path | None) -> None:
     if not PLAN_NAME.fullmatch(name):
         raise PlanError("a plan name is one word of up to 40 letters, digits, - and _, and "
                         "does not start with plan-")
+    if name.casefold() in RESERVED_NAMES:
+        raise PlanError(f"{name} is a command after /metaskill evaluate; choose another name")
     taken = [plan.id for plan in all_plans(root) if _has_name(plan, name)]
     if taken:
         raise PlanError(f"the name {name} is already used by {taken[0]}; choose another")

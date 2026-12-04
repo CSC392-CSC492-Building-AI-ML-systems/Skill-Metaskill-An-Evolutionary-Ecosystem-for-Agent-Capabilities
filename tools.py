@@ -27,28 +27,32 @@ SKILL_HELP = (
     "or a path. /metaskill skills [text] lists the ones you can use."
 )
 USAGE = (
-    "Usage: /metaskill <command>\n"
+    "Usage:\n"
     "\n"
-    "  generalize <skill> [--decisions <file>] [--output <dir>]   make a shareable copy\n"
-    "  generalize review <skill> [--from <dir>] [approve all | approve 1,3 skip 2]\n"
-    "      decide what generalize left for review\n"
-    "  personalize <template> [--output <dir>]                    write a config to fill in\n"
-    "  personalize <template> --config <file> [--output <dir>]    fill in your values\n"
+    "/metaskill generalize <skill>                      make a shareable copy\n"
+    "/metaskill generalize review <skill> [approve all | approve 1,3 skip 2]\n"
+    "                                                   decide what it left for review\n"
+    "/metaskill personalize <template>                  write a config to fill in\n"
+    "/metaskill personalize <template> --config <file>  fill in your values\n"
     "\n"
-    "  evaluate <skill> [--tasks <file>] [--config <file>] [--preview] [--quality-pilot]\n"
-    "  evaluate rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview]\n"
-    "  evaluate plan <skill>, <skill> [--name <name>] [--note <text>]   draft test tasks\n"
-    "  evaluate plans                  list plans (a plan is its name or ID)\n"
-    "  evaluate view-plan <plan>       show a plan again, and what to run next\n"
-    "  evaluate approve <plan>\n"
-    "  evaluate <plan> | evaluate rank <plan>   run an approved plan\n"
-    "  evaluate settings [show | set <setting> <value> | reset [<setting>]]\n"
-    "  evaluate stop                   stop running evaluations (Ctrl-C does not)\n"
+    "/metaskill evaluate <skill>                        score one skill\n"
+    "/metaskill evaluate rank <skill>, <skill>          compare skills\n"
+    "/metaskill evaluate plan <skill>, <skill> --name <name>\n"
+    "                                                   draft test tasks\n"
+    "/metaskill evaluate plans                          list plans\n"
+    "/metaskill evaluate view <plan>                    show a plan again\n"
+    "/metaskill evaluate approve <plan>                 approve it\n"
+    "/metaskill evaluate rank <plan>                    run it (evaluate <plan>: one skill)\n"
+    "/metaskill evaluate settings                       evaluate's settings\n"
+    "/metaskill evaluate stop                           stop a run (Ctrl-C does not)\n"
     "\n"
-    "  skills [text]    list the skills you can use\n"
-    "  quality-pilot    bundled synthetic task only\n"
+    "/metaskill skills [text]                           list skills you can use\n"
     "\n"
-    "--preview says what evaluate would run, and runs nothing.\n"
+    "Options: evaluate and evaluate rank take --tasks <file>, --config <file> and\n"
+    "--preview (says what would run; runs nothing). generalize takes --output <dir> and\n"
+    "--decisions <file>; generalize review takes --from <dir>; personalize takes\n"
+    "--output <dir>; evaluate plan takes --note <text>. evaluate settings takes\n"
+    "show | set <setting> <value> | reset [<setting>].\n"
     f"{SKILL_HELP}"
 )
 
@@ -70,17 +74,18 @@ _MOVED = {
     "review": ["generalize review <skill> [--from <dir>] [approve all | approve 1,3 skip 2]"],
     "approve": ["evaluate approve <plan>"],
     "plans": ["evaluate plans"],
-    "view-plan": ["evaluate view-plan <plan>"],
+    "view-plan": ["evaluate view <plan>"],
     "plan": [_EVALUATE_PLAN],
     "configure": [_EVALUATE_PLAN],
     "settings": ["evaluate settings [show | set <setting> <value> | reset [<setting>]]"],
     "stop": ["evaluate stop"],
+    "evaluate view-plan": ["evaluate view <plan>"],  # its name before view
 }
 
 
 def _unknown_moved(word):
     """What an old command word prints: the usage lines it is closest to."""
-    lines = "\n".join(f"  {line}" for line in _MOVED[word])
+    lines = "\n".join(f"  /metaskill {line}" for line in _MOVED[word])
     return f"✗ Unknown command: {word}\n\n{lines}\n\n/metaskill alone lists every command."
 
 
@@ -480,7 +485,8 @@ _PREVIEW = re.compile(r"\s+--preview(?=\s|$)")
 # or the dash a phone writes for two hyphens.
 _PREVIEW_MEANT = re.compile(r"(?:^|\s)(?:--|[\u2013\u2014])preview", re.IGNORECASE)
 _PREVIEW_USAGE = ("Nothing was run. To preview: /metaskill evaluate <skill> [--tasks <file>] "
-                  "[--config <file>] --preview, or rank <skill>, <skill> with the same options "
+                  "[--config <file>] --preview, or evaluate rank <skill>, <skill> with the same "
+                  "options "
                   "(each once).")
 
 
@@ -524,7 +530,7 @@ _PLAN_ID = re.compile(r"plan-[0-9a-f]{6}")
 # A trailing `--name LABEL` or `--note TEXT`; quoted, or up to the other option.
 _PLAN_OPTION = re.compile(
     r"\s+--(name|note)\s+(\"[^\"]*\"|'[^']*'|(?:(?!\s+--(?:name|note)\s).)+?)\s*$", re.DOTALL)
-_CONFIGURE_USAGE = ("Usage: /metaskill evaluate plan <skill>, <skill> [--name <name>] "
+_PLAN_USAGE = ("Usage: /metaskill evaluate plan <skill>, <skill> [--name <name>] "
                     "[--note \"<what the tasks should test>\"]")
 
 
@@ -806,18 +812,18 @@ def _arg(cwd, path):
     return f'"{shown}"' if any(c.isspace() for c in shown) else shown
 
 
-def _configure(request, ctx, cwd, where):
+def _draft_plan(request, ctx, cwd, where):
     """`/metaskill evaluate plan <skills> [--name <name>] [--note <text>]`: draft a plan and
     show it."""
     options = {}
     while (option := _PLAN_OPTION.search(request)) is not None:
         if option[1] in options:
-            return f"{_CONFIGURE_USAGE}\n{where}"
+            return f"{_PLAN_USAGE}\n{where}"
         options[option[1]] = option[2].strip().strip("\"'")
         request = request[:option.start()]
     skills = request.strip().strip("\"'")
     if not skills or re.search(r"(?:^|\s)--", skills):  # an option left over
-        return f"{_CONFIGURE_USAGE}\n{where}"
+        return f"{_PLAN_USAGE}\n{where}"
     paths, problems = _find_skills("rank", skills, cwd)
     if problems or not paths:
         return "\n".join([*problems, SKILL_HELP, where])
@@ -836,7 +842,9 @@ def _called(plan):
     """What to type for a plan: its name if it has one that commands accept, else its ID."""
     plans = _plans_module()
     name = plan.data.get("label", "")
-    return name if isinstance(name, str) and plans.PLAN_NAME.fullmatch(name) else plan.id
+    usable = (isinstance(name, str) and plans.PLAN_NAME.fullmatch(name)
+              and name.casefold() not in plans.RESERVED_NAMES)
+    return name if usable else plan.id
 
 
 def _approve(request):
@@ -855,12 +863,12 @@ def _approve(request):
 
 
 def _view_plan(request):
-    """`/metaskill evaluate view-plan <plan>`: the plan as plan showed it (its tasks, prompts and
+    """`/metaskill evaluate view <plan>`: the plan as plan showed it (its tasks, prompts and
     checks), whether it can run, and the command to type next."""
     plans = _plans_module()
     reference = request.strip()
     if not reference or len(reference.split()) != 1:
-        return "Usage: /metaskill evaluate view-plan <plan> (/metaskill evaluate plans lists them)"
+        return "Usage: /metaskill evaluate view <plan> (/metaskill evaluate plans lists them)"
     try:
         plan_id = plans.resolve(reference)
         if plan_id is None:
@@ -868,7 +876,7 @@ def _view_plan(request):
         plan = plans.load(plan_id)
         shown = plans.summary(plan)
     except plans.PlanError as e:
-        return f"metaskill evaluate view-plan failed: {e}"
+        return f"metaskill evaluate view failed: {e}"
     operation = "evaluate rank" if len(plan.data["skills"]) > 1 else "evaluate"
     called = _called(plan)
     if plan.status != plans.APPROVED:
@@ -895,7 +903,7 @@ def _list_plans():
         label = f" \"{plan.data['label']}\"" if plan.data.get("label") else ""
         lines.append(f"  {plan.id}{label}  {plan.status}  {plan.data.get('created', '')}  "
                      f"{', '.join(s['name'] for s in plan.data['skills'])}")
-    lines.append("See one again with: /metaskill evaluate view-plan <plan>")
+    lines.append("See one again with: /metaskill evaluate view <plan>")
     return "\n".join(lines)
 
 
@@ -1121,9 +1129,10 @@ def make_command_handler(ctx):
             if not request:
                 return f"{USAGE}\n{where}"
             command, _, rest = request.partition(" ")
-            if command in _MOVED:
-                return _unknown_moved(command)
+            if command.casefold() in _MOVED:
+                return _unknown_moved(command.casefold())
             sub, _, after = rest.strip().partition(" ")
+            sub = sub.casefold() if command in ("generalize", "evaluate") else sub
             if command == "generalize" and sub == "review":
                 return _review(after, ctx, cwd, where)
             if command == "evaluate" and sub == "settings":
@@ -1133,7 +1142,7 @@ def make_command_handler(ctx):
                     return "Usage: /metaskill evaluate stop (stops this profile's running evaluations)"
                 return _stop_evaluations()
             if command == "evaluate" and sub == "plan":
-                return _configure(f" {after}", ctx, cwd, where)
+                return _draft_plan(f" {after}", ctx, cwd, where)
             if command == "evaluate" and sub == "approve":
                 if not after.strip():
                     return ("Usage: /metaskill evaluate approve <plan> "
@@ -1144,6 +1153,8 @@ def make_command_handler(ctx):
                     return "Usage: /metaskill evaluate plans"
                 return _list_plans()
             if command == "evaluate" and sub == "view-plan":
+                return _unknown_moved("evaluate view-plan")
+            if command == "evaluate" and sub == "view":
                 return _view_plan(after)
             if command == "evaluate" and sub == "rank":  # rank is evaluate's, as typed
                 command, rest = "rank", after

@@ -16,7 +16,7 @@ The settings `evaluate` and `rank` use, set once and saved, so the user does not
 - An unknown name is refused with the closest one suggested ("there is no setting run_per_task; did you mean runs_per_task?"). `weights` and `tasks_path` are refused with the reason (section 3).
 - A value is checked with `EvaluationConfig`'s own rules (ranges, the `sandbox_disk` format) together with the other saved settings before anything is saved. An invalid one is refused with the reason, and nothing is saved.
 - Values: whole numbers for counts; seconds as `300` or `300s`; `on`/`off` (or `true`/`false`, `yes`/`no`) for `prewarm_agents`; `static` or `deep`; text of up to 200 printable characters, quoted if it has spaces.
-- A settings command that is incomplete or unknown (`settings set runs_per_task`, `settings frobnicate`) prints the usage.
+- A settings command that is incomplete or unknown (`evaluate settings set runs_per_task`, `evaluate settings frobnicate`) prints the usage.
 
 ## 2. The menu
 
@@ -97,7 +97,7 @@ Later sources win, setting by setting:
 
 ## 7. Who can change them
 
-Only the typed command. The model-driven `metaskill` tool can read them (`operation: settings` gives what `settings show` prints) but has no way to change them, as with `approve` for plans: `agent_model`, `max_parallel_runs` and `safety_tier` change what a run costs and does.
+Only the typed command. The model-driven `metaskill` tool can read them (`operation: settings` gives what `/metaskill evaluate settings show` prints) but has no way to change them, as with `approve` for plans: `agent_model`, `max_parallel_runs` and `safety_tier` change what a run costs and does.
 
 ## 8. Testing
 

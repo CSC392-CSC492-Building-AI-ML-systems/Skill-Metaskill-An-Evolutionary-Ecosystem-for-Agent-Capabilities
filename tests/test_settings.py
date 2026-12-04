@@ -468,8 +468,9 @@ def test_a_model_name_with_spaces_is_one_value(saved_file):
 
 
 def test_the_usage_lists_settings():
-    assert "evaluate settings [show | set <setting> <value> | reset [<setting>]]" in tools.USAGE
-    assert "evaluate settings [show" in handler()("")
+    assert "/metaskill evaluate settings " in tools.USAGE
+    assert "show | set <setting> <value> | reset [<setting>]" in tools.USAGE
+    assert "/metaskill evaluate settings " in handler()("")
 
 
 def test_the_tool_reads_the_settings_but_cannot_change_them(saved_file):

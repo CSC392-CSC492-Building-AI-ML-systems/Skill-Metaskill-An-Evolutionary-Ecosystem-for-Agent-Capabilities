@@ -546,20 +546,21 @@ def test_an_unknown_single_word_gets_the_usage(command, skills, word):
 
 
 @pytest.mark.parametrize("typed, shown", [
-    ("rank a, b", "  evaluate rank <skill>, <skill>"),
-    ("rank actions", "  evaluate rank <plan>"),
-    ("review skills/adder approve all", "  generalize review <skill>"),
-    ("configure skills/adder, skills/summer --name x", "  evaluate plan <skill>, <skill>"),
-    ("plan skills/adder", "  evaluate plan <skill>, <skill>"),
-    ("approve x", "  evaluate approve <plan>"),
-    ("plans", "  evaluate plans"),
-    ("view-plan x", "  evaluate view-plan <plan>"),
-    ("settings show", "  evaluate settings [show"),
-    ("stop", "  evaluate stop"),
+    ("rank a, b", "  /metaskill evaluate rank <skill>, <skill>"),
+    ("rank actions", "  /metaskill evaluate rank <plan>"),
+    ("review skills/adder approve all", "  /metaskill generalize review <skill>"),
+    ("configure skills/adder, skills/summer --name x", "  /metaskill evaluate plan <skill>, <skill>"),
+    ("plan skills/adder", "  /metaskill evaluate plan <skill>, <skill>"),
+    ("approve x", "  /metaskill evaluate approve <plan>"),
+    ("plans", "  /metaskill evaluate plans"),
+    ("view-plan x", "  /metaskill evaluate view <plan>"),
+    ("evaluate view-plan x", "  /metaskill evaluate view <plan>"),
+    ("settings show", "  /metaskill evaluate settings [show"),
+    ("stop", "  /metaskill evaluate stop"),
 ])
 def test_an_old_command_shows_its_usage_and_runs_nothing(command, skills, root, typed, shown):
     out = command(typed)  # the fixture fails the test if it is sent to the agent
-    word = typed.split()[0]
+    word = "evaluate view-plan" if typed.startswith("evaluate view-plan") else typed.split()[0]
     assert out.startswith(f"✗ Unknown command: {word}\n\n") and shown in out
     assert out.endswith("/metaskill alone lists every command.") and "Usage:" not in out
     assert not saved(root)  # no plan was drafted
@@ -787,19 +788,19 @@ def test_a_plan_can_be_previewed(command, skills, tmp_path):
 
 def test_view_plan_shows_a_draft_and_how_to_approve_it(command, skills, root):
     command("evaluate plan skills/adder, skills/summer --name my-sums")
-    out = command("evaluate view-plan my-sums")
+    out = command("evaluate view my-sums")
     assert SHOWN in out and "Task total" in out and "8 agent sessions" in out
     assert out.endswith("A draft, not approved yet. Check every task and command, then: "
                         "/metaskill evaluate approve my-sums")
     [plan_id] = saved(root)
-    assert command(f"evaluate view-plan {plan_id}") == out  # by ID as well as by name
-    assert command("evaluate view-plan MY-SUMS") == out  # names are matched in any case
+    assert command(f"evaluate view {plan_id}") == out  # by ID as well as by name
+    assert command("evaluate view MY-SUMS") == out  # names are matched in any case
 
 
 def test_view_plan_shows_an_approved_plan_and_how_to_run_it(command, skills, root):
     command("evaluate plan skills/adder, skills/summer --name my-sums")
     command("evaluate approve my-sums")
-    assert command("evaluate view-plan my-sums").endswith("Approved. Run it with: /metaskill evaluate rank my-sums")
+    assert command("evaluate view my-sums").endswith("Approved. Run it with: /metaskill evaluate rank my-sums")
 
 
 def test_view_plan_says_when_an_approved_plan_was_changed(command, skills, root):
@@ -808,15 +809,15 @@ def test_view_plan_says_when_an_approved_plan_was_changed(command, skills, root)
     [plan_id] = saved(root)
     tasks_file = root / plan_id / "tasks.json"
     tasks_file.write_text(tasks_file.read_text() + " ")
-    out = command("evaluate view-plan my-sums")
+    out = command("evaluate view my-sums")
     assert "Approved, but it cannot run now:" in out and "changed after it was approved" in out
 
 
 @pytest.mark.parametrize("words, said", [
-    ("evaluate view-plan", "Usage: /metaskill evaluate view-plan <plan>"),
-    ("evaluate view-plan a b", "Usage: /metaskill evaluate view-plan <plan>"),
-    ("evaluate view-plan nothing-here", "There is no plan nothing-here"),
-    ("evaluate view-plan plan-000000", "metaskill evaluate view-plan failed:"),
+    ("evaluate view", "Usage: /metaskill evaluate view <plan>"),
+    ("evaluate view a b", "Usage: /metaskill evaluate view <plan>"),
+    ("evaluate view nothing-here", "There is no plan nothing-here"),
+    ("evaluate view plan-000000", "metaskill evaluate view failed:"),
 ])
 def test_view_plan_without_a_plan_says_what_to_do(command, root, words, said):
     assert said in command(words)
@@ -824,9 +825,34 @@ def test_view_plan_without_a_plan_says_what_to_do(command, root, words, said):
 
 def test_the_plan_list_says_how_to_view_one(command, skills, root):
     command("evaluate plan skills/adder, skills/summer --name my-sums")
-    assert command("evaluate plans").endswith("See one again with: /metaskill evaluate view-plan <plan>")
+    assert command("evaluate plans").endswith("See one again with: /metaskill evaluate view <plan>")
 
 
 def test_plan_is_the_command_that_drafts_a_plan(command, skills, root):
     usage = command("")
     assert "evaluate plan <skill>, <skill>" in usage and "configure" not in usage
+
+
+@pytest.mark.parametrize("name", ["settings", "stop", "Rank", "view", "view-plan", "plans"])
+def test_a_plan_cannot_be_named_like_an_evaluate_command(command, skills, root, name):
+    out = command(f"evaluate plan skills/adder --name {name}")
+    assert "is a command after /metaskill evaluate" in out and not saved(root)
+
+
+def test_an_existing_plan_with_a_reserved_name_is_shown_by_its_id(root, skills):
+    plan, _ = configure(skills)
+    plan.data["label"] = "stop"
+    (plan.folder / "plan.json").write_text(json.dumps(plan.data))
+    assert tools._called(plans.load(plan.id)) == plan.id
+
+
+@pytest.mark.parametrize("typed", ["Rank a, b", "RANK skills/adder", "Configure skills/adder"])
+def test_an_old_command_in_any_case_runs_nothing(command, skills, root, typed):
+    out = command(typed)  # the fixture fails the test if it is sent to the agent
+    assert out.startswith(f"✗ Unknown command: {typed.split()[0].casefold()}")
+    assert "  /metaskill evaluate" in out and not saved(root)
+
+
+def test_the_usage_names_every_command_with_metaskill():
+    lines = [l for l in tools.USAGE.splitlines() if l.startswith("/metaskill")]
+    assert len(lines) == 14 and all(len(l) <= 90 for l in lines)

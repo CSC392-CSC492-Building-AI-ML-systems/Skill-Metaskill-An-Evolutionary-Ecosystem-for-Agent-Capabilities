@@ -59,13 +59,14 @@ Type these in a Hermes session. Relative paths start from the folder Hermes was 
 ```text
 /metaskill generalize <skill> [--decisions <file>] [--output <dir>]
 /metaskill generalize review <skill> [--from <dir>] [approve all | approve 1,3 skip 2]
-/metaskill personalize <skill> [--config <file>] [--output <dir>]
+/metaskill personalize <template> [--output <dir>]
+/metaskill personalize <template> --config <file> [--output <dir>]
 
 /metaskill evaluate <skill> [--tasks <file>] [--config <file>] [--preview]
 /metaskill evaluate rank <skill>, <skill> [--tasks <file>] [--config <file>] [--preview]
 /metaskill evaluate plan <skill>, <skill> [--name <name>] [--note <text>]
 /metaskill evaluate plans
-/metaskill evaluate view-plan <plan>
+/metaskill evaluate view <plan>
 /metaskill evaluate approve <plan>
 /metaskill evaluate rank <plan>
 /metaskill evaluate settings [show | set <setting> <value> | reset [<setting>]]
@@ -141,7 +142,7 @@ Full design: [docs/evaluate.md](docs/evaluate.md).
 ### Plans
 
 `evaluate plan` has a model draft up to 3 tasks for the skills and checks them in the sandbox.
-Review the files it shows, then `approve` the plan; `rank <plan>` (or `evaluate <plan>`) then runs
+Review the files it shows, then `evaluate approve` the plan; `evaluate rank <plan>` (or `evaluate <plan>`) then runs
 the same tasks every time. A plan edited after approval must be approved again
 ([docs/evaluate/plans.md](docs/evaluate/plans.md)).
 

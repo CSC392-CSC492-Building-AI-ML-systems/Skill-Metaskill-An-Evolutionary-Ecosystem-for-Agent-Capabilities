@@ -19,7 +19,7 @@ outside the folders named.
 | [6](#6-evaluate-and-rank-without-tasks) | `evaluate` and `evaluate rank`: Safety, Clarity, Config Cleanliness | A model in Hermes | 10 min |
 | [7](#7-settings) | `evaluate settings` | | 5 min |
 | [8](#8-evaluate-with-tasks) | Task runs in the Docker sandbox, `--preview`, `evaluate stop` | Docker | 20 min |
-| [9](#9-evaluation-plans) | Plans: `evaluate plan`, `evaluate approve`, `evaluate plans`, `evaluate view-plan` | Docker | 20 min |
+| [9](#9-evaluation-plans) | Plans: `evaluate plan`, `evaluate approve`, `evaluate plans`, `evaluate view` | Docker | 20 min |
 | [10](#10-optional-add-ons) | Optional add-ons (Cisco, Laya) | | 15 min |
 | [11](#11-if-something-goes-wrong) | If something goes wrong | | |
 | [12](#12-reporting-what-you-found) | Reporting what you found | | |
