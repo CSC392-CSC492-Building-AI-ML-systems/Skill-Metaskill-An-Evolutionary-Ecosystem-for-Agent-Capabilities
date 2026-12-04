@@ -898,7 +898,8 @@ _FILE_WITH_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,5}")
 
 def file_kind(source: SourceFile) -> FileKind:
     path = Path(source.path)
-    if path.name == ".env" or path.name.startswith(".env.") or path.suffix.lower() == ".env":
+    if (path.name in (".env", ".envrc") or path.name.startswith(".env.")
+            or path.suffix.lower() == ".env"):
         return FileKind.DOTENV
     suffix = path.suffix.lower()
     if suffix in _CODE_SUFFIXES:
@@ -1151,11 +1152,94 @@ def detect_env_references(source: SourceFile) -> Iterator[Candidate]:
                         f"env_reference_{group}", 1.0, name=name)
 
 
+# --- Login files --------------------------------------------------------------
+#
+# Formats that hold a password without a name = value assignment: a .netrc's `password`
+# token, a .pgpass line's last field, and in XML an element, attribute or key/value pair
+# named like a secret, or a connection string's Password=. Each is read only in its own
+# kind of file.
+
+_NETRC_NAMES = frozenset({".netrc", "_netrc"})
+_NETRC_PASSWORD = re.compile(r"(?<!\S)password[ \t]+(?P<secret>\S+)")
+# host:port:database:user:password, where \: and \\ are escaped; a # line, indented or
+# not, is a comment.
+_PGPASS_LINE = re.compile(
+    r"^(?![ \t]*#)(?:(?:[^:\\\n]|\\.)*:){4}(?P<secret>(?:[^\\\n]|\\.)+?)\r?$", re.MULTILINE)
+# An element's text, as it is or in CDATA: <password>x</password>, <apiKey><![CDATA[x]]>.
+_XML_ELEMENT = re.compile(
+    r"<(?P<tag>[A-Za-z_][\w.:-]{0,63})(?:\s[^<>]{0,500})?>[ \t]*"
+    r"(?:<!\[CDATA\[(?P<cdata>(?:(?!\]\]>)[\s\S]){1,500})\]\]>|(?P<text>[^<>]{1,500}))"
+    r"[ \t]*</(?P=tag)\s*>")
+_XML_START_TAG = re.compile(r"<[A-Za-z_][\w.:-]{0,63}(?P<attrs>(?:\s[^<>]{0,2000})?)/?>")
+_XML_ATTRIBUTE = re.compile(r"(?P<name>[A-Za-z_][\w.:-]{0,63})\s*=\s*"
+                            r"(?:\"(?P<dq>[^\"<]{0,2000})\"|'(?P<sq>[^'<]{0,2000})')")
+# The attributes that name a setting whose value is in `value`: <add key="ApiKey" value=...>.
+_XML_KEY_ATTRS = frozenset({"key", "name", "id"})
+# A connection string's password: Server=db;User Id=dana;Password=x;
+_CONNECTION_PASSWORD = re.compile(r"(?i)(?<![\w])(?:password|pwd)\s*=\s*(?P<secret>[^;]+)")
+
+
+def _local(name: str) -> list[str]:
+    """The words of an XML name without its namespace prefix (ns:apiKey is api key)."""
+    return _words(name.rsplit(":", 1)[-1])
+
+
+def _xml_secrets(text: str) -> Iterator[tuple[int, int, str, bool]]:
+    """(start, end, name, must look random) for each secret-like value in XML text."""
+    for m in _XML_ELEMENT.finditer(text):
+        group = "cdata" if m["cdata"] is not None else "text"
+        if _is_secret_name(_local(m["tag"])):
+            yield m.start(group), m.end(group), m["tag"], True
+    for tag in _XML_START_TAG.finditer(text):
+        attrs = {}
+        for a in _XML_ATTRIBUTE.finditer(text, tag.start("attrs"), tag.end("attrs")):
+            group = "dq" if a["dq"] is not None else "sq"
+            attrs[a["name"].lower()] = (a.start(group), a.end(group), a["name"])
+        named = next((text[s:e] for k, (s, e, _) in attrs.items() if k in _XML_KEY_ATTRS), "")
+        for key, (s, e, name) in attrs.items():
+            if key == "value" and named and _is_secret_name(_local(named)):
+                yield s, e, named, True  # <add key="ApiKey" value="...">
+            elif key not in _XML_KEY_ATTRS and key != "value" and _is_secret_name(_local(name)):
+                yield s, e, name, True  # <connection password="...">
+            for c in _CONNECTION_PASSWORD.finditer(text, s, e):
+                yield c.start("secret"), c.end("secret"), "password", False
+
+
+def detect_login_files(source: SourceFile) -> Iterator[Candidate]:
+    """Passwords in .netrc, .pgpass and XML files, which hold them without an assignment."""
+    path = Path(source.path)
+    text = source.text
+    if path.name in _NETRC_NAMES:
+        found = ((m.start("secret"), m.end("secret"), "netrc_password", "password", False)
+                 for m in _NETRC_PASSWORD.finditer(text))
+    elif path.name == ".pgpass":
+        found = ((m.start("secret"), m.end("secret"), "pgpass_password", "password", False)
+                 for m in _PGPASS_LINE.finditer(text))
+    elif path.suffix.lower() == ".xml":
+        # A name alone is not enough there: <passwordPolicy>strict</...> is a setting, so the
+        # value must look random, as for an assignment. A connection string's Password= and
+        # the password fields of .netrc and .pgpass are passwords whatever they look like.
+        found = ((s, e, "xml_secret", name, random) for s, e, name, random in _xml_secrets(text))
+    else:
+        return
+    seen: set[int] = set()
+    for start, end, rule, name, random in found:
+        raw = text[start:end]
+        value = raw.strip()
+        start += len(raw) - len(raw.lstrip())
+        if (not value or start in seen or _is_placeholder(value) or value.startswith("${")
+                or (random and not _looks_like_secret(value, bare=False))):
+            continue
+        seen.add(start)
+        yield Candidate(start, start + len(value), Category.CREDENTIAL, rule, 1.0, name=name)
+
+
 # --- Running detectors --------------------------------------------------------
 
 # Earlier detectors win when spans overlap, so the most specific come first.
 DETECTORS: list[Detector] = [
     *CREDENTIAL_RULES,
+    detect_login_files,
     REPOSITORY_RULE,
     EMAIL_RULE,
     PHONE_RULE,

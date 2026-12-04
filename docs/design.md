@@ -77,10 +77,10 @@ Resolve the input path and define a bounded scan root. Parse the skill project a
 - Environment variables read or referenced by the skill or its scripts.
 - Dependencies from manifests (`requirements.txt`, `pyproject.toml`, `package.json`) and import statements in scripts.
 
-**Eligible files (allowlist):** `.md`, `.txt`, `.json`, `.yaml`, `.yml`, `.toml`, `.ini`, `.cfg`, `.py`, `.sh`, `.js`, `.ts`.
+**Eligible files (allowlist):** `.md`, `.txt`, `.json`, `.yaml`, `.yml`, `.toml`, `.ini`, `.cfg`, `.conf`, `.properties`, `.xml`, `.py`, `.sh`, `.js`, `.ts`.
 
 **Eligible special filenames:** Exact filenames and patterns such as `.env`, `.env.*`, `*.env` (`settings.env`, `prod.env`), `.npmrc`, `.pypirc`, `Dockerfile`, 
-and `Makefile` are also eligible for inspection. Extensionless files are inspected when referenced by `SKILL.md` or when 
+and `Makefile` are also eligible for inspection, and so are files that hold a login: `.envrc` (read like `.env`), `.netrc` and `_netrc`, `.pgpass`, `.git-credentials` and `credentials` (as in `~/.aws/credentials`). A `.netrc`'s `password` token and a `.pgpass` line's last field are credentials even without a `name = value` assignment. So, in XML, is a random-looking value named like a secret: an element's text or CDATA (`<password>`, `<apiKey>`), a secret-named attribute (`password="..."`), the `value` of a `key`, `name` or `id` that names a secret (`<add key="ApiKey" value="..."/>`), and any connection string's `Password=` or `Pwd=`. Extensionless files are inspected when referenced by `SKILL.md` or when 
 they contain a recognized script shebang.
 
 **Limits (v1 defaults):** at most 500 files, 1 MiB per file, and 25 MiB total. A supporting file over the size limit is not scanned: it is copied unchanged and listed in the findings report as copied without being checked. A project over the file-count or total-size limit is rejected with a clear error rather than partially scanned.

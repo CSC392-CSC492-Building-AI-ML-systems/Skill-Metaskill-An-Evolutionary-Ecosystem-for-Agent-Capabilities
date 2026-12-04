@@ -108,7 +108,7 @@ A JSON object mapping field names to string values. Start from `config.example.j
 
 ### 4.3 Values used in shell scripts
 
-Substitution is literal, so a value becomes part of any shell script it lands in. A value that would run as code or break the script there is refused, naming the field, the script and the rule. Shell scripts are files ending `.sh`, `.bash`, `.zsh`, `.ksh`, `.dash` or `.ash`; `.env`, `.env.*`, `*.env` (such as `settings.env`) and `.envrc` (often sourced with `. ./.env`); shell startup files such as `.bashrc` and `.profile`; and files whose `#!` line runs a shell (`sh`, `bash`, `zsh`, `ksh`, `mksh`, `dash`, `ash`, directly or through `env` or `busybox`). Other languages' files are not checked.
+Substitution is literal, so a value becomes part of any shell script it lands in. A value that would run as code or break the script there is refused, naming the field, the script and the rule. Shell scripts are files ending `.sh`, `.bash`, `.zsh`, `.ksh`, `.dash` or `.ash`; `.env`, `.env.*`, `*.env` (such as `settings.env`) and `.envrc` (often sourced with `. ./.env`); shell startup files such as `.bashrc` and `.profile`; and files whose `#!` line runs a shell (`sh`, `bash`, `zsh`, `ksh`, `mksh`, `dash`, `ash`, directly or through `env` or `busybox`). Other languages' files are not checked. In an `.xml` file a value is escaped instead (`&`, `<`, `>` and quotes become `&amp;` and the like), so a password with `&` leaves the file valid XML. In a CDATA section it is written as it is, with only a `]]>` split across two sections, and in a comment as it is.
 
 What a value may hold depends on the quoting around its placeholder in the script:
 

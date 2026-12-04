@@ -20,8 +20,18 @@ EXTENSIONS = frozenset({
     ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
     ".py", ".sh", ".js", ".ts",
     ".env",  # settings.env, prod.env: environment files under any name, as Docker's env_file
+    # Settings files that commonly hold a password: app.conf, db.properties, settings.xml.
+    ".conf", ".properties", ".xml",
 })
-SPECIAL_NAMES = frozenset({".env", ".npmrc", ".pypirc", "Dockerfile", "Makefile"})
+SPECIAL_NAMES = frozenset({
+    ".env", ".npmrc", ".pypirc", "Dockerfile", "Makefile",
+    # Files whose whole purpose is a login: shared as they are, they share it.
+    ".envrc",  # direnv's environment file
+    ".netrc", "_netrc",  # logins for curl, git and ftp (_netrc on Windows)
+    ".pgpass",  # PostgreSQL passwords
+    ".git-credentials",  # git's credential store
+    "credentials",  # ~/.aws/credentials and the like
+})
 IGNORED_DIRS = frozenset({
     ".git", ".hg", ".svn", "__pycache__", "node_modules", ".venv", "venv",
     ".pytest_cache", ".mypy_cache", ".tox",

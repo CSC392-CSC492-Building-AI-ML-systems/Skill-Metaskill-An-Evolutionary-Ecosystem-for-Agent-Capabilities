@@ -229,7 +229,8 @@ def test_skipped_files_are_summarized(skill, out):
     assert result["counts"]["files_skipped"] == 1
     assert result["counts"]["files_copied_unchecked"] == 1
     assert result["warnings"] == ["skipped files: 1 unsupported",
-                                  "1 files copied without being checked: 1 unsupported"]
+                                  "1 file(s) copied without being checked (1 unsupported): logo.png"]
+    assert result["status"] == "ok"  # an image holds no setup to replace
 
 
 def test_tool_passes_review_decisions_to_generalize(tmp_path, clean_registry):
@@ -740,7 +741,8 @@ def test_unscanned_files_are_copied_unchanged_and_reported(tmp_path):
                {"path": "assets/private.png", "reason": "unsupported"}]
     assert report["skipped_files"] == skipped
     assert report["copied_unchecked"] == skipped
-    assert "2 files copied without being checked: 2 unsupported" in response["warnings"]
+    assert ("2 file(s) copied without being checked (2 unsupported): LICENSE, assets/private.png"
+            in response["warnings"])
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="needs POSIX symlinks")
@@ -766,12 +768,15 @@ def test_too_large_supporting_file_is_copied_unchanged_even_when_output_grows(tm
 
     response = generalize_skill(skill, output, max_file_bytes=18)
 
-    assert response["status"] == "ok"
+    # Text that was not checked may still hold a value: the template is not fully generalized.
+    assert response["status"] == "partial"
+    assert "references/big.md" in response["message"]
     assert (output / "generalized-skill/references/big.md").read_text(encoding="utf-8") == (
         "x" * 20 + "\n")
     report = read_json(output / "findings.json")
     assert report["copied_unchecked"] == [{"path": "references/big.md", "reason": "too_large"}]
-    assert "1 files copied without being checked: 1 too_large" in response["warnings"]
+    assert ("1 file(s) copied without being checked (1 too_large): references/big.md"
+            in response["warnings"])
 
 
 def test_no_skill_md_is_an_error_and_writes_nothing(tmp_path):
@@ -1030,11 +1035,12 @@ def test_an_unreadable_skill_md_in_a_subfolder_does_not_block_generalization(tmp
     })
     output = tmp_path / "result"
     result = generalize_skill(skill, output)
-    assert result["status"] == "ok"
+    assert result["status"] == "partial" and "docs/SKILL.md" in result["message"]
     assert "skipped files: 1 not_utf8" in result["warnings"]
     # A supporting file, so it is copied unchanged and listed as unchecked (#42), not refused.
     assert (output / "generalized-skill/docs/SKILL.md").read_bytes() == b"bad\xffencoding"
-    assert "1 files copied without being checked: 1 not_utf8" in result["warnings"]
+    assert ("1 file(s) copied without being checked (1 not_utf8): docs/SKILL.md"
+            in result["warnings"])
 
 
 def test_tool_does_not_report_success_for_an_oversized_skill_md(tmp_path):
@@ -1081,3 +1087,108 @@ def test_placeholder_pattern_caps_keys_at_64_characters():
     assert PLACEHOLDER_PATTERN.fullmatch(f"{{{{config.{key64}}}}}") is not None
     assert PLACEHOLDER_PATTERN.fullmatch(f"{{{{config.{key65}}}}}") is None
 
+
+
+# --- Login and settings files ------------------------------------------------------------
+# Built at run time, like skill_fixtures.secrets, so no secret scanner flags this source.
+LOGIN_SECRET = "Xq7!pL2" + "@vR9#mK4z"
+
+
+@pytest.mark.parametrize("name, text", [
+    (".envrc", f"export DB_PASSWORD='{LOGIN_SECRET}'\n"),
+    (".netrc", f"machine api.example.net login dana password {LOGIN_SECRET}\n"),
+    (".netrc", f"machine api.example.net\n  login dana\n  password {LOGIN_SECRET}\n"),
+    ("_netrc", f"machine api.example.net login dana password {LOGIN_SECRET}\n"),
+    (".pgpass", f"db.example.net:5432:app:dana:{LOGIN_SECRET}\n"),
+    (".git-credentials", f"https://dana:{LOGIN_SECRET}@github.com\n"),
+    ("credentials", f"[default]\naws_secret_access_key = {LOGIN_SECRET}\n"),
+    ("app.conf", f"password = {LOGIN_SECRET}\n"),
+    ("db.properties", f"db.password={LOGIN_SECRET}\n"),
+    ("settings.xml", f"<server><id>nexus</id><password>{LOGIN_SECRET}</password></server>\n"),
+    ("secrets.xml", f'<cfg><ns:apiKey type="x">{LOGIN_SECRET}</ns:apiKey></cfg>\n'),
+    # XML outside an element's text: CDATA, .NET key/value pairs (either order), name/value
+    # entries, a secret-named attribute, and a connection string's Password=.
+    ("cdata.xml", f"<cfg><password><![CDATA[{LOGIN_SECRET}]]></password></cfg>\n"),
+    ("web.xml", f'<appSettings><add key="ApiKey" value="{LOGIN_SECRET}"/></appSettings>\n'),
+    ("app.xml", f"<appSettings><add value='{LOGIN_SECRET}' key='DbPassword' /></appSettings>\n"),
+    ("ant.xml", f'<project><property name="db.password" value="{LOGIN_SECRET}"/></project>\n'),
+    ("conn.xml", f'<db user="dana" password="{LOGIN_SECRET}"/>\n'),
+    ("dotnet.xml", '<connectionStrings><add name="Db" connectionString="Server=db;User Id=dana;'
+                   f'Password={LOGIN_SECRET};"/></connectionStrings>\n'),
+], ids=lambda value: value if "\n" not in value else "")  # the file name, never the secret
+def test_login_and_settings_files_are_scanned(tmp_path, name, text):
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": "Deploy it.\n", name: text})
+    output = tmp_path / "result"
+    result = generalize_skill(skill, output)
+    written = (output / "generalized-skill" / name).read_text(encoding="utf-8")
+    assert_not_leaked([LOGIN_SECRET], written, json.dumps(result),
+                      (output / "findings.json").read_text(encoding="utf-8"))
+    assert read_json(output / "findings.json")["copied_unchecked"] == []
+
+
+@pytest.mark.parametrize("name, text", [
+    ("settings.xml", "<policy><passwordPolicy>strict</passwordPolicy></policy>\n"),  # a setting
+    ("settings.xml", "<server><password>${env.NEXUS_PASSWORD}</password></server>\n"),
+    (".pgpass", "# host:port:db:user:password\n"),  # a comment
+    (".pgpass", f"  # db.example.net:5432:app:dana:{LOGIN_SECRET}\n"),  # an indented comment
+    ("app.xml", '<add key="Theme" value="dark1234"/><add key="tokenExpiry" value="3600"/>\n'),
+    ("app.xml", '<add name="Db" connectionString="Server=db;Password=$(DB_PASSWORD)"/>\n'),
+    (".netrc", "machine api.example.net login dana\n"),  # no password in it
+], ids=lambda value: value if "\n" not in value else "")  # the file name, never the text
+def test_login_file_shapes_without_a_secret(tmp_path, name, text):
+    skill = write_skill(tmp_path / "skill", {"SKILL.md": "Deploy it.\n", name: text})
+    findings = [f for f in scan_skill(skill).findings if f.file == name]
+    assert not [f for f in findings if f.rule in ("xml_secret", "pgpass_password",
+                                                  "netrc_password")]
+
+
+def test_an_xml_password_is_escaped_when_personalized(tmp_path):
+    from metaskill.personalize import personalize_skill
+    skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": "Deploy it.\n",
+        "settings.xml": f"<server><password>{LOGIN_SECRET}</password></server>\n"})
+    generalize_skill(skill, tmp_path / "template")
+    [key] = read_json(tmp_path / "template" / "config.example.json")
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({key: 'a&b<c>"d'}), encoding="utf-8")
+    result = personalize_skill(tmp_path / "template", config, tmp_path / "mine")
+    assert result["status"] == "ok", result
+    written = (tmp_path / "mine" / "personalized-skill" / "settings.xml").read_text(encoding="utf-8")
+    assert "a&amp;b&lt;c&gt;&quot;d" in written  # escaped where the placeholder stood
+    import xml.etree.ElementTree as ElementTree
+    assert ElementTree.fromstring(written).find("password").text == 'a&b<c>"d'
+
+
+def test_an_unchecked_text_file_is_named_and_makes_the_run_partial(tmp_path):
+    skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": "Deploy it.\n", "deploy.bat": "set TOKEN=example\n",
+        "LICENSE": "MIT\n", "logo.png": b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"})
+    result = generalize_skill(skill, tmp_path / "result")
+    assert result["status"] == "partial"
+    assert "1 text file was copied without being checked" in result["message"]
+    assert "deploy.bat" in result["message"]
+    assert "LICENSE" not in result["message"] and "logo.png" not in result["message"]
+    assert any(w.endswith("LICENSE, deploy.bat, logo.png") for w in result["warnings"])
+
+
+@pytest.mark.parametrize("name", [
+    "COPYING", "README", "README.rst", "CHANGELOG", "icon.svg", "style.css", ".gitattributes",
+])
+def test_files_that_hold_no_setup_leave_the_run_ok(tmp_path, name):
+    skill = write_skill(tmp_path / "skill", {
+        "SKILL.md": "Deploy it.\n", name: "Plain text.\n",
+        "logo.png": b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"})
+    result = generalize_skill(skill, tmp_path / "result")
+    assert result["status"] == "ok"
+    assert any(name in w for w in result["warnings"])  # still named as unchecked
+
+
+def test_cdata_and_comments_take_a_value_as_it_is(tmp_path):
+    from metaskill.personalize.transform import substitute
+    text = ("<a><password><![CDATA[{{config.p}}]]></password><!-- {{config.p}} -->"
+            '<v x="{{config.p}}">{{config.p}}</v></a>')
+    written = substitute(text, {"p": "a&b]]>c"}, "settings.xml").text
+    assert "<!-- a&b]]>c -->" in written  # a comment is not parsed
+    import xml.etree.ElementTree as ElementTree
+    root = ElementTree.fromstring(written)
+    assert root.find("password").text == root.find("v").text == root.find("v").get("x") == "a&b]]>c"

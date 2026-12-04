@@ -41,7 +41,8 @@ import shutil
 import stat
 import time
 from collections import Counter
-from pathlib import Path
+from collections.abc import Sequence
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ..links import is_link, through_link
@@ -298,10 +299,56 @@ def _copy_unchecked(root: Path, skipped: list[SkippedFile],
     return copied
 
 
+# Text files that hold no one's setup, copied unchecked without making the run partial:
+# notices and project prose by name (README, README.rst too), editor and git settings, and
+# stylesheets and vector images by suffix. A template, script or patch can hold a setting.
+_NOTICE_NAMES = frozenset({
+    "license", "licence", "copying", "notice", "readme", "changelog", "changes", "history",
+    "authors", "contributors", "codeowners",
+})
+_NOTICE_FILES = frozenset({
+    ".gitignore", ".gitattributes", ".dockerignore", ".editorconfig", ".npmignore",
+})
+_NOTICE_SUFFIXES = frozenset({".svg", ".css", ".scss", ".sass", ".less", ".map", ".rst"})
+MAX_NAMED_FILES = 10  # unchecked files named in a warning or message
+
+
+def _may_hold_values(destination: Path, item: SkippedFile) -> bool:
+    """Whether a file copied unchecked is text that could hold a value to replace: anything
+    but binary data and licence notices. An image is not; a .bat, .html or .netrc is."""
+    if item.reason is SkipReason.BINARY:
+        return False
+    path = PurePosixPath(item.path)
+    if (path.name.casefold() in _NOTICE_FILES or path.stem.casefold() in _NOTICE_NAMES
+            or path.suffix.casefold() in _NOTICE_SUFFIXES):
+        return False
+    if item.reason is not SkipReason.UNSUPPORTED:  # too large, or text not in UTF-8
+        return True
+    try:
+        with destination.joinpath(*Path(item.path).parts).open("rb") as f:
+            head = f.read(8192)
+    except OSError:
+        return True
+    if b"\0" in head:
+        return False
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError as e:  # binary, unless only a character cut at the end
+        return e.start >= len(head) - 3
+    return True
+
+
+def _named(paths: list[str]) -> str:
+    shown = ", ".join(paths[:MAX_NAMED_FILES])
+    return shown + (f" and {len(paths) - MAX_NAMED_FILES} more" if len(paths) > MAX_NAMED_FILES
+                    else "")
+
+
 def _unchecked_warning(copied: list[SkippedFile]) -> str:
     reasons = Counter(item.reason.value for item in copied)
-    return (f"{len(copied)} files copied without being checked: "
-            + ", ".join(f"{n} {r}" for r, n in sorted(reasons.items())))
+    return (f"{len(copied)} file(s) copied without being checked ("
+            + ", ".join(f"{n} {r}" for r, n in sorted(reasons.items()))
+            + f"): {_named([item.path for item in copied])}")
 
 
 # --- the pipeline ------------------------------------------------------------------
@@ -412,6 +459,8 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
         # supporting file cannot be pulled into the rescan by expanded output limits.
         residual = _rescan(skill_dir, transformed, limits)
         copied = _copy_unchecked(inventory.root, inventory.skipped, skill_dir)
+        # Read now, while the files are in the staging folder.
+        unchecked_text = [item.path for item in copied if _may_hold_values(skill_dir, item)]
         placeholders = {k for item in residual.files for k in PLACEHOLDER_PATTERN.findall(item.text)}
         if placeholders - set(fields) - existing_keys:
             raise GeneralizeError("output contains a placeholder without a config field")
@@ -496,12 +545,13 @@ def _generalize(source: Path, output: Path, classifier: Classifier | None,
         warnings.append(f"{unexpected} findings after generalization were not expected")
     if remaining:
         warnings.append(f"{len(remaining)} copies of approved values remain in the output")
-    partial = bool(unresolved or unexpected or remaining or incomplete or over_bundle)
+    partial = bool(unresolved or unexpected or remaining or incomplete or over_bundle
+                   or unchecked_text)
 
     result = {
         "status": "partial" if partial else "ok",
         "message": _message(partial, unresolved, incomplete,
-                            over_bundle),
+                            over_bundle, unchecked_text),
         "detectors": detectors,
         "artifacts": [str(output / name)
                       for name in (TEMPLATE_DIR, SCHEMA_FILE, EXAMPLE_FILE, REPORT_FILE)],
@@ -540,7 +590,7 @@ def _rescan(skill_dir: Path, transformed: dict[str, str], limits: dict[str, int]
 
 
 def _message(partial: bool, unresolved: list, incomplete: bool,
-             over_limits: bool) -> str:
+             over_limits: bool, unchecked_text: Sequence[str] = ()) -> str:
     if not partial:
         return ("The skill was generalized: values were replaced with placeholders and "
                 "nothing is left for review.")
@@ -551,6 +601,12 @@ def _message(partial: bool, unresolved: list, incomplete: bool,
                      "the user, and do not say the skill was fully generalized. To replace "
                      "or keep them, the user decides each one and generalize is run again "
                      "with decisions_path (see the metaskill guide).")
+    if unchecked_text:
+        files = ("1 text file was" if len(unchecked_text) == 1
+                 else f"{len(unchecked_text)} text files were")
+        parts.append(f"{files} copied without being checked, so any secret or setting in "
+                     f"them is still there: {_named(unchecked_text)}. "
+                     "Tell the user to check them before sharing the template.")
     if over_limits:
         parts.append("Some of the output is over the limits personalize can fill; see warnings.")
     if incomplete:
