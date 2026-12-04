@@ -540,7 +540,14 @@ def _prune(folder: Path, sandbox: Any, skills: list[Skill]) -> None:
     for task, item in zip(load_tasks(folder / "tasks.json"), raw["tasks"]):
         infos = meta["checks"][task.task_id]
         example = examples.get(task.task_id) or {}
-        before, after = _run_checks(task, example, sandbox)
+        try:
+            before, after = _run_checks(task, example, sandbox)
+        except (JudgeError, OSError) as e:
+            # The sandbox failed (SandboxError and RunFailed are JudgeErrors), as validate
+            # reports it: the task is dropped with why, and the draft is asked for again.
+            dropped.append(clean(f"{task.task_id}: could not be tried in the sandbox: {e}",
+                                 MAX_REASON_CHARS))
+            continue
         keep = []
         for i, info in enumerate(infos):
             guard = info["kind"] in plan_checks.GUARDS

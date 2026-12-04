@@ -20,7 +20,7 @@ import tools
 from metaskill.evaluate import plans
 from metaskill.evaluate.models import Report
 from metaskill.evaluate.runner import AgentRun
-from metaskill.evaluate.sandbox import CommandResult
+from metaskill.evaluate.sandbox import CommandResult, RunFailed
 from sandbox_helpers import FakeSandbox, FakeWorkspace
 from test_runner import FakeAgent
 
@@ -273,6 +273,29 @@ def test_an_edited_check_is_shown_as_its_command_not_a_stale_description(root, s
     tasks_file.write_text(json.dumps(tasks_))
     shown = plans.summary(plan)
     assert SHOWN not in shown and "Passes only if every command exits as expected" in shown
+
+
+class StoppedWorkspace(LocalWorkspace):
+    def run_command(self, command, timeout, input=None):
+        raise RunFailed("the run stopped its sandbox container")
+
+
+class StoppedSandbox(LocalSandbox):
+    def open(self, fixtures):
+        workspace = StoppedWorkspace(self)
+        workspace.put(fixtures, workspace.root)
+        self.opened.append(workspace)
+        return workspace
+
+
+def test_a_sandbox_failure_while_trying_checks_is_a_reason_not_a_crash(root, skills):
+    """The checks are tried before the draft is validated: a sandbox that fails there is asked
+    about again and named, like validate's, not raised out of configure."""
+    llm = Drafter(draft(task()), draft(task()))
+    with pytest.raises(plans.PlanError, match="could not be tried in the sandbox"):
+        plans.configure(skills, ctx=SimpleNamespace(llm=llm), sandbox=StoppedSandbox())
+    assert len(llm.calls) == 2  # the draft was asked for again
+    assert saved(root) == []
 
 
 def test_checks_past_the_limit_are_listed_as_dropped(root, skills):
