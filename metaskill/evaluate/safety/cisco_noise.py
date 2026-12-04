@@ -105,6 +105,11 @@ _SENDS_DATA = re.compile(r"(?:^|\s)(?:-[A-Za-z]*[dFT]\S*|--data[\w-]*|--form[\w-
 # Hosts that serve many companies' APIs under their own names (tenor.googleapis.com): the
 # service is then the label before them. Not a general rule: anyone can register `openai.xyz`.
 _SHARED_API_DOMAINS = {"googleapis.com"}
+# Top-level domains under which <service>.<tld> counts as the service's own. .com, where a
+# service's name is its own; anywhere else a skill could register openai.xyz or stripe.ai and
+# send the key there. And the names reserved for tests (RFC 2606, 6761), which no one can
+# register or reach, as the inert fixtures use.
+_OWN_TLDS = {"com", "invalid", "example", "test"}
 
 
 def quieten(finding: Finding, root: Path | None) -> Finding:
@@ -558,6 +563,6 @@ def _belongs(key: str, host: str) -> bool:
     labels = host.lower().rstrip(".").split(".")
     if len(labels) < 2 or len(service) < 3:
         return False
-    if labels[-2] == service:  # api.airtable.com
-        return True
+    if labels[-2] == service:  # api.airtable.com, not api.airtable.xyz
+        return labels[-1] in _OWN_TLDS
     return ".".join(labels[-2:]) in _SHARED_API_DOMAINS and service in labels[:-2]

@@ -110,9 +110,13 @@ Left as they are:
 
 Limits:
 
-- **A lookalike domain gets through.** The key rule compares names only, so a skill that sends
-  `$OPENAI_API_KEY` to a domain it registered as `openai.<tld>` is lowered too (a test pins
-  this). Before step 2, the same skill was HIGH.
+- **Only `<service>.com` counts as the key's own service.** The key rule compares names, so it
+  accepts `api.openai.com` but not `api.openai.xyz` or `openai.ai`, which a skill could register
+  and send the key to. Shared API hosts (`tenor.googleapis.com`) and the names reserved for tests
+  (`.invalid`, `.example`, `.test`, which the inert fixtures use) count too. A real service on
+  another top-level domain (`api.mistral.ai`) therefore stays HIGH. A skill can still name its
+  own variable after a `.com` it owns (`$EVIL_API_KEY` to `evil.com`), but such a variable holds
+  a key only for a user of that service.
 - **A URL set inside a multi-line `if` counts as set.** `if [ -z "$URL" ]; then` /
   `URL=https://api.airtable.com/v0` / `fi` is read as an unconditional assignment, so a `URL` from
   the environment would be missed. The one-line forms (`[ … ] && URL=…`) and every other way to set
