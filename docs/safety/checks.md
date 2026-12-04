@@ -236,6 +236,14 @@ This is a heuristic (limitation in section 9 of the safety design). A confirmati
 
 A name counts as a secret when one of its parts is KEY, TOKEN, SECRET, PASSWORD, PASSWD, PASS, CREDENTIAL or AUTH, split at underscores and camelCase. A name ending in PATH, FILE, DIR, URL, NAME, METHOD, TYPE, ID and similar is about a secret, not the secret, so `TOKEN_PATH` and `auth_url` do not count.
 
+`echo-secret` also leaves out a variable that the same code block or script has set to a plain word before the `echo`: letters, `_` and `-`, at most 20 characters, with no digits or expansion. Hermes' `github` skill sets `AUTH="gh"` or `AUTH="git"` and then runs `echo "Using: $AUTH"`, which prints the tool, not a secret (#124). Only what comes before the `echo` counts, and the finding stays unless all of these hold:
+
+- The first mention of the name is a plain-word assignment. A read before it means the value may come from the environment: `[ -z "$AUTH" ] && AUTH="gh"` only sets a default. The same goes for a name set only after the `echo` (`GITHUB_TOKEN=none` to clear it after use), or never set.
+- Every other bare mention before the `echo` is also a plain-word assignment. `read AUTH`, `for AUTH in`, `AUTH=$(...)`, `AUTH+=`, a value with digits or symbols, or a comment counts as unknown. Reading `$AUTH` after it is set is fine.
+- No `source`, `.` or `eval` runs between the first assignment and the `echo`, since it could set the name again without naming it.
+
+Limits: an assignment in another code block of the same Markdown file is not seen, so that `echo` keeps its finding. The rule reads the order of the text, not the order the shell runs it in, so a plain-word assignment inside a function that is never called, or in a branch that is never taken, still counts.
+
 Not covered here: secrets written into the skill itself (that is Configuration Cleanliness), and secrets sent to a third party (Cisco's `data_exfiltration`).
 
 ### `untrusted-source`

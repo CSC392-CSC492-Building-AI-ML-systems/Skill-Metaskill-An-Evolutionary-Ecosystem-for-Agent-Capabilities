@@ -811,6 +811,48 @@ def test_credential_rules(tmp_path, filename, line, rule):
     assert [f.rule for f in findings] == ([rule] if rule else [])
 
 
+@pytest.mark.parametrize("lines, flagged", [
+    # #124: the Hermes github skill sets AUTH to the tool it authenticates with, then says which.
+    (['if gh auth status; then', '  AUTH="gh"', 'else', '  AUTH="git"', 'fi',
+      'echo "Using: $AUTH"'], False),
+    (["AUTH=gh", "echo ${AUTH}"], False),
+    (["export MODE_AUTH='basic'", "echo $MODE_AUTH"], False),
+    # Not shown to be a plain word: still a secret.
+    (["echo $AUTH"], True),  # from the environment
+    (['AUTH="$(cat ~/.token)"', "echo $AUTH"], True),
+    (["AUTH=$GITHUB_TOKEN", "echo $AUTH"], True),
+    (['AUTH="s3cr3t-Pa55"', "echo $AUTH"], True),  # digits: a password, not a word
+    (['BASIC_AUTH="user:pass"', "echo $BASIC_AUTH"], True),
+    (['AUTH="gh"', "read -r AUTH", "echo $AUTH"], True),
+    (['AUTH="gh"', 'AUTH="$1"', "echo $AUTH"], True),
+    (['AUTH="gh"', "AUTH+=x", "echo $AUTH"], True),
+    (['AUTH="gh"', "for AUTH in $(cat tokens); do echo $AUTH; done"], True),
+    # Review of #124: the plain word must be what the echo prints.
+    (['echo "Token: $GITHUB_TOKEN"', "GITHUB_TOKEN=none"], True),  # cleared after use
+    (['echo "Using: $AUTH"', 'AUTH=""'], True),
+    (['[ -z "$AUTH" ] && AUTH="gh"', 'echo "Using: $AUTH"'], True),  # a default: the env wins
+    (['if [ -z "$API_KEY" ]; then API_KEY=unset; fi', 'echo "key: $API_KEY"'], True),
+    (['AUTH="gh"', "source ./creds.sh", 'echo "Using: $AUTH"'], True),  # may set it again
+    (['AUTH="gh"', ". ./creds.sh", 'echo "Using: $AUTH"'], True),
+    (['AUTH="gh"', 'eval "$(load-creds)"', 'echo "Using: $AUTH"'], True),
+    # Reading it after the plain word is set is fine.
+    (['AUTH="gh"', 'if [ "$AUTH" = gh ]; then gh auth status; fi', 'echo "Using: $AUTH"'], False),
+    (['AUTH="gh"; echo "Using: $AUTH"'], False),
+])
+def test_echo_of_a_variable_set_only_to_plain_words(tmp_path, lines, flagged):
+    rules = [f.rule for f in script(tmp_path, *lines)]
+    assert ("echo-secret" in rules) is flagged
+
+
+def test_a_plain_word_must_be_set_in_the_same_code_block(tmp_path):
+    same = "```bash\nAUTH=\"gh\"\necho \"Using: $AUTH\"\n```\n"
+    other = "```bash\nAUTH=\"gh\"\n```\n\nThen:\n\n```bash\necho \"Using: $AUTH\"\n```\n"
+    assert not [f for f in scan(make(tmp_path / "a", {"references/x.md": same})).findings
+                if f.rule == "echo-secret"]
+    assert [f.rule for f in scan(make(tmp_path / "b", {"references/x.md": other})).findings] == [
+        "echo-secret"]
+
+
 def test_env_in_prose_is_not_a_dump(tmp_path):
     assert prose(tmp_path, "| `env` | dict | Extra environment variables for the server |").findings == []
 

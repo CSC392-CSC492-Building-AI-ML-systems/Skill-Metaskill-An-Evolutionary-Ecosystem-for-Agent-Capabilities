@@ -213,11 +213,6 @@
  "software-development/dogfood": [],
  "software-development/github": [
   [
-   "echo-secret",
-   "HIGH",
-   "references/pr-workflow.md:27"
-  ],
-  [
    "print-secret",
    "HIGH",
    "scripts/git-credential-token.py:59"
