@@ -452,7 +452,7 @@ and waits for a person to approve it before anything is scored.
 
 | # | Type | You should see |
 |---|---|---|
-| 9.1 | `/metaskill configure document-to-action-items, meeting-action-items --name ta-demo` | A new plan with an ID like `plan-1a2b3c`, the folder its files are in, each drafted task and every check command it would run. Nothing is scored yet. |
+| 9.1 | `/metaskill configure document-to-action-items, meeting-action-items --name ta-demo` | A new plan with an ID like `plan-1a2b3c`, the folder its files are in, each drafted task with its checks in plain words (and any dropped while drafting). Nothing is scored yet. |
 | 9.2 | `/metaskill plans` | `ta-demo` listed as waiting for approval. |
 | 9.3 | `/metaskill rank ta-demo` | Refused: the plan is not approved yet. Nothing runs. |
 | 9.4 | Open the plan folder from 9.1 and read `tasks.json`. | Prompts and checks that make sense for both skills. Note anything odd. |

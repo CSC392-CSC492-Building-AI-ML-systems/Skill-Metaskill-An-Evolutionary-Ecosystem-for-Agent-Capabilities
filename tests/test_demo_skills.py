@@ -70,6 +70,7 @@ def test_each_planted_value_and_look_alike_is_handled_as_expected(home, capsys, 
 def test_the_runbook_keeps_its_look_alikes_and_replaces_its_secrets(home, capsys):
     _, report = generalized(home, "demo-incident-runbook", capsys)
     assert "6 of 6 kept." in report
+    assert "Every planted value was handled as expected." in report  # settings.env too (#122)
     for kind in ("Slack webhook", "GitHub token", "personal email", "home folder path"):
         assert f"  replaced         {kind}\n" in report
 
