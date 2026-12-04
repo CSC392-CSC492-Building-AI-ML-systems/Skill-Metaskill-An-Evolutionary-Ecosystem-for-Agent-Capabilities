@@ -14,6 +14,16 @@ How to fill a generalized skill's placeholders with your own values, what the co
 /metaskill personalize <skill> --config <file>
 ```
 
+Without `--config`, the command writes a config to fill in: `<skill>-config.json` in the session's
+folder (the skill's name without `-template` or `-reviewed`), with every field the template's
+`config.example.json` lists set to `""`. It prints each field with its description from
+`config.schema.json`, marks the secret ones, and ends with the `--config` command to run. The
+file is readable only by you (mode `0600` where the system has modes), since it will hold your
+values, and this repository's `.gitignore` leaves out `/*-config.json`. It never overwrites a
+file of that name: if one exists, it says to fill that one in, and names any field the
+template needs that it lacks (after more items were approved, for example). Only the command
+does this; the tool still requires `config_path`.
+
 The agent calls `metaskill(operation="personalize", skill_path="<dir>", config_path="<file>")`. `output_path` is optional and defaults to `./metaskill-output/<skill>-personalized`. Relative paths are resolved from the session's working directory.
 
 **From Python:**
