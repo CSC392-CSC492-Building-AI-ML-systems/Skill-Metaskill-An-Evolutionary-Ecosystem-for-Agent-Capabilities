@@ -376,18 +376,40 @@ def reset(name: str | None = None, path: Path | None = None) -> list[str]:
 
 
 def show(path: Path | None = None) -> str:
-    """Every setting: its value, whether it is saved, and its default."""
+    """Every setting: its value, what it does, and its default when it was changed (`*`)."""
     path = path or settings_file()
     saved, warnings = load_saved(path)
     base = defaults()
-    lines = ["Evaluate settings (common first):"]
+    values = {s.name: shown(s, saved.get(s.name, base[s.name])) for s in SETTINGS}
+    name_width = max(len(s.name) for s in SETTINGS)
+    value_width = min(24, max(len(v) for v in values.values()))
+    lines = ["Evaluate settings"]
     for group, title in ((True, "Common"), (False, "Advanced")):
-        lines.append(f"{title}:")
+        lines += ["", title]
         for item in (s for s in SETTINGS if s.common is group):
-            lines.append(f"  {_line(item, saved, base)}  ({item.description})")
-    lines += [f"Warning: {w}" for w in warnings]
-    lines.append(f"Saved in {path}" if path.exists() else f"Saved in {path} (nothing saved yet)")
+            changed = item.name in saved
+            note = VALUE_NOTES.get((item.name, saved.get(item.name, base[item.name])))
+            what = item.description + (f"; {note}" if note else "")
+            if changed:
+                what += f"  (default: {shown(item, base[item.name])})"
+            lines.append(f"{'*' if changed else ' '} {item.name:<{name_width}}  "
+                         f"{values[item.name]:<{value_width}}  {what}")
+    if saved:
+        lines += ["", "* changed from its default"]
+    if warnings:
+        lines += ["", "Notes", *(f"  • {w}" for w in warnings)]
+    where = _home(path)
+    lines += ["", f"Saved in  {where}" if path.exists() else f"Saved in  {where} (nothing saved yet)",
+              "", "Change one with: /metaskill evaluate settings set <setting> <value>"]
     return "\n".join(lines)
+
+
+def _home(path: Path) -> str:
+    """path, starting with ~ when it is under the home folder."""
+    try:
+        return "~/" + Path(path).relative_to(Path.home()).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def _line(item: Setting, saved: dict[str, Any], base: dict[str, Any]) -> str:

@@ -334,12 +334,21 @@ def _recommend(ranked: list[RankedSkill], unranked: list[RankedSkill],
     if ranked:
         top = [e for e in ranked if e.rank == 1]
         first, alone = top[0], len(top) == 1
-        place = f"({first.overall:.2f}) of {len(ranked)} ranked skill(s)"
-        if alone:
-            text = f"Use {first.name}: highest overall {place}."
+        lift = first.result.lift
+        runs = pass_counts(first.result)[1]
+        if not runs:  # a lift with no runs to count (made by hand): said as a lift alone
+            lift = None
+        if alone and lift is not None and lift <= 0:  # no better than no skill: none to use
+            text = (f"None of these: {first.name} ranks first ({first.overall:.2f}), but it "
+                    f"passes no more task runs than having no skill ({_passes(first.result)}).")
+        elif alone:
+            text = f"Use {first.name}: it has the highest overall score ({first.overall:.2f})"
+            text += (f", and it passes {_passes(first.result)} ({lift:+.2f})."
+                     if lift is not None else ".")
         else:  # picking one would decide on the name
             names = ", ".join(e.name for e in top)
-            text = f"Tied for highest overall {place}: {names}. Nothing scored separates them."
+            text = (f"Tied for highest overall ({first.overall:.2f}) of {len(ranked)} ranked "
+                    f"skill(s): {names}. Nothing scored separates them.")
         its = "its" if alone else "their"
         safety = values(first.result.scores)[Dimension.SAFETY]  # the same across a tie
         if any(_critical(e.result) or (mixed and _safety_status(e.result) is Status.PARTIAL)
@@ -348,11 +357,62 @@ def _recommend(ranked: list[RankedSkill], unranked: list[RankedSkill],
         elif safety is not None and safety < _low_safety():
             text += (f" {its.capitalize()} safety score is low ({safety:.2f}); "
                      f"check {its} findings first.")
-        return text + _lift_warning(first, alone)
+        for other in ranked + unranked:
+            if other not in top and _critical(other.result):
+                text += f" Not {other.name}: it has a critical Safety finding; see the report."
+        return text + ("" if alone and lift is not None else _lift_warning(first, alone))
+    if unranked and _needs_tasks(unranked):
+        names = ", ".join(e.name for e in unranked)
+        return ("None yet: an overall score needs tasks, for Quality, Robustness and "
+                f"Efficiency. Draft some with /metaskill evaluate plan {names}")
     if unranked:  # no winner from an incomplete assessment (evaluate.md 2.1)
         return ("No complete overall comparison was available, so no skill is "
                 "recommended.")
     return "No skills to rank."
+
+
+_TASK_DIMENSIONS = {Dimension.QUALITY, Dimension.ROBUSTNESS, Dimension.EFFICIENCY}
+
+
+def _needs_tasks(entries: list[RankedSkill]) -> bool:
+    """Whether no task ran and only the dimensions that need tasks are missing."""
+    return (not any(e.result.tests for e in entries)
+            and all(set(e.missing) <= _TASK_DIMENSIONS for e in entries))
+
+
+def pass_counts(result: SkillResult) -> tuple[int, int, int, int]:
+    """(with-skill runs passed, with-skill runs, baseline runs passed, baseline runs)."""
+    def count(variant):
+        runs = [t for t in result.tests if t.variant is variant]
+        return sum(t.passed for t in runs), len(runs)
+    return (*count(Variant.WITH_SKILL), *count(Variant.BASELINE))
+
+
+def _passes(result: SkillResult) -> str:
+    """`5 of 6 task runs, against 2 of 6 with no skill`, or `0 of 6 each`."""
+    passed, runs, base_passed, base_runs = pass_counts(result)
+    if (passed, runs) == (base_passed, base_runs):
+        return f"{passed} of {runs} task runs each"
+    return f"{passed} of {runs} task runs, against {base_passed} of {base_runs} with no skill"
+
+
+def rows(ranking: Ranking) -> dict:
+    """The ranking as data, for a reply laid out by whoever shows it: each skill's place,
+    scores (by heading) and task runs, the notes and the recommendation."""
+    entries = ranking.entries
+    found = []
+    for entry in entries:
+        scores = values(entry.result.scores)
+        passed, runs, base_passed, base_runs = pass_counts(entry.result)
+        found.append({"rank": entry.rank, "name": entry.name, "overall": entry.overall,
+                      "scores": {HEADINGS[d]: scores[d] for d in COLUMNS},
+                      "passed": passed, "runs": runs, "baseline_passed": base_passed,
+                      "baseline_runs": base_runs, "lift": entry.result.lift,
+                      "notes": list(entry.notes)})
+    return {"rows": found, "notes": list(ranking.notes),
+            "recommendation": ranking.recommendation,
+            "tasks_ran": any(e.result.tests for e in entries),
+            "every_run_failed": _every_run_failed(entries)}
 
 
 def _every_run_failed(entries: list[RankedSkill]) -> bool:

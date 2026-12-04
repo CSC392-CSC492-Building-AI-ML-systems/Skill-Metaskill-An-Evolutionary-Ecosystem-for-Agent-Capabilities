@@ -334,7 +334,7 @@ def test_critical_finding_keeps_the_skill_ranked():
 def test_recommendation():
     assert rank([]).recommendation == "No skills to rank."
     assert rank([result("a"), result("b", quality=0.1)]).recommendation.startswith(
-        "Use a: highest overall (0.50) of 2 ranked skill(s).")
+        "Use a: it has the highest overall score (0.50).")
     low = rank([result("a", safety=0.2)]).recommendation
     assert "safety score is low (0.20)" in low
 
@@ -363,7 +363,10 @@ def test_when_every_run_failed_no_skill_is_recommended():
     assert text.startswith("Every task run failed") and "No skill is recommended." in text
     assert "Use " not in text
     one_passed = [task_run(1, True, Variant.BASELINE), task_run(1, False)]
-    assert rank([result("a", tests=one_passed)]).recommendation.startswith("Use a")
+    # Not every run failed, but the skill passes fewer than no skill: none is recommended.
+    assert rank([result("a", tests=one_passed)]).recommendation.startswith(
+        "None of these: a ranks first (0.40), but it passes no more task runs than having no "
+        "skill (0 of 1 task runs, against 1 of 1 with no skill).")
     assert rank([result("a")]).recommendation.startswith("Use a")  # no tasks ran
 
 
@@ -611,3 +614,27 @@ def test_table():
     assert lines[3] == "| - | partial | - | 0.50 | 0.50 | - | 0.50 | 0.50 | 0.50 |"
     assert "Notes:" in lines
     assert lines[-1].startswith("Recommendation: Use good")
+
+
+def test_the_recommendation_counts_the_task_runs():
+    runs = [task_run(1, True), task_run(1, True), task_run(1, False, Variant.BASELINE),
+            task_run(1, True, Variant.BASELINE)]
+    text = rank([result("a", tests=runs, lift=0.5), result("b", quality=0.1)]).recommendation
+    assert text.startswith("Use a: it has the highest overall score (")
+    assert "and it passes 2 of 2 task runs, against 1 of 2 with no skill (+0.50)." in text
+
+
+def test_without_tasks_nothing_is_recommended_until_tasks_run():
+    text = rank([result("a", quality=None, robustness=None, efficiency=None, lift=None),
+                 result("b", quality=None, robustness=None, efficiency=None, lift=None)]
+                ).recommendation
+    assert text == ("None yet: an overall score needs tasks, for Quality, Robustness and "
+                    "Efficiency. Draft some with /metaskill evaluate plan a, b")
+
+
+def test_rows_give_the_ranking_as_data():
+    from metaskill.evaluate.rank import rows
+    data = rows(rank([result("a"), result("b", quality=0.1)]))
+    assert [r["name"] for r in data["rows"]] == ["a", "b"] and data["rows"][0]["rank"] == 1
+    assert data["rows"][0]["scores"]["Config Cleanliness"] == 0.5
+    assert data["recommendation"].startswith("Use a") and data["tasks_ran"] is False

@@ -40,7 +40,7 @@ def handler(session, ask=None):
 
 def generalized(session):
     out = handler(session)("generalize skills/demo")
-    assert "Unresolved: 2" in out  # the internal host and the channel
+    assert "2 left for review" in out  # the internal host and the channel
     return session / "metaskill-output" / "demo-template"
 
 
@@ -62,8 +62,8 @@ def test_without_decisions_it_lists_the_items_without_their_values(session):
 def test_approve_all_generalizes_again_with_every_item_replaced(session):
     generalized(session)
     out = handler(session)("generalize review skills/demo approve all")
-    assert out.startswith("Approved 2, skipped 0; 0 left undecided.")
-    assert "Next: /metaskill personalize" in out and "demo-reviewed" in out
+    assert out.startswith("✓ Reviewed demo: 2 approved, 0 skipped, nothing left to decide")
+    assert "Next\n  /metaskill personalize metaskill-output/demo-reviewed" in out
     folder, left = reviewed(session)
     assert left == []
     text = (folder / "generalized-skill" / "SKILL.md").read_text(encoding="utf-8")
@@ -77,7 +77,7 @@ def test_approve_all_generalizes_again_with_every_item_replaced(session):
 def test_items_can_be_decided_one_by_one(session):
     generalized(session)
     out = handler(session)("generalize review skills/demo approve 1 skip 2")
-    assert out.startswith("Approved 1, skipped 1;")
+    assert out.startswith("✓ Reviewed demo: 1 approved, 1 skipped,")
     folder, _ = reviewed(session)
     text = (folder / "generalized-skill" / "SKILL.md").read_text(encoding="utf-8")
     assert "grafana.northwind.internal" not in text and "#nwr-releases" in text
@@ -85,7 +85,8 @@ def test_items_can_be_decided_one_by_one(session):
 
 def test_a_later_decision_overrides_all(session):
     generalized(session)
-    assert handler(session)("generalize review skills/demo approve all skip 2").startswith("Approved 1, skipped 1;")
+    assert handler(session)("generalize review skills/demo approve all skip 2").startswith(
+        "✓ Reviewed demo: 1 approved, 1 skipped,")
 
 
 def test_a_second_review_does_not_overwrite_the_first(session):
@@ -99,7 +100,8 @@ def test_reviewing_a_reviewed_output_keeps_its_decisions(session):
     generalized(session)
     handler(session)("generalize review skills/demo approve 1")
     out = handler(session)("generalize review skills/demo --from metaskill-output/demo-reviewed approve 1")
-    assert out.startswith("Approved 1, skipped 0; 0 left undecided. Kept the 1 earlier decision(s)")
+    assert out.startswith("✓ Reviewed demo: 1 approved, 0 skipped, nothing left to decide")
+    assert "Kept 1 earlier decision from metaskill-output/demo-reviewed." in out
     folder, left = reviewed(session, "demo-reviewed-2")
     assert left == []  # the first approval was not undone
     text = (folder / "generalized-skill" / "SKILL.md").read_text(encoding="utf-8")
@@ -136,12 +138,12 @@ def test_hermes_asks_about_each_item_when_it_can(session):
         return ["skip", "approve"][len(asked) - 1]
     out = handler(session, ask)("generalize review skills/demo")
     assert len(asked) == 2 and "Item 1 of 2" in asked[0] and "grafana" not in asked[0]
-    assert out.startswith("Approved 1, skipped 1;")
+    assert out.startswith("✓ Reviewed demo: 1 approved, 1 skipped,")
 
 
 @pytest.mark.parametrize("answers, start", [
-    (["rest"], "Approved 2, skipped 0;"),
-    (["approve", "stop"], "Approved 1, skipped 0; 1 left undecided."),
+    (["rest"], "✓ Reviewed demo: 2 approved, 0 skipped, nothing left"),
+    (["approve", "stop"], "✓ Reviewed demo: 1 approved, 0 skipped, 1 left to decide"),
 ])
 def test_asking_can_approve_the_rest_or_stop(session, answers, start):
     generalized(session)
@@ -152,7 +154,7 @@ def test_asking_can_approve_the_rest_or_stop(session, answers, start):
 def test_when_the_first_question_gets_no_answer_it_lists_instead(session):
     generalized(session)
     out = handler(session, lambda q, c: None)("generalize review skills/demo")
-    assert "Left for review in" in out and "approve 1,3 skip 2" in out
+    assert out.startswith("2 items left for review in demo-template") and "approve 1 skip 2" in out
 
 
 @pytest.mark.parametrize("words, why", [
@@ -175,7 +177,7 @@ def test_review_before_generalize_says_what_to_run(session):
 def test_from_names_another_generalize_output(session):
     handler(session)("generalize skills/demo --output elsewhere/template")
     out = handler(session)("generalize review skills/demo --from elsewhere/template approve all")
-    assert out.startswith("Approved 2,") and (session / "elsewhere" / "demo-reviewed").is_dir()
+    assert out.startswith("✓ Reviewed demo: 2 approved,") and (session / "elsewhere" / "demo-reviewed").is_dir()
 
 
 def test_a_skill_with_nothing_to_review(session):
@@ -199,8 +201,8 @@ def test_personalize_without_config_writes_one_to_fill_in(session):
     written = session / "demo-config.json"
     fields = json.loads(written.read_text(encoding="utf-8"))
     assert fields and set(fields.values()) == {""}
-    assert out.startswith(f"Wrote demo-config.json, with {len(fields)} field(s) to fill in:")
-    assert all(f"  {key}: " in out for key in fields)
+    assert out.startswith(f"✓ Wrote demo-config.json: {len(fields)} fields to fill in")
+    assert all(f"\n  {key} " in out for key in fields)
     assert out.endswith("/metaskill personalize metaskill-output/demo-reviewed --config demo-config.json")
 
 
@@ -258,7 +260,7 @@ def test_an_existing_config_is_never_overwritten(session):
 def test_the_generalized_skill_folder_works_too(session):
     generalized(session)
     out = handler(session)("personalize metaskill-output/demo-template/generalized-skill")
-    assert out.startswith("Wrote demo-config.json") and "demo-template --config" in out
+    assert out.startswith("✓ Wrote demo-config.json") and "demo-template --config" in out
 
 
 def test_personalize_of_something_not_generalized_says_so(session):

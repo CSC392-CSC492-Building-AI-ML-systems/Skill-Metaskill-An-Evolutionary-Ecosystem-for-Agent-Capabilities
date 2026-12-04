@@ -16,8 +16,10 @@ import json
 import os
 import re
 import tempfile
+import textwrap
 import time
 import unicodedata
+from datetime import datetime
 from pathlib import PurePath
 
 DEFAULT_OUTPUT_DIR = "metaskill-output"
@@ -273,24 +275,35 @@ def _grouped(paths):
 
 
 def _list_skills(text, cwd):
-    """`/metaskill skills [text]`: where paths start, and the skills under that folder and
-    installed in Hermes whose path or name contains text."""
+    """`/metaskill skills [text]`: the skills under the session folder and installed in
+    Hermes whose path or name contains text."""
     wanted = text.strip().casefold()
     local, stopped = _local_skills(cwd)
     local = [path for path in local if wanted in path.casefold()]
     installed = sorted(relative for _, relative, names in _installed_skills()
                        if wanted in relative.casefold() or any(wanted in n for n in names))
-    lines = [_where(cwd)]
+    total = len(local) + len(installed)
+    if not total:
+        head = f'No skills match "{text.strip()}".' if wanted else "No skills found."
+        return _reply(head, _where(cwd))
+    head = (f'{_count(total, "skill")} match "{text.strip()}"' if wanted
+            else _count(total, "skill"))
+    sections = []
     if local:
-        lines += [f"Skills under this folder ({len(local)}):", *_grouped(local)]
-    if stopped:
-        lines.append(f"  (only the first {_SEARCH_LIMIT} folders were searched)")
+        listed = [f"  {p}" for p in local] if len(local) <= _LISTED_ONE_BY_ONE else _grouped(local)
+        if stopped:
+            listed.append(f"  (only the first {_SEARCH_LIMIT} folders were searched)")
+        sections.append("\n".join(["Under this folder", *listed]))
     if installed:
-        lines += [f"Installed skills ({len(installed)}):", *_grouped(installed)]
-    if not local and not installed:
-        lines.append(f"No skills match {text.strip()}." if wanted else "No skills found.")
-    lines.append("Run one with /metaskill evaluate <name, category/name or path>.")
-    return "\n".join(lines)
+        listed = ([f"  {p}" for p in installed] if len(installed) <= _LISTED_ONE_BY_ONE
+                  else _grouped(installed))
+        sections.append("\n".join(["Installed in Hermes", *listed]))
+    example = min(local or installed, key=len)
+    return _reply(head, *sections,
+                  f"Use a name or a path: /metaskill evaluate {_arg(None, example)}")
+
+
+_LISTED_ONE_BY_ONE = 12  # more than this are listed by folder
 
 
 def run(operation, skill_path, config_path=None, output_path=None, ctx=None, tasks_path=None,
@@ -624,7 +637,7 @@ def _review(rest, ctx, cwd, where):
         return (f"No generalize output at {folder}. Run /metaskill generalize {skill} first, "
                 f"or name its output with --from.")
     if not items:
-        return f"Nothing in {folder} is left for review."
+        return f"Nothing in {_short(cwd, folder)} is left for review."
     listed = [f"  {n}. {_printable(str(r.get('file', '')))}:{r.get('line', '?')}  "
               f"{_printable(str(r.get('category', '')))} ({_printable(str(r.get('rule', '')))})"
               for n, r in enumerate(items, 1)]
@@ -635,11 +648,7 @@ def _review(rest, ctx, cwd, where):
     else:
         decided = _asked_decisions(items, listed, ctx)
         if decided is None:  # nothing can ask here: list them and how to decide
-            return "\n".join([f"Left for review in {folder}:", *listed,
-                              "Look at each line in the skill, then decide, for example:",
-                              f"  /metaskill generalize review {skill} approve all",
-                              f"  /metaskill generalize review {skill} approve 1,3 skip 2",
-                              "approve replaces the value with a placeholder; skip keeps it."])
+            return _review_list(items, skill, source, folder, cwd)
         if not decided:
             return "Nothing decided; nothing changed."
     new = {items[n - 1]["id"]: verb for n, verb in decided.items()}
@@ -666,21 +675,53 @@ def _review(rest, ctx, cwd, where):
         if os.path.exists(decisions_path):
             os.remove(decisions_path)
     approved = sum(v == "approve" for v in new.values())
-    head = (f"Approved {approved}, skipped {len(new) - approved}; "
-            f"{len(items) - len(new)} left undecided.")
-    if earlier:
-        head += f" Kept the {len(earlier)} earlier decision(s) in {_shown_path(cwd, folder)}."
-    if result["status"] != "error" and os.path.isfile(saved):
-        head += f" Decisions saved in {_shown_path(cwd, saved)}."
-    text = f"{head}\n{_summary(result, paths)}"
+    undecided = len(items) - len(new)
     if result["status"] == "error":
+        text = _summary(result, paths, cwd=cwd)
         if "decisions file" in str(result.get("error", "")):
-            text += (f"\nThe skill may have changed since {_shown_path(cwd, folder)} was made: "
+            text += (f"\nThe skill may have changed since {_short(cwd, folder)} was made: "
                      f"run /metaskill generalize {skill} again, then review its output.")
-    else:
-        text += (f"\nNext: /metaskill personalize {_arg(cwd, output)} "
-                 "(it writes a config to fill in)")
-    return text
+        return text
+    left = f"{undecided} left to decide" if undecided else "nothing left to decide"
+    head = (f"✓ Reviewed {_skill_name(skill_path)}: {approved} approved, "
+            f"{len(new) - approved} skipped, {left}")
+    where = [_label("Saved to", _short(cwd, output) + "/", 11)]
+    if os.path.isfile(saved):
+        where.append(_label("Decisions", _short(cwd, saved), 11))
+    notes = []
+    if earlier:
+        notes.append(f"Kept {_count(len(earlier), 'earlier decision')} from "
+                     f"{_short(cwd, folder)}.")
+    notes += [_warning_note(w, cwd) for w in result.get("warnings", [])
+              if "findings left for review are unchanged" not in str(w)]
+    after = (_next(f"/metaskill generalize review {skill} --from {_arg(cwd, output)}")
+             if undecided else _next(f"/metaskill personalize {_arg(cwd, output)}"))
+    return _reply(head, "\n".join(where), _notes(notes), after)
+
+
+def _review_list(items, skill, source, folder, cwd):
+    """The items left for review, without their values, and how to decide them."""
+    width = max(len(_where_in(r)) for r in items)
+    kinds = [_kind(r) for r in items]
+    kind_width = max(len(k) for k in kinds)
+    lines = []
+    for n, (r, kind) in enumerate(zip(items, kinds), 1):
+        key = re.sub(r"[^A-Za-z0-9_]", "", str(r.get("category", "")))
+        becomes = f"   → would become {{{{config.{key}}}}}" if key else ""
+        lines.append(f"  {n}. {_where_in(r):<{width}}   {kind:<{kind_width}}{becomes}".rstrip())
+    base = f"/metaskill generalize review {skill}" + (f" --from {_arg(cwd, source)}"
+                                                       if source else "")
+    examples = [f"{base} approve all"]
+    if len(items) == 2:
+        examples.append(f"{base} approve 1 skip 2")
+    elif len(items) > 2:
+        examples.append(f"{base} approve 1,3 skip 2")
+    head = (f"{_count(len(items), 'item')} left for review in "
+            f"{os.path.basename(os.path.normpath(folder))}")
+    how = "\n".join(["approve replaces the value with the placeholder; skip keeps it as it is.",
+                     "Look at those lines in the skill, then decide:",
+                     *(f"  {e}" for e in examples)])
+    return _reply(head, "\n".join(lines), how)
 
 
 def _starter_config(template, cwd):
@@ -716,10 +757,12 @@ def _starter_config(template, cwd):
         except (OSError, ValueError, TypeError):
             missing = []
         if missing:  # e.g. more items were approved since it was written
-            return (f"{shown} already exists, but this template also needs: "
-                    f"{', '.join(_printable(str(k)) for k in missing)}. Add each with your "
-                    f"value (or delete {shown} to get a new one), then run:\n  {run_next}")
-        return f"{shown} already exists: fill it in, then run:\n  {run_next}"
+            return _reply(
+                f"{shown} already exists, but this template also needs: "
+                f"{', '.join(_printable(str(k)) for k in missing)}",
+                f"Add each with your value (or delete {shown} to get a new one), then:\n"
+                f"  {run_next}")
+        return _reply(f"{shown} already exists.", f"Fill it in, then:\n  {run_next}")
     if not fields:
         return f"{_shown_path(cwd, folder)} has no placeholders: there is nothing to personalize."
     try:
@@ -730,15 +773,20 @@ def _starter_config(template, cwd):
             f.write("\n")
     except OSError as exc:
         return f"metaskill personalize: could not write {shown} ({type(exc).__name__})"
-    lines = [f"Wrote {shown}, with {len(fields)} field(s) to fill in:"]
+    width = max(len(_printable(str(key))) for key in fields)
+    lines = []
     for key in fields:
         info = described.get(key) if isinstance(described, dict) else None
         info = info if isinstance(info, dict) else {}
-        note = _printable(str(info.get("description", "")))
-        secret = " (secret: kept out of every report)" if info.get("sensitive") else ""
-        lines.append(f"  {_printable(str(key))}: {note}{secret}")
-    lines += ["Put your value between each pair of quotes, then run:", f"  {run_next}"]
-    return "\n".join(lines)
+        if info.get("sensitive"):
+            what = "a secret (kept out of every report)"
+        else:
+            what = _printable(str(info.get("description", ""))).rstrip(".")
+            what = what[:1].lower() + what[1:]
+        lines.append(f"  {_printable(str(key)):<{width}}   {what}".rstrip())
+    return _reply(f"✓ Wrote {shown}: {_count(len(fields), 'field')} to fill in",
+                  "\n".join(lines),
+                  f"Put each value between its quotes, then:\n  {run_next}")
 
 
 def _typed_decisions(words, count):
@@ -834,8 +882,23 @@ def _draft_plan(request, ctx, cwd, where):
         shown = plans.summary(plan)
     except plans.PlanError as e:
         return f"metaskill evaluate plan failed: {e}"
-    return (f"{_scanned(paths)}\nDrafted by a model and not approved yet: check every task and "
-            f"command.\n\n{shown}\nThen: /metaskill evaluate approve {_called(plan)}")
+    tasks = plans.task_count(plan)
+    head = (f"✓ Drafted plan {_plan_label(plan)}: {_count(tasks, 'task')} for "
+            f"{_count(len(paths), 'skill')}, not approved yet\n"
+            "  A model wrote these tasks. Check each one before you approve it.")
+    return _reply(head, _tidy(shown, cwd), _next(f"/metaskill evaluate approve {_called(plan)}"))
+
+
+def _plan_label(plan):
+    """`actions (plan-41c90f)` for a named plan, else its ID."""
+    called = _called(plan)
+    return f"{called} ({plan.id})" if called != plan.id else plan.id
+
+
+def _run_next(plan, operation):
+    called = _called(plan)
+    return _next(f"/metaskill {operation} {called} --preview   see what it would run",
+                 f"/metaskill {operation} {called}")
 
 
 def _called(plan):
@@ -859,7 +922,7 @@ def _approve(request):
     except plans.PlanError as e:
         return f"metaskill evaluate approve failed: {e}"
     operation = "evaluate rank" if len(plan.data["skills"]) > 1 else "evaluate"
-    return (f"Approved {plan.id}. Run it with: /metaskill {operation} {_called(plan)}")
+    return _reply(f"✓ Approved plan {_plan_label(plan)}", _run_next(plan, operation))
 
 
 def _view_plan(request):
@@ -879,32 +942,43 @@ def _view_plan(request):
         return f"metaskill evaluate view failed: {e}"
     operation = "evaluate rank" if len(plan.data["skills"]) > 1 else "evaluate"
     called = _called(plan)
+    label = _plan_label(plan)
     if plan.status != plans.APPROVED:
-        state = (f"A draft, not approved yet. Check every task and command, then: "
-                 f"/metaskill evaluate approve {called}")
-    else:
-        try:
-            _, warnings = plans.ready(plan.id, operation)
-            state = "\n".join([f"Approved. Run it with: /metaskill {operation} {called}",
-                               *(f"Warning: {w}" for w in warnings)])
-        except plans.PlanError as e:  # edited since approval, or a skill is gone
-            state = f"Approved, but it cannot run now: {e}"
-    return f"{shown}\n\n{state}"
+        return _reply(f"Plan {label}: a draft, not approved yet. Check every task and command.",
+                      shown, _next(f"/metaskill evaluate approve {called}"))
+    try:
+        _, warnings = plans.ready(plan.id, operation)
+    except plans.PlanError as e:  # edited since approval, or a skill is gone
+        return _reply(f"✗ Plan {label}: approved, but it cannot run now: {e}", shown)
+    return _reply(f"Plan {label}: approved, ready to run", shown, _notes(warnings),
+                  _run_next(plan, operation))
 
 
 def _list_plans():
     plans = _plans_module()
     found = plans.all_plans()
+    folder = _label("Folder", _short(None, str(plans.plans_root())))
     if not found:
-        return ("No evaluation plans. Make one with: /metaskill evaluate plan <skill>, <skill>\n"
-                f"Folder: {plans.plans_root()}")
-    lines = [f"Evaluation plans in {plans.plans_root()}:"]
+        return _reply("No evaluation plans yet.", folder,
+                      _next("/metaskill evaluate plan <skill>, <skill>"))
+    rows = []
     for plan in found:
-        label = f" \"{plan.data['label']}\"" if plan.data.get("label") else ""
-        lines.append(f"  {plan.id}{label}  {plan.status}  {plan.data.get('created', '')}  "
-                     f"{', '.join(s['name'] for s in plan.data['skills'])}")
-    lines.append("See one again with: /metaskill evaluate view <plan>")
-    return "\n".join(lines)
+        name = plan.data.get("label") if isinstance(plan.data.get("label"), str) else ""
+        rows.append([_printable(name) or "-", plan.id, plan.status,
+                     _when(plan.data.get("created", "")),
+                     ", ".join(_printable(str(s["name"])) for s in plan.data["skills"])])
+    return _reply(_count(len(found), "evaluation plan"),
+                  _grid(["Name", "ID", "State", "Created", "Skills"], rows), folder,
+                  _next("/metaskill evaluate view <name or ID>"))
+
+
+def _when(created):
+    """`Dec 3, 04:50` in local time, from an ISO time; as it is when it is not one."""
+    try:
+        moment = datetime.fromisoformat(str(created)).astimezone()
+    except ValueError:
+        return _printable(str(created))
+    return f"{moment:%b} {moment.day}, {moment:%H:%M}"
 
 
 def _plan_request(rest, cwd):
@@ -945,9 +1019,11 @@ def _run_plan(operation, reference, plan_id, extra, ctx, cwd, preview=False):
                  ctx=ctx, tasks_path=str(plan.folder / "tasks.json"), plan_id=plan.id,
                  settings_mode="override" if override else "plan", preview=preview)
     result["warnings"] = [*warnings, *result.get("warnings", [])]
-    heading = (f"Plan {plan.id}, with your settings instead of the plan's (--override)"
-               if override else f"Plan {plan.id}")
-    return f"{heading}\n{_summary(result, paths)}"
+    typed = f"{_typed(operation)} {reference} {extra}".strip()
+    called = _called(plan)
+    if override:
+        called += ", with your settings instead of the plan's (--override)"
+    return _summary(result, paths, cwd=cwd, typed=typed, plan=called)
 
 
 _PLAN_CONFIG = re.compile(r"--config\s+(\"[^\"]*\"|'[^']*'|\S+)")
@@ -1038,30 +1114,267 @@ def _saved(artifacts):
             for folder, names in _by_folder(artifacts).items()]
 
 
-def _summary(result, paths=()):
-    """A response as text for the user. Like the response, it holds no detected values.
-    paths are the skills that ran."""
-    if result["status"] == "error":
-        lines = [f"metaskill {_typed(result['operation'])} failed: {result['error']}"]
-    elif result.get("preview"):
-        lines = ["Preview: nothing was run.", *map(_printable, result["preview"])]
-    else:
-        lines = [_scanned(paths)] if paths else []
-        lines.append(_plain(result["table"]) if result.get("table")
-                     else result.get("message") or f"metaskill {_typed(result['operation'])} finished.")
-    lines += [f"Warning: {warning}" for warning in result.get("warnings", [])]
+# --- Replies: what the user reads ------------------------------------------------------
+#
+# Each reply starts with a headline saying what happened (✓ done, ✗ failed, no mark for a
+# list or a preview), then the results, then where they were saved, then notes, then the
+# exact command to type next. Paths are relative to the session folder, or start with ~.
+# The agent gets the tool's JSON instead, so nothing here is written for it.
+
+_SHORT_HEADINGS = {"Config Cleanliness": "Config"}
+_SECRET_FILES = "files holding a sensitive value were made readable by you only: "
+
+
+def _short(cwd, path):
+    """A path to print: relative to the session folder when inside it, else from ~."""
+    shown = _shown_path(cwd, path)
+    home = PurePath(os.path.expanduser("~")).as_posix()
+    if shown == home or shown.startswith(home + "/"):
+        return "~" + shown[len(home):]
+    return shown
+
+
+def _tidy(text, cwd):
+    """text with the session folder and the home folder taken out of the paths in it."""
+    text = _printable(str(text))
+    if cwd:
+        text = text.replace(PurePath(cwd).as_posix().rstrip("/") + "/", "")
+    home = PurePath(os.path.expanduser("~")).as_posix()
+    return text.replace(home + "/", "~/")
+
+
+def _count(number, word):
+    return f"{number} {word}" + ("" if number == 1 else "s")
+
+
+def _grid(head, rows):
+    """A plain-text table: columns lined up, with a rule of dashes under the heading."""
+    widths = [max(len(str(row[i])) for row in [head, *rows]) for i in range(len(head))]
+    lines = []
+    for row in [head, ["-" * w for w in widths], *rows]:
+        lines.append("  ".join(str(c).ljust(w) for c, w in zip(row, widths)).rstrip())
+    return "\n".join(lines)
+
+
+def _label(label, text, width=10):
+    """`Label     text`, with further lines of the text lined up under its first."""
+    first, *rest = str(text).split("\n")
+    return "\n".join([f"{label:<{width}}{first}".rstrip(), *(" " * width + r for r in rest)])
+
+
+def _wrapped(label, text, width=16, total=100):
+    return _label(label, "\n".join(textwrap.wrap(text, total - width)) or "", width)
+
+
+def _section(title, items, bullet="  "):
+    items = [i for i in dict.fromkeys(items) if i]
+    return "\n".join([title, *(f"{bullet}{i}" for i in items)]) if items else ""
+
+
+def _notes(items):
+    return _section("Notes", items, "  • ")
+
+
+def _next(*commands):
+    return _section("Next", commands)
+
+
+def _reply(headline, *sections):
+    """The headline, then each section that has text, a blank line between them."""
+    return "\n\n".join([headline, *(s for s in sections if s)])
+
+
+def _took(result):
+    seconds = result.get("elapsed_seconds")
+    return f"Took {_duration(seconds)}" if isinstance(seconds, (int, float)) else ""
+
+
+def _missing_lines(result):
+    lines = []
     for missing in result.get("dependencies", []):
         how = missing["install_command"] or missing["install_url"] or missing.get("reason")
         # Installed but not usable (Docker not started): installing it again would not help.
         label = "Not running or not reachable" if missing.get("installed") else "Not installed"
-        lines.append(f"{label}: {missing['package']}" + (f" ({how})" if how else ""))
-    if result.get("unresolved"):
-        lines.append(f"Unresolved: {len(result['unresolved'])}")
-    lines += result.get("hints", [])
-    lines += _saved(result.get("artifacts", []))
-    if not result.get("preview") and isinstance(result.get("elapsed_seconds"), (int, float)):
-        lines.append(f"Took {_duration(result['elapsed_seconds'])}.")
-    return "\n".join(lines)
+        lines.append(f"  {label}: {missing['package']}" + (f" ({how})" if how else ""))
+    return lines
+
+
+def _warning_note(warning, cwd):
+    warning = str(warning)
+    if warning.startswith(_SECRET_FILES):
+        files = warning[len(_SECRET_FILES):]
+        one = "," not in files
+        return _tidy(f"{files} {'holds' if one else 'hold'} a secret, so only you can read "
+                     f"{'it' if one else 'them'}.", cwd)
+    return _tidy(warning, cwd)
+
+
+def _summary(result, paths=(), cwd=None, typed=None, skill=None, plan=None):
+    """A response as text for the user. Like the response, it holds no detected values.
+    paths are the skills that ran; typed is the command as typed, without /metaskill and
+    --preview; skill is the skill as typed; plan is the plan's name or ID."""
+    if result["status"] == "error":
+        return _failed_reply(result, cwd)
+    if result.get("preview"):
+        return _preview_reply(result, cwd, typed)
+    if isinstance(result.get("ranking"), dict) and result["ranking"].get("rows"):
+        return _evaluate_reply(result, cwd, plan)
+    if result.get("operation") == "generalize":
+        return _generalize_reply(result, paths, cwd, skill)
+    if result.get("operation") == "personalize":
+        return _personalize_reply(result, paths, cwd)
+    head = (_plain(result["table"]) if result.get("table")
+            else result.get("message") or f"metaskill {_typed(result['operation'])} finished.")
+    head = "\n".join([f"✓ {head}" if "\n" not in head else head, *_missing_lines(result)])
+    saved = "\n".join([*(_tidy(line, cwd) for line in _saved(result.get("artifacts", []))),
+                       _took(result)]).strip()
+    return _reply(head, saved,
+                  _notes([*(_warning_note(w, cwd) for w in result.get("warnings", [])),
+                          *result.get("hints", [])]))
+
+
+def _failed_reply(result, cwd):
+    error = _tidy(result.get("error", ""), cwd)
+    warnings = [_warning_note(w, cwd) for w in result.get("warnings", [])]
+    if error == "no skill could be evaluated":
+        found = [re.match(r"(.+) could not be evaluated: (\S+)$", w) for w in warnings]
+        if found and all(found):
+            return "\n".join(f"✗ Could not evaluate {m[1].rstrip('/').rpartition('/')[2]} "
+                             f"({m[2]})" for m in found)
+    head = "\n".join([f"✗ metaskill {_typed(result.get('operation', ''))} failed: {error}",
+                      *_missing_lines(result)])
+    return _reply(head, _notes(warnings), _took(result))
+
+
+def _preview_reply(result, cwd, typed):
+    head = f"Preview of {typed}: nothing was run" if typed else "Preview: nothing was run"
+    return _reply(head, "\n".join(_tidy(line, cwd) for line in result["preview"]),
+                  _notes([_warning_note(w, cwd) for w in result.get("warnings", [])]),
+                  _next(f"/metaskill {typed}") if typed else "")
+
+
+def _score(value):
+    return "-" if value is None else f"{value:.2f}"
+
+
+def _evaluate_reply(result, cwd, plan):
+    data = result["ranking"]
+    rows, tasks_ran = data["rows"], data.get("tasks_ran")
+    columns = [h for h in rows[0]["scores"] if any(r["scores"][h] is not None for r in rows)]
+    headings = [_SHORT_HEADINGS.get(h, h) for h in columns]
+    names = ", ".join(r["name"] for r in rows)
+    of_plan = f" (plan {plan})" if plan else ""
+    single = len(rows) == 1
+    first = rows[0]
+    if single:
+        what = f"Evaluated {first['name']}{of_plan}"
+        if first["overall"] is not None:
+            head = f"✓ {what}: {first['overall']:.2f} overall"
+        elif not tasks_ran:
+            head = f"✓ {what} without tasks: no overall score without tasks"
+        else:
+            head = f"✓ {what}: no overall score, as a dimension has none"
+        table = _grid(headings, [[_score(first["scores"][h]) for h in columns]])
+    else:
+        ranked = any(r["rank"] is not None for r in rows)
+        what = f"Ranked {len(rows)} skills{of_plan}" if ranked else (
+            f"Scored {len(rows)} skills{of_plan}" + ("" if tasks_ran else " without tasks"))
+        head = f"✓ {what}" + ("" if ranked or tasks_ran else ": no ranking without tasks")
+        if ranked:
+            table = _grid(["Rank", "Skill", "Overall", *headings],
+                          [["-" if r["rank"] is None else r["rank"], r["name"],
+                            _score(r["overall"]), *(_score(r["scores"][h]) for h in columns)]
+                           for r in rows])
+        else:
+            table = _grid(["Skill", *headings],
+                          [[r["name"], *(_score(r["scores"][h]) for h in columns)] for r in rows])
+    if data.get("every_run_failed"):
+        head = (f"✗ {what}, but no task run passed, with "
+                f"{'the skill' if single else 'any skill'} or without one")
+    head = "\n".join([head, *_missing_lines(result)])
+    after = ""
+    if single and tasks_ran and first["lift"] is not None:
+        after = _label("Lift", f"passes {first['passed']} of {first['runs']} task runs; with "
+                               f"no skill, {first['baseline_passed']} of "
+                               f"{first['baseline_runs']} ({first['lift']:+.2f})")
+    elif single and not tasks_ran:
+        after = _label("Not scored", "Quality, Robustness and Efficiency need tasks.\n"
+                                     f"Draft some with /metaskill evaluate plan {names}", 12)
+    elif not single and data.get("recommendation"):
+        after = _wrapped("Recommendation", _printable(data["recommendation"]))
+    report = next((a for a in result.get("artifacts", []) if str(a).endswith(".md")), None)
+    saved = "\n".join(filter(None, [report and _label("Report", _short(cwd, report)),
+                                    _took(result)]))
+    notes = [*data.get("notes", []),
+             *(n if single else f"{r['name']}: {n}" for r in rows for n in r.get("notes", [])),
+             *(_warning_note(w, cwd) for w in result.get("warnings", [])),
+             *result.get("hints", [])]
+    if not tasks_ran:  # the headline already says why nothing is ranked
+        notes = [n for n in notes if not n.startswith(("Not ranked:", "No skill is ranked:"))
+                 and not (": Not ranked:" in n)]
+    return _reply(head, table, after, saved, _notes([_tidy(n, cwd) for n in notes]))
+
+
+def _kind(row):
+    """What a finding is, in words: `an internal host` for the rule internal_host."""
+    words = _printable(str(row.get("rule") or row.get("category") or "value")).replace("_", " ")
+    return f"{'an' if words[:1].lower() in 'aeiou' else 'a'} {words}"
+
+
+def _where_in(row):
+    return f"{_printable(str(row.get('file', '')))}:{row.get('line', '?')}"
+
+
+def _skill_arg(cwd, skill, paths):
+    return skill if skill else (_arg(cwd, paths[0]) if paths else "<skill>")
+
+
+def _generalize_reply(result, paths, cwd, skill):
+    name = os.path.basename(os.path.normpath(paths[0])) if paths else "the skill"
+    left = [r for r in result.get("unresolved", []) if isinstance(r, dict)]
+    replaced = result.get("counts", {}).get("replacements", 0)
+    other = [w for w in result.get("warnings", [])
+             if "findings left for review are unchanged" not in str(w)]
+    status = f"{len(left)} left for review" if left else "nothing left for review"
+    mark = "⚠" if result.get("status") == "partial" and other else "✓"
+    head = f"{mark} Generalized {name}: {_count(replaced, 'value')} replaced, {status}"
+    review = ""
+    if left:
+        width = max(len(_where_in(r)) for r in left)
+        review = "\n".join(["Left for review (still unchanged in the template)",
+                            *(f"  {n}. {_where_in(r):<{width}}   {_kind(r)}"
+                              for n, r in enumerate(left, 1))])
+    output = os.path.dirname(str(result["artifacts"][0])) if result.get("artifacts") else None
+    saved = _label("Saved to", _short(cwd, output) + "/") if output else ""
+    after = ""
+    if output and left:
+        default = os.path.join(cwd or os.getcwd(), default_output_path("generalize", paths[0]))
+        same = os.path.normpath(default) == os.path.normpath(output)
+        after = _next(f"/metaskill generalize review {_skill_arg(cwd, skill, paths)}"
+                      + ("" if same else f" --from {_arg(cwd, output)}"))
+    elif output:
+        after = _next(f"/metaskill personalize {_arg(cwd, output)}")
+    # result["note"] (an add-on to suggest) is written for the agent, which decides when to
+    # mention it, so it is not shown here.
+    notes = [_warning_note(w, cwd) for w in other]
+    return _reply(head, review, saved, _notes(notes), after)
+
+
+def _personalize_reply(result, paths, cwd):
+    template = os.path.basename(os.path.normpath(paths[0])) if paths else "skill"
+    if template == "generalized-skill" and paths:
+        template = os.path.basename(os.path.dirname(os.path.normpath(paths[0])))
+    name = re.sub(r"-(template|reviewed(-\d+)?)$", "", template) or "the skill"
+    filled = result.get("counts", {}).get("placeholders_resolved", 0)
+    head = f"✓ Personalized {name}: {_count(filled, 'field')} filled in"
+    unfilled = _section("Not filled in (left as placeholders)",
+                        [_printable(str(u)) for u in result.get("unresolved", [])])
+    skill_dir = next((a for a in result.get("artifacts", [])
+                      if os.path.basename(str(a)) == "personalized-skill"), None)
+    saved = _label("Saved to", _short(cwd, skill_dir) + "/") if skill_dir else ""
+    return _reply(head, unfilled, saved,
+                  _notes([_warning_note(w, cwd) for w in result.get("warnings", [])]))
+
 
 
 def _one_word(word, where):
@@ -1099,10 +1412,9 @@ def _stop_evaluations():
         module = f"{__package__}.{module}"
     stopped = importlib.import_module(module).stop_all()
     if not stopped:
-        return "No metaskill evaluation is running."
-    return (f"Stopping {stopped} running evaluation(s): no new task session starts, their "
-            "containers are removed and their Hermes sessions stopped. The command that started "
-            "each one returns once it has stopped, with no report.")
+        return "Nothing to stop: no evaluation is running."
+    return (f"✓ Stopping {_count(stopped, 'evaluation')}: no new runs start, and the ones under "
+            "way end now.\n  Each ends without a report.")
 
 
 def make_command_handler(ctx):
@@ -1221,7 +1533,8 @@ def make_command_handler(ctx):
                 result = run(operation, target, config_path=config_path, output_path=output_path,
                              ctx=ctx, tasks_path=tasks_path, preview=preview,
                              decisions_path=decisions_path)
-                return _summary(result, paths)
+                typed = f"{_typed(operation)} {request.partition(' ')[2]}".strip()
+                return _summary(result, paths, cwd=cwd, typed=typed, skill=skills)
             # A preview is free; the agent, asked instead, could start paid task runs.
             if preview_meant:
                 return _PREVIEW_USAGE

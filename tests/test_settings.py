@@ -2,6 +2,7 @@
 docs/evaluate/settings.md). conftest.py gives every test its own, empty saved file."""
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,14 @@ from test_plans import command, root, saved, skills  # noqa: F401  (fixtures)
 @pytest.fixture
 def saved_file(_own_saved_settings):
     return _own_saved_settings
+
+
+def shows(text, name, value, default=None):
+    """Whether settings.show() lists name at value: changed (*, with its default) or not."""
+    if default is None:
+        return re.search(rf"^  {name} +{re.escape(value)}  ", text, re.M) is not None
+    return re.search(rf"^\* {name} +{re.escape(value)}  .*\(default: {re.escape(default)}\)$",
+                     text, re.M) is not None
 
 
 def handler(**ctx):
@@ -54,10 +63,10 @@ def test_the_ticket_lists_the_settings_and_leaves_out_weights_and_tasks():
 
 def test_show_lists_every_setting_with_its_default_and_the_file(saved_file):
     text = settings.show()
-    assert "runs_per_task: 3 (default)" in text and "agent_timeout: 600 s (default)" in text
-    assert "agent_model: Hermes' own (default)" in text
-    assert text.index("Common:") < text.index("Advanced:") < text.index("sandbox_disk")
-    assert f"Saved in {saved_file} (nothing saved yet)" in text
+    assert shows(text, "runs_per_task", "3") and shows(text, "agent_timeout", "600 s")
+    assert shows(text, "agent_model", "Hermes' own")
+    assert text.index("\nCommon\n") < text.index("\nAdvanced\n") < text.index("sandbox_disk")
+    assert f"Saved in  {saved_file} (nothing saved yet)" in text
 
 
 def test_set_validates_saves_and_shows_the_change(saved_file):
@@ -66,7 +75,7 @@ def test_set_validates_saves_and_shows_the_change(saved_file):
     assert settings.set_value("agent_timeout", "300s") == ("600 s", "300 s")
     assert json.loads(saved_file.read_text()) == {
         "agent_timeout": 300, "prewarm_agents": False, "runs_per_task": 5}
-    assert "runs_per_task: 5 (saved; default 3)" in settings.show()
+    assert shows(settings.show(), "runs_per_task", "5", default="3")
 
 
 @pytest.mark.parametrize("name, value, why", [
@@ -105,14 +114,14 @@ def test_each_cap_itself_is_allowed(saved_file, name, value):
 def test_setting_the_default_saves_nothing(saved_file):
     assert settings.set_value("runs_per_task", "3") == ("3", "3")
     assert not saved_file.exists()  # nothing written for a default
-    assert "runs_per_task: 3 (default)" in settings.show()
+    assert shows(settings.show(), "runs_per_task", "3")
     settings.set_value("runs_per_task", "5")
     settings.set_value("agent_timeout", "300")
     # Back to the default: removed from the file, as reset would; the others stay.
     assert settings.set_value("runs_per_task", "3") == ("5", "3")
     assert settings.set_value("agent_timeout", "600s") == ("300 s", "600 s")
     assert json.loads(saved_file.read_text()) == {}
-    assert "runs_per_task: 3 (default)" in settings.show()
+    assert shows(settings.show(), "runs_per_task", "3")
     assert handler()("evaluate settings set runs_per_task 3") == "runs_per_task is already 3."
 
 
@@ -269,7 +278,7 @@ def test_two_bad_saved_values_can_each_be_fixed_with_set(saved_file):
         settings.set_value("runs_per_task", "5")
     assert settings.set_value("judge_retries", "2") == ("50", "2")  # now the file is fine
     assert json.loads(saved_file.read_text()) == {"judge_retries": 2, "runs_per_task": 5}
-    assert "runs_per_task: 5 (saved; default 3)" in settings.show()
+    assert shows(settings.show(), "runs_per_task", "5", default="3")
 
 
 def test_reset_all_keeps_keys_that_are_not_settings(saved_file):
@@ -435,7 +444,7 @@ def test_the_command_opens_the_menu_where_hermes_can_ask(saved_file):
 @pytest.mark.parametrize("ctx", [{}, {"ask_choice": Asker()}])
 def test_without_a_prompt_the_command_prints_the_settings_and_the_usage(ctx):
     out = handler(**ctx)("evaluate settings")
-    assert "runs_per_task: 3 (default)" in out and out.endswith(settings.USAGE)
+    assert shows(out, "runs_per_task", "3") and out.endswith(settings.USAGE)
 
 
 @pytest.mark.parametrize("request_", ["evaluate settings set", "evaluate settings set runs_per_task",
@@ -456,7 +465,7 @@ def test_set_show_and_reset_through_the_command(saved_file):
     run = handler()
     assert run("evaluate settings set runs_per_task 4").startswith("runs_per_task: 3 → 4.")
     assert run("evaluate settings set runs_per_task 4") == "runs_per_task is already 4."
-    assert "runs_per_task: 4 (saved; default 3)" in run("evaluate settings show")
+    assert shows(run("evaluate settings show"), "runs_per_task", "4", default="3")
     assert run("evaluate settings set run_per_task 4").startswith("metaskill evaluate settings: there is no")
     assert run("evaluate settings reset runs_per_task") == "runs_per_task is back to its default."
     assert run("evaluate settings reset") == "Nothing was saved: every setting is already its default."
@@ -476,7 +485,7 @@ def test_the_usage_lists_settings():
 def test_the_tool_reads_the_settings_but_cannot_change_them(saved_file):
     settings.set_value("runs_per_task", "5")
     reply = json.loads(tools.metaskill({"operation": "settings"}))
-    assert reply["success"] and "runs_per_task: 5 (saved" in reply["settings"]
+    assert reply["success"] and shows(reply["settings"], "runs_per_task", "5", default="3")
     changed = json.loads(tools.metaskill({"operation": "settings", "skill_path": "set x 1"}))
     assert changed["settings"] == reply["settings"]  # nothing it passes is a change
     assert json.loads(saved_file.read_text()) == {"runs_per_task": 5}
@@ -559,7 +568,7 @@ def test_a_plan_runs_with_its_own_settings_unless_overridden(command, skills, tm
     command("evaluate approve Sums")
     settings.set_value("judge_retries", "3")  # not the plan's
     out = command("evaluate rank Sums")
-    assert out.startswith("Plan plan-") and "--override" not in out.splitlines()[0]
+    assert "(plan Sums)" in out.splitlines()[0] and "--override" not in out.splitlines()[0]
     meta = _report(tmp_path)["meta"]
     assert "settings_override" not in meta and "judge_retries" not in meta.get("settings", {})
 
@@ -622,7 +631,7 @@ def test_infra_retries_is_a_setting_in_the_task_runs_menu(saved_file):
     assert [c["value"] for c in ask.asked[2][1]] == [
         settings.DEFAULT, "0", "1", "2", "3", "5", settings.CUSTOM, settings.BACK]
     assert json.loads(saved_file.read_text()) == {"infra_retries": 0}
-    assert "infra_retries: 0 (saved; default 2)" in settings.show()
+    assert shows(settings.show(), "infra_retries", "0", default="2")
     config, sources, _ = evaluate._config(None, None)
     assert config.infra_retries == 0 and sources == {"infra_retries": "saved"}
 

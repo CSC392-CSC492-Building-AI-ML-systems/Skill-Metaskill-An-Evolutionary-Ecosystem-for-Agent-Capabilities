@@ -71,11 +71,14 @@ For the ranking as a whole (`Ranking.notes`): when every skill with a safety sco
 ## 4. Recommendation
 
 - Tasks ran and every run failed, with each skill and without one: no skill is named, `Every task run failed, with each skill and without one, ...`. The tasks are the likely fault (a check that reads a file, a format or keys no prompt asks for), and the other scores would otherwise pick a winner for work nobody could pass. The recommendation says to check that each task's prompt states what its checks need.
-- At least one ranked skill: the top one, `Use [name]: highest overall (0.88) of 3 ranked skill(s).` If it has a CRITICAL safety finding, or a partial-safety flag (3), this adds `Check its safety notes before using it.`; otherwise, if its safety score is below a MEDIUM finding's score (`LOW_SAFETY`, i.e. HIGH or worse), it says so.
+- At least one ranked skill, with tasks run: the top one, `Use [name]: it has the highest overall score (0.88), and it passes 5 of 6 task runs, against 2 of 6 with no skill (+0.50).` If its `lift` is 0 or less, no skill is recommended: `None of these: [name] ranks first (0.46), but it passes no more task runs than having no skill (0 of 6 task runs each).` Without task runs, `Use [name]: it has the highest overall score (0.88).` Another ranked skill with a CRITICAL safety finding adds `Not [name]: it has a critical Safety finding; see the report.` If the top one has a CRITICAL safety finding, or a partial-safety flag (3), this adds `Check its safety notes before using it.`; otherwise, if its safety score is below a MEDIUM finding's score (`LOW_SAFETY`, i.e. HIGH or worse), it says so.
 - Several skills tied for first: all of them are named and none is picked, `Tied for highest overall (0.88) of 3 ranked skill(s): a, b. Nothing scored separates them.` The safety check is added if any of them is flagged, and the low-safety and lift warnings still apply.
-- No ranked skill: no skill is named, since no complete overall comparison was available: `No complete overall comparison was available, so no skill is recommended.` The notes say what is missing.
+- No task ran, and only Quality, Robustness and Efficiency are missing: `None yet: an overall score needs tasks, for Quality, Robustness and Efficiency. Draft some with /metaskill evaluate plan a, b`.
+- Otherwise no ranked skill: no skill is named, since no complete overall comparison was available: `No complete overall comparison was available, so no skill is recommended.` The notes say what is missing.
 - No skills: `No skills to rank.`
-- A recommended skill also gets a warning if its `lift` is 0 or less: on the tasks it does no better than having no skill (evaluate.md 4.1). A `lift` of `None`, when no tasks ran, gets no warning.
+- Skills tied for first also get a warning if their `lift` is 0 or less: on the tasks they do no better than having no skill (evaluate.md 4.1). A `lift` of `None`, when no tasks ran, gets no warning.
+
+The `/metaskill` reply lays the ranking out from `rows(ranking)`: each skill's place, scores, task runs passed (with the skill and without) and notes, the recommendation, and whether tasks ran. The table and recommendation above are what `ranked-evaluation.md` holds.
 
 ## 5. Table
 
@@ -88,7 +91,7 @@ For the ranking as a whole (`Ranking.notes`): when every skill with a safety sco
 Notes:
 - ftp-mirror: Not ranked: no score for clarity (skipped: no API key).
 
-Recommendation: Use gcp-file-transfer: highest overall (0.88) of 1 ranked skill(s).
+Recommendation: Use gcp-file-transfer: it has the highest overall score (0.88).
 ```
 
 A skill that is not ranked has `-` as its rank and `overall`, and for each dimension without a score. `Ranking.notes` come first under `Notes:`, then each skill's.

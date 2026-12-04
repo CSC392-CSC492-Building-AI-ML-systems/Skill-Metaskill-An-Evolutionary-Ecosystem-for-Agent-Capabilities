@@ -613,7 +613,8 @@ def test_rank_orders_a_consistent_skill_above_a_flaky_one_on_robustness(tmp_path
         if dimension is not Dimension.ROBUSTNESS:
             assert getattr(steady.scores, dimension.value) == getattr(flaky.scores, dimension.value)
     assert steady.scores.overall > flaky.scores.overall
-    assert "Use steady" in result["table"]
+    # Both pass every run, as no skill does: steady ranks first, and none beats no skill.
+    assert "None of these: steady ranks first" in result["table"]
     rows = [line for line in result["table"].splitlines() if line.startswith("| 1 ")
             or line.startswith("| 2 ")]
     assert rows[0].startswith("| 1 | steady | ") and " 1.00 " in rows[0]

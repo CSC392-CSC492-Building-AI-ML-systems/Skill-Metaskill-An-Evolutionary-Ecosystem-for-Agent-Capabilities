@@ -271,8 +271,10 @@ def test_command_summary_prints_generalize_partial_message(tmp_path):
     result = tools.run("generalize", str(skill), output_path=str(tmp_path / "out"))
     assert result["status"] == "partial"
     text = tools._summary(result, [str(skill)])
-    assert result["message"] in text
-    assert "metaskill generalize finished." not in text
+    # The message is written for the agent; the user reads the headline and the items.
+    assert result["message"] not in text and "Tell the user" not in text
+    assert text.startswith("✓ Generalized skill: 0 values replaced, 1 left for review")
+    assert "  1. settings.yaml:1" in text and "metaskill generalize finished." not in text
 
 
 def test_claims_cover_findings_and_rejected_example_values():

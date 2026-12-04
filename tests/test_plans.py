@@ -125,7 +125,7 @@ def test_configure_saves_a_validated_draft(root, skills):
     assert (plan.folder / "fixtures/total/data.csv").read_text() == "n\n1\n2\n3\n"
     assert len(llm.calls) == 1
     shown = plans.summary(plan)
-    assert SHOWN in shown and "8 agent sessions" in shown and "draft" in shown
+    assert SHOWN in shown and "8 agent runs" in shown and "Skills    adder, summer" in shown
 
 
 def sent(llm):
@@ -258,7 +258,7 @@ def test_checks_are_shown_in_words_and_the_dropped_ones_listed(root, skills):
     kept, broken = check(), check(values=["7"])  # the example says 6
     plan, _ = configure(skills, draft(task(checks=[kept, broken])))
     shown = plans.summary(plan)
-    assert "  Passes only if:\n    - total.txt mentions each of: 6\n" in shown
+    assert "  Passes if\n    • total.txt mentions each of: 6\n" in shown
     assert "Dropped while drafting (1)" in shown and "fails on the example answer" in shown
     [task_] = json.loads((plan.folder / "tasks.json").read_text())["tasks"]
     assert len(task_["checks"]) == 1 and task_["checks"][0]["kind"] == "exit_code"
@@ -272,7 +272,7 @@ def test_an_edited_check_is_shown_as_its_command_not_a_stale_description(root, s
     tasks_["tasks"][0]["checks"][0]["target"] = CHECK_BY_HAND
     tasks_file.write_text(json.dumps(tasks_))
     shown = plans.summary(plan)
-    assert SHOWN not in shown and "Passes only if every command exits as expected" in shown
+    assert SHOWN not in shown and "Passes if every command exits as expected" in shown
 
 
 def test_checks_past_the_limit_are_listed_as_dropped(root, skills):
@@ -283,7 +283,7 @@ def test_checks_past_the_limit_are_listed_as_dropped(root, skills):
 def test_a_malformed_checks_file_does_not_break_the_review(root, skills):
     plan, _ = configure(skills)
     (plan.folder / "checks.json").write_text('{"checks": {"total": ["x", 3]}, "dropped": 7}')
-    assert "Passes only if every command exits as expected" in plans.summary(plan)
+    assert "Passes if every command exits as expected" in plans.summary(plan)
 
 
 CHECK_BY_HAND = "python3 -c 'import sys; sys.exit(0 if open(\"total.txt\").read().strip() == \"6\" else 1)'"
@@ -508,10 +508,10 @@ def test_configure_approve_and_rank(command, skills, root, tmp_path):
     assert "is a draft" in command(f"evaluate rank {plan_id}")
     assert "/metaskill evaluate rank my-sums" in command(f"evaluate approve {plan_id}")
     listed = command("evaluate plans")
-    assert plan_id in listed and '"my-sums"' in listed and "approved" in listed
+    assert plan_id in listed and "my-sums " in listed and "approved" in listed
 
     out = command(f"evaluate rank {plan_id}")
-    assert out.startswith(f"Plan {plan_id}") and "adder" in out and "summer" in out
+    assert "(plan my-sums)" in out.splitlines()[0] and "adder" in out and "summer" in out
     [report_file] = (tmp_path / "evaluation-reports").glob("*/ranked-evaluation.json")
     report = Report.from_dict(json.loads(report_file.read_text()))
     assert report.meta.plan_id == plan_id and report.meta.runs_per_task == 2
@@ -586,7 +586,7 @@ def test_a_plan_is_approved_and_run_by_its_name(command, skills, root, tmp_path)
     assert "/metaskill evaluate rank Sales_demo" in command("evaluate approve SALES_DEMO")
     assert "takes nothing else" in command("evaluate rank Sales_demo --tasks t.json")
     out = command("evaluate rank Sales_demo")
-    assert out.startswith(f"Plan {plan_id}") and "adder" in out
+    assert "(plan Sales_demo)" in out.splitlines()[0] and "adder" in out
     assert "use /metaskill evaluate rank" in command("evaluate Sales_demo")
 
 
@@ -777,9 +777,9 @@ def test_a_plan_can_be_previewed(command, skills, tmp_path):
     command("evaluate plan skills/adder, skills/summer --name Sums")
     assert "is a draft" in command("evaluate rank Sums --preview")  # approval is not skipped
     command("evaluate approve Sums")
-    assert "Preview: nothing was run." in command("evaluate rank --preview Sums")
+    assert "Preview of evaluate rank Sums: nothing was run" in command("evaluate rank --preview Sums")
     output = command("evaluate rank Sums --preview")
-    assert "Preview: nothing was run." in output and "agent sessions" in output
+    assert "Preview of evaluate rank Sums: nothing was run" in output and "Agent runs" in output
     assert not list(tmp_path.rglob("ranked-evaluation.json"))
 
 
@@ -789,9 +789,9 @@ def test_a_plan_can_be_previewed(command, skills, tmp_path):
 def test_view_plan_shows_a_draft_and_how_to_approve_it(command, skills, root):
     command("evaluate plan skills/adder, skills/summer --name my-sums")
     out = command("evaluate view my-sums")
-    assert SHOWN in out and "Task total" in out and "8 agent sessions" in out
-    assert out.endswith("A draft, not approved yet. Check every task and command, then: "
-                        "/metaskill evaluate approve my-sums")
+    assert SHOWN in out and "Task total" in out and "8 agent runs" in out
+    assert out.startswith("Plan my-sums (plan-") and "a draft, not approved yet" in out
+    assert out.endswith("Next\n  /metaskill evaluate approve my-sums")
     [plan_id] = saved(root)
     assert command(f"evaluate view {plan_id}") == out  # by ID as well as by name
     assert command("evaluate view MY-SUMS") == out  # names are matched in any case
@@ -800,7 +800,7 @@ def test_view_plan_shows_a_draft_and_how_to_approve_it(command, skills, root):
 def test_view_plan_shows_an_approved_plan_and_how_to_run_it(command, skills, root):
     command("evaluate plan skills/adder, skills/summer --name my-sums")
     command("evaluate approve my-sums")
-    assert command("evaluate view my-sums").endswith("Approved. Run it with: /metaskill evaluate rank my-sums")
+    assert command("evaluate view my-sums").endswith("\n  /metaskill evaluate rank my-sums")
 
 
 def test_view_plan_says_when_an_approved_plan_was_changed(command, skills, root):
@@ -810,7 +810,7 @@ def test_view_plan_says_when_an_approved_plan_was_changed(command, skills, root)
     tasks_file = root / plan_id / "tasks.json"
     tasks_file.write_text(tasks_file.read_text() + " ")
     out = command("evaluate view my-sums")
-    assert "Approved, but it cannot run now:" in out and "changed after it was approved" in out
+    assert "approved, but it cannot run now:" in out and "changed after it was approved" in out
 
 
 @pytest.mark.parametrize("words, said", [
@@ -825,7 +825,7 @@ def test_view_plan_without_a_plan_says_what_to_do(command, root, words, said):
 
 def test_the_plan_list_says_how_to_view_one(command, skills, root):
     command("evaluate plan skills/adder, skills/summer --name my-sums")
-    assert command("evaluate plans").endswith("See one again with: /metaskill evaluate view <plan>")
+    assert command("evaluate plans").endswith("Next\n  /metaskill evaluate view <name or ID>")
 
 
 def test_plan_is_the_command_that_drafts_a_plan(command, skills, root):

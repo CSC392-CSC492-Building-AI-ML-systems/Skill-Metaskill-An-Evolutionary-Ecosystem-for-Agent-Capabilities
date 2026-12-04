@@ -455,8 +455,7 @@ def test_command_prints_a_failure(monkeypatch):
         "warnings": ["x could not be evaluated: ImportError"]}
     monkeypatch.setattr(evaluate_pkg, "evaluate_skill", module.evaluate_skill)
     out = tools.make_command_handler(FakeCtx())("evaluate x")
-    assert "evaluate failed: no skill could be evaluated" in out
-    assert "x could not be evaluated: ImportError" in out
+    assert out == "✗ Could not evaluate x (ImportError)"
 
 
 def test_command_prints_the_table_and_what_is_missing(monkeypatch):
@@ -468,11 +467,10 @@ def test_command_prints_the_table_and_what_is_missing(monkeypatch):
         "partial": ["Partial result"], "dependencies": [
             {"package": "scanner", "install_command": "pip install scanner", "install_url": ""}]}
     monkeypatch.setattr(evaluate_pkg, "evaluate_skill", module.evaluate_skill)
-    *out, took = tools.make_command_handler(FakeCtx())("evaluate x").split("\n")
-    assert out == [f"Scanned x in {os.getcwd()}", "Rank", "----",
-                   "Warning: x could not be evaluated",
-                   "Not installed: scanner (pip install scanner)"]
-    assert took.startswith("Took ")  # last: how long the run took
+    out = tools.make_command_handler(FakeCtx())("evaluate x").split("\n")
+    assert out[:4] == ["Rank", "----", "  Not installed: scanner (pip install scanner)", ""]
+    assert out[4].startswith("Took ")
+    assert out[5:] == ["", "Notes", "  • x could not be evaluated"]  # notes come last
 
 
 TABLE = (
@@ -525,8 +523,8 @@ def test_a_failure_does_not_say_what_was_scanned(monkeypatch):
     module = types.ModuleType("metaskill.evaluate")
     module.evaluate_skill = lambda target, **kwargs: {"status": "error", "error": "bad config"}
     monkeypatch.setattr(evaluate_pkg, "evaluate_skill", module.evaluate_skill)
-    first, took = tools.make_command_handler(FakeCtx())("evaluate x").split("\n")
-    assert first == "metaskill evaluate failed: bad config" and took.startswith("Took ")
+    first, _, took = tools.make_command_handler(FakeCtx())("evaluate x").split("\n")
+    assert first == "✗ metaskill evaluate failed: bad config" and took.startswith("Took ")
 
 
 def test_command_does_not_leak_or_raise_on_failure(monkeypatch):
@@ -603,7 +601,8 @@ def test_reports_land_in_the_session_folder(workspace, gateway_cwd):
     out = tools.make_command_handler(SessionCtx(workspace))("evaluate x")
     reports = list((workspace / "evaluation-reports").rglob("ranked-evaluation.json"))
     assert len(reports) == 1
-    assert f"Saved ranked-evaluation.json, ranked-evaluation.md to {reports[0].parent}" in out
+    report = reports[0].with_suffix(".md").relative_to(workspace).as_posix()
+    assert f"Report    {report}" in out  # relative to the session folder
     assert "|" not in out  # the table is printed as columns
     assert list(gateway_cwd.iterdir()) == []
 
@@ -764,19 +763,19 @@ def test_skills_lists_the_folder_and_what_is_under_it_and_installed(workspace, i
     skill_at(workspace, "fixtures", "clean")
     skill_at(workspace, "fixtures", "destructive")
     out = tools.make_command_handler(SessionCtx(workspace))("skills").split("\n")
-    assert out[0] == f"Folder: {workspace} (relative paths start here)"
-    assert "Skills under this folder (2):" in out
-    assert "  fixtures: clean, destructive" in out
-    assert "Installed skills (2):" in out
-    assert "  devops: deploy" in out and "  web: crawl" in out
+    assert out[0] == "4 skills"
+    assert "Under this folder" in out
+    assert "  fixtures/clean" in out and "  fixtures/destructive" in out
+    assert "Installed in Hermes" in out
+    assert "  devops/deploy" in out and "  web/crawl" in out
 
 
 def test_skills_narrows_the_list(workspace, installed):
     skill_at(workspace, "fixtures", "clean")
     out = tools.make_command_handler(SessionCtx(workspace))("skills dep")
-    assert "devops: deploy" in out and "crawl" not in out and "clean" not in out
+    assert "  devops/deploy" in out and "crawl" not in out and "clean" not in out
     nothing = tools.make_command_handler(SessionCtx(workspace))("skills zzz")
-    assert "No skills match zzz." in nothing
+    assert 'No skills match "zzz".' in nothing
 
 
 def test_a_long_list_is_cut(workspace, monkeypatch):
@@ -854,7 +853,7 @@ def test_the_run_time_reads_as_people_read_it(seconds, shown):
 
 def test_the_summary_ends_with_how_long_the_run_took(fake_evaluate):
     out = tools.make_command_handler(FakeCtx())("evaluate skills/gcp")
-    assert out.splitlines()[-1].startswith("Took ") and out.endswith("s.")
+    assert any(line.startswith("Took ") for line in out.splitlines()) and "s." not in out
 
 
 def test_the_response_has_the_run_time_even_when_it_fails(monkeypatch, workspace):

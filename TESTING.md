@@ -145,7 +145,7 @@ A skill can be given by its installed name, `category/name`, or a folder path.
 
 | # | Type | You should see |
 |---|---|---|
-| 3.1 | `/metaskill skills` | The `Folder:` line, then "Skills under this folder" (the repository's sample skills, grouped by folder), then "Installed skills" (the ones Hermes has). |
+| 3.1 | `/metaskill skills` | `N skills`, then "Under this folder" (the repository's sample skills, grouped by folder when there are many), then "Installed in Hermes" (the ones Hermes has). |
 | 3.2 | `/metaskill skills clarity` | Only skills whose path or name contains `clarity`, such as `csv-dedupe` and `csv-dedupe-unclear`. |
 | 3.3 | `/metaskill skills zzzz` | `No skills match zzzz.` |
 | 3.4 | `/metaskill evaluate csv-dedup` (a typo) | `No skill found for csv-dedup.` and, if a close name exists among installed or local skills, `Did you mean ...?`. **Nothing runs.** |
@@ -172,9 +172,9 @@ and `scripts/deploy.sh` in an editor first, so you can see the values in it (all
 
 **You should see**:
 
-- `The template was written, but it is not fully generalized. 6 findings left for review...`
-- `Unresolved: 6`
-- A `Saved ...` line for `ta-output/first`.
+- `✓ Generalized original: N values replaced, 6 left for review`
+- A numbered `Left for review` list (file, line and kind, never the value).
+- `Saved to  ta-output/first/`, then `Next` with the `/metaskill generalize review` command.
 
 Check in a terminal or file browser that `ta-output/first/` holds `generalized-skill/`,
 `config.schema.json`, `config.example.json` and `findings.json`.
@@ -301,11 +301,11 @@ none is recommended**. That is expected here, not a bug.
 
 **You should see**:
 
-- `Scanned clean, destructive in ...`
-- A table with one row per skill. **`clean` should have a clearly higher Safety score than
-  `destructive`.** Quality, Robustness and Efficiency are skipped.
-- A warning that the result is partial.
-- `Saved ranked-evaluation.json, ranked-evaluation.md to .../evaluation-reports/<date-time>`.
+- `✓ Scored 2 skills without tasks: no ranking without tasks`
+- A table with one row per skill and only the scores it has (Clarity, Config, Safety).
+  **`clean` should have a clearly higher Safety score than `destructive`.**
+- `Recommendation  None yet: an overall score needs tasks, ...`
+- `Report    evaluation-reports/<date-time>/ranked-evaluation.md`.
 
 Open `ranked-evaluation.md`. Under `destructive`'s safety findings you should find the unconfirmed
 `rm -rf`, the `git push --force` and the `DROP DATABASE`, each with the file and line.
@@ -386,9 +386,9 @@ check again.
 /metaskill evaluate rank document-to-action-items, meeting-action-items --tasks examples/skill-comparison/tasks.json --config examples/skill-comparison/eval-config.json --preview
 ```
 
-**You should see** `Preview: nothing was run.`, then
-`16 agent sessions: 2 task(s) x 2 run(s) x with and without the skill x 2 skill(s).`, the agent
-model, and that the deep safety tier makes model calls for each skill. **Nothing is saved.**
+**You should see** `Preview of evaluate rank ...: nothing was run`, then
+`Agent runs    16  (2 tasks × 2 runs × with and without the skill × 2 skills)`, the agent
+model, and a `Judge` line naming the deep safety tier. **Nothing is saved.**
 
 ### 8.2 The real run
 
@@ -427,7 +427,7 @@ left.
 If Hermes is still busy with the rank command and will not take a new one, press **Ctrl-C** once
 to stop waiting, then type `/metaskill evaluate stop`. Ctrl-C alone does not stop the evaluation, which runs
 in Hermes' background service; `/metaskill evaluate stop` does. With `/metaskill evaluate stop` sent when nothing
-is running, you should see `No metaskill evaluation is running.`
+is running, you should see `Nothing to stop: no evaluation is running.`
 
 ### 8.4 A task file inside a skill is refused
 

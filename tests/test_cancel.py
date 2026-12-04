@@ -250,10 +250,10 @@ def test_the_stop_command_reports_what_it_stopped():
     import tools
 
     handle = tools.make_command_handler(None)
-    assert handle("evaluate stop") == "No metaskill evaluation is running."
+    assert handle("evaluate stop") == "Nothing to stop: no evaluation is running."
     with cancel.running() as run:
         out = handle("evaluate stop")
-        assert out.startswith("Stopping 1 running evaluation(s)") and run.requested()
+        assert out.startswith("✓ Stopping 1 evaluation:") and run.requested()
     assert handle("evaluate stop now").startswith("Usage: /metaskill evaluate stop")
 
 

@@ -57,6 +57,7 @@ from .models import (
 )
 # Under another name: `rank` here would hide the rank module.
 from .rank import Ranking, make_scores, markdown, table
+from .rank import rows as rank_rows
 from .rank import rank as rank_results
 from . import cancel, first_run, host, settings
 from .backoff import BackedOffLlm, Backoff
@@ -456,6 +457,7 @@ def _evaluate_once(paths: list[str | Path], config_path: str | Path | None,
     response = {
         "artifacts": artifacts,
         "table": table(ranking),
+        "ranking": rank_rows(ranking),
         "counts": {"skills": len(results), "ranked": len(ranking.ranked),
                    "unranked": len(ranking.unranked)},
         "warnings": warnings,

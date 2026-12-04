@@ -363,26 +363,27 @@ def all_plans(root: Path | None = None) -> list[Plan]:
 
 
 def summary(plan: Plan) -> str:
-    """What a person reviews: each task, its input files and its actual check commands."""
+    """What a person reviews: each task, its input files and its actual check commands.
+    The command that shows it adds the headline (the plan, its state) and what to type next."""
     tasks = load_tasks(plan.folder / "tasks.json")
     runs = _config(plan.folder).runs_per_task
     skills = [_name(s["name"]) for s in plan.data["skills"]]
     sessions = len(tasks) * 2 * runs * len(skills)
-    lines = [f"{plan.id} ({plan.status}): {len(skills)} skill(s): {', '.join(skills)}"]
+    lines = [f"Skills    {', '.join(skills)}"]
     if plan.data.get("note"):
         lines.append(f"Your note: {clean(plan.data['note'], MAX_NOTE_CHARS)}")
     described = _described_checks(plan.folder)
     for task in tasks:
-        lines += ["", f"Task {task.task_id}: {task.description}",
-                  f"  Prompt: {task.prompt}",
-                  f"  Files: {', '.join(f.name for f in task.fixtures) or 'none'}"]
+        lines += ["", f"Task {task.task_id}  {task.description}",
+                  f"  Prompt    {task.prompt}",
+                  f"  Files     {', '.join(f.name for f in task.fixtures) or 'none'}"]
         words = described.get(task.task_id)
         if _describes(words, task.checks):
             # Built from templates: the commands are in tasks.json; their meaning is here.
-            lines.append("  Passes only if:")
-            lines += [f"    - {clean(w.get('description', ''), MAX_TEXT_CHARS)}" for w in words]
+            lines.append("  Passes if")
+            lines += [f"    • {clean(w.get('description', ''), MAX_TEXT_CHARS)}" for w in words]
             continue
-        lines.append("  Passes only if every command exits as expected:")
+        lines.append("  Passes if every command exits as expected")
         for check in task.checks:
             command = check.target if check.target else " ".join(check.checklist)
             first, *rest = command.rstrip("\n").split("\n")
@@ -390,15 +391,32 @@ def summary(plan: Plan) -> str:
             lines += [f"    $ {first}", *(f"    | {line}" for line in rest)]
     dropped = _described_checks(plan.folder, "dropped")
     if dropped:
-        lines += ["", f"Dropped while drafting ({len(dropped)}): checks that did not work.",
-                  *(f"  - {clean(d, MAX_TEXT_CHARS)}" for d in dropped[:6])]
+        lines += ["", f"Dropped while drafting ({len(dropped)}): checks that did not work",
+                  *(f"  • {clean(d, MAX_TEXT_CHARS)}" for d in dropped[:6])]
     if any(task.fixtures for task in tasks):
         lines += ["", "The agent is given the input files: read them in fixtures/, and the "
                       "answers the checks were tried with in examples.json."]
-    lines += ["", f"A run makes {sessions} agent sessions ({len(tasks)} task(s) x {runs} "
-                  f"run(s) x with and without x {len(skills)} skill(s)), plus judge calls.",
-              f"Files: {plan.folder}"]
+    lines += ["", f"A run     {sessions} agent runs ({_plural(len(tasks), 'task')} × "
+                  f"{_plural(runs, 'run')} × with and without × "
+                  f"{_plural(len(skills), 'skill')}), plus judge calls",
+              f"Files     {_home(plan.folder)}/"]
     return "\n".join(lines)
+
+
+def _plural(number: int, word: str) -> str:
+    return f"{number} {word}" + ("" if number == 1 else "s")
+
+
+def _home(path: Path) -> str:
+    """path, starting with ~ when it is under the home folder."""
+    try:
+        return "~/" + Path(path).relative_to(Path.home()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def task_count(plan: Plan) -> int:
+    return len(load_tasks(plan.folder / "tasks.json"))
 
 
 def _command_hash(command: str) -> str:

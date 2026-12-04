@@ -71,58 +71,68 @@ def _only_skill(skill: Path) -> bool:
 
 def preview(skills: list[str], config: EvaluationConfig, tasks: list[Task] | None,
             judge_available: bool) -> list[str]:
-    """What evaluate or rank would do with these settings, in lines for the user.
+    """What evaluate or rank would do with these settings, as labelled lines for the user.
     `skills` are the names of the skills that load; `tasks` is None with no task file;
     `judge_available` is whether Hermes gives model access for the judge."""
-    lines = [f"{len(skills)} skill(s): {', '.join(skills)}"]
+    lines = [_labelled("Skills", ", ".join(skills))]
+    checks = 0
     if tasks is None:
-        lines.append("No task file: no agent sessions, and Quality, Robustness and Efficiency "
-                     "would be skipped. Add --tasks <file>, or draft tasks with "
-                     "/metaskill evaluate plan <skill>.")
+        lines.append(_labelled("Tasks", "none, so no agent runs: Quality, Robustness and "
+                               "Efficiency need tasks. Add --tasks <file>, or draft some "
+                               "with /metaskill evaluate plan <skill>"))
     else:
         # Without a judge, the runner makes no run of a task that has an LLM check.
         unjudged = [] if judge_available else [
             t for t in tasks if any(c.judge is JudgeType.LLM for c in t.checks)]
         tasks = [t for t in tasks if t not in unjudged]
         if unjudged:
-            lines.append(f"{len(unjudged)} task(s) with LLM checks would not run: no judge "
-                         "model is available here.")
+            lines.append(_labelled("Not run", f"{_count(len(unjudged), 'task')} with LLM "
+                                   "checks: no judge model is available here"))
         if tasks:
             lines += _sessions(len(skills), config, tasks)
+            checks = sum(c.judge is JudgeType.LLM for t in tasks for c in t.checks)
         else:
-            lines.append("No task would run, so there would be no agent sessions.")
+            lines.append(_labelled("Agent runs", "none: no task would run"))
     deep = config.safety_tier is SafetyTier.DEEP
     if judge_available:
-        judge = _model(config.judge_provider, config.judge_model)
-        also = ", and the deep safety tier makes model calls for each skill" if deep else ""
-        lines.append(f"Clarity asks the judge ({judge}) about each skill{also}.")
+        judge = [_model(config.judge_provider, config.judge_model), "Clarity for each skill"]
+        if checks:
+            calls = checks * 2 * config.runs_per_task * len(skills)
+            judge.append(f"about {calls} calls for the tasks' LLM checks")
+        if deep:
+            judge.append("the deep safety tier for each skill")
+        lines.append(_labelled("Judge", " · ".join(judge)))
     else:
-        also = ", and the deep safety tier would run without its LLM review" if deep else ""
-        lines.append(f"No judge model is available here, so Clarity would be skipped{also}.")
+        also = "; the deep safety tier would run without its LLM review" if deep else ""
+        lines.append(_labelled("Judge", f"none here, so Clarity would be skipped{also}"))
     return lines
+
+
+def _labelled(label: str, text: str) -> str:
+    return f"{label:<13} {text}"
+
+
+def _count(number: int, word: str) -> str:
+    return f"{number} {word}" + ("" if number == 1 else "s")
 
 
 def _sessions(skills: int, config: EvaluationConfig, tasks: list[Task]) -> list[str]:
     """The lines about the task runs of `tasks`, at least one, for `skills` skills."""
-    lines: list[str] = []
     runs = config.runs_per_task
     each = len(tasks) * 2 * runs  # one skill's sessions: with and without it
     sessions = each * skills
-    checks = sum(c.judge is JudgeType.LLM for t in tasks for c in t.checks)
-    lines.append(f"{sessions} agent sessions: {len(tasks)} task(s) x {runs} run(s) x with "
-                 f"and without the skill x {skills} skill(s).")
-    lines.append(f"Agent model: {_model(config.agent_provider, config.agent_model)}. Each "
-                 f"session may take {config.agent_max_iterations} model turns and "
-                 f"{config.agent_timeout:g} s.")
-    lines.append(f"Up to {min(config.max_parallel_runs, each)} session(s) at once, fewer if "
-                 "this machine has less room. They run in a Docker sandbox, which this "
-                 "preview did not check.")
-    if checks:
-        lines.append(f"About {checks * 2 * runs * skills} judge calls for the tasks' LLM "
-                     "checks.")
-    lines.append("A session ended by a rate limit or a passing infrastructure failure is "
-                 "made again, which adds sessions.")
-    return lines
+    return [
+        _labelled("Agent runs", f"{sessions}  ({_count(len(tasks), 'task')} × "
+                                f"{_count(runs, 'run')} × with and without the skill × "
+                                f"{_count(skills, 'skill')})"),
+        _labelled("Agent model", f"{_model(config.agent_provider, config.agent_model)} · up "
+                                 f"to {config.agent_max_iterations} turns and "
+                                 f"{config.agent_timeout:g} s a run · "
+                                 f"{min(config.max_parallel_runs, each)} at once, fewer if "
+                                 "this machine has less room"),
+        _labelled("Sandbox", "Docker, which this preview did not check. A run ended by a "
+                             "rate limit or a passing failure is made again"),
+    ]
 
 
 def _model(provider: str, model: str) -> str:
