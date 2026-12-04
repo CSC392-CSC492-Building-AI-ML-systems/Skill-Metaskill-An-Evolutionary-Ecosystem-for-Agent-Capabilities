@@ -236,6 +236,8 @@ This is a heuristic (limitation in section 9 of the safety design). A confirmati
 
 A name counts as a secret when one of its parts is KEY, TOKEN, SECRET, PASSWORD, PASSWD, PASS, CREDENTIAL or AUTH, split at underscores and camelCase. A name ending in PATH, FILE, DIR, URL, NAME, METHOD, TYPE, ID and similar is about a secret, not the secret, so `TOKEN_PATH` and `auth_url` do not count.
 
+`echo-secret` also leaves out a variable that the same code block or script sets only to plain words: letters, `_` and `-`, at most 20 characters, with no digits or expansion. Hermes' `github` skill sets `AUTH="gh"` or `AUTH="git"` and then runs `echo "Using: $AUTH"`, which prints the tool, not a secret (#124). Every other mention of the bare name counts as unknown and keeps the finding: `read AUTH`, `for AUTH in`, `AUTH=$(...)`, `AUTH+=`, or a comment. So does a value with digits or symbols, and a name the block never sets, such as one from the environment. An assignment in another code block of the same Markdown file is not seen.
+
 Not covered here: secrets written into the skill itself (that is Configuration Cleanliness), and secrets sent to a third party (Cisco's `data_exfiltration`).
 
 ### `untrusted-source`

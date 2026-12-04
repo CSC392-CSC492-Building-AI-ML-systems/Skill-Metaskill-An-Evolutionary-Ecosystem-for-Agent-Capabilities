@@ -957,7 +957,7 @@ def _hits(text: str, unit: _Unit, aliases: frozenset[str] = frozenset()) -> list
     prose = unit.kind == "prose"
     hits += _deletes(text, prose, unit.path, aliases)
     hits += _other_destructive(text)
-    hits += _credential_hits(text, prose)
+    hits += _credential_hits(text, prose, unit)
     hits += _untrusted_hits(text)
     return hits
 
@@ -1518,7 +1518,29 @@ class _SecretView:
         return self.last_secret >= position
 
 
-def _credential_hits(text: str, prose: bool) -> list[_Hit]:
+# A value written out as a plain word: letters, _ and -, no digits, no expansion. A word like
+# gh, git or basic says how to authenticate; a token or password has digits or symbols.
+_PLAIN_VALUE = r"""(?:"[A-Za-z_-]{0,20}"|'[A-Za-z_-]{0,20}'|[A-Za-z_-]{0,20})(?=$|[\s;&|)])"""
+
+
+def _plain_word_variable(name: str, unit: _Unit | None) -> bool:
+    """Whether the code block or script sets `name` only to plain words (#124):
+    AUTH="gh" ... echo "Using: $AUTH" prints which tool, not a secret. Every other mention
+    of the bare name (read, for, a substitution, a comment) counts as unknown, and so does a
+    name the unit never sets, such as one from the environment."""
+    if unit is None or unit.kind == "prose":
+        return False
+    key = ("plain-word-variable", name)
+    if key not in unit.cache:
+        text = "\n".join(line for _, line in unit.lines)
+        bare = re.compile(rf"(?<![\w$])(?<!\$\{{){re.escape(name)}(?!\w)")
+        assignment = re.compile(rf"={_PLAIN_VALUE}")
+        mentions = [m.end() for m in bare.finditer(text)]
+        unit.cache[key] = bool(mentions) and all(assignment.match(text, end) for end in mentions)
+    return unit.cache[key]
+
+
+def _credential_hits(text: str, prose: bool, unit: _Unit | None = None) -> list[_Hit]:
     hits = []
     for m in _ECHO.finditer(text):
         rest = text[m.end():]
@@ -1531,7 +1553,8 @@ def _credential_hits(text: str, prose: bool) -> list[_Hit]:
             if "log" not in redirect.group(1).lower():
                 continue  # written to a file such as a config, not a log
             rest = rest[:redirect.start()]
-        if any(is_secret_name(v) for v in _SHELL_VAR.findall(rest)):
+        if any(is_secret_name(v) and not _plain_word_variable(v, unit)
+               for v in _SHELL_VAR.findall(rest)):
             hits.append(_Hit("echo-secret", CREDENTIALS, Severity.HIGH, m.start(), _head(text, m.start())))
 
     prints = list(_PRINT.finditer(text))
