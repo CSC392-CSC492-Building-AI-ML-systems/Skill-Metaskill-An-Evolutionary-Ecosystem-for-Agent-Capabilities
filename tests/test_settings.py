@@ -66,7 +66,8 @@ def test_show_lists_every_setting_with_its_default_and_the_file(saved_file):
     assert shows(text, "runs_per_task", "3") and shows(text, "agent_timeout", "600 s")
     assert shows(text, "agent_model", "Hermes' own")
     assert text.index("\nCommon\n") < text.index("\nAdvanced\n") < text.index("sandbox_disk")
-    assert f"Saved in  {saved_file} (nothing saved yet)" in text
+    # From ~ when under the home folder, as the temp folder is on Windows.
+    assert f"Saved in  {settings._home(saved_file)} (nothing saved yet)" in text
 
 
 def test_set_validates_saves_and_shows_the_change(saved_file):

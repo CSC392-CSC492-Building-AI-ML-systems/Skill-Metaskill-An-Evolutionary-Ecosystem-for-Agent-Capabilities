@@ -413,6 +413,10 @@ def _task_file_hints(skill, config_path):
         found, inside = importlib.import_module(module).find_task_file(folder)
     except Exception:  # a hint must not cost the result
         return []
+    # With / on every system, as the reply prints paths: _tidy then takes the session
+    # folder out of them on Windows too, and the command still runs there as printed.
+    folder, found, inside = (None if p is None else PurePath(p).as_posix()
+                             for p in (folder, found, inside))
     hints = []
     if found is not None:
         config = f' --config "{config_path}"' if config_path else ""
