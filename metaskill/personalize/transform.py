@@ -8,6 +8,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
+from xml.sax.saxutils import escape as xml_escape
 
 from ..generalize.config import PLACEHOLDER_PATTERN
 
@@ -206,6 +207,8 @@ def _string_spans(text: str, path: str) -> list[tuple[int, int, str, str]]:
     suffix = PurePosixPath(path).suffix.lower()
     if suffix == ".json":
         return _json_string_spans(text)
+    if suffix == ".xml":  # a password with & or < would leave the file invalid
+        return [(0, len(text), "xml", "")]
     if suffix == ".py":
         return _python_string_spans(text)
     if suffix in _JS_SUFFIXES:
@@ -224,6 +227,8 @@ def _escape_for_span(value: str, kind: str, quote: str) -> str:
         return value
     if kind == "json":
         return json.dumps(value, ensure_ascii=False)[1:-1]
+    if kind == "xml":  # element text or an attribute in either quote
+        return xml_escape(value, {'"': "&quot;", "'": "&apos;"})
     if kind in ("py", "py_triple", "js"):
         return value.replace("\\", "\\\\").replace(quote, "\\" + quote)
     if kind == "py_fstring_raw":

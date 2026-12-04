@@ -898,7 +898,8 @@ _FILE_WITH_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,5}")
 
 def file_kind(source: SourceFile) -> FileKind:
     path = Path(source.path)
-    if path.name == ".env" or path.name.startswith(".env.") or path.suffix.lower() == ".env":
+    if (path.name in (".env", ".envrc") or path.name.startswith(".env.")
+            or path.suffix.lower() == ".env"):
         return FileKind.DOTENV
     suffix = path.suffix.lower()
     if suffix in _CODE_SUFFIXES:
@@ -1151,11 +1152,50 @@ def detect_env_references(source: SourceFile) -> Iterator[Candidate]:
                         f"env_reference_{group}", 1.0, name=name)
 
 
+# --- Login files --------------------------------------------------------------
+#
+# Formats that hold a password without a name = value assignment: a .netrc's `password`
+# token, a .pgpass line's last field, and an XML element named like a secret
+# (<password>, <apiKey>). Each is read only in its own kind of file.
+
+_NETRC_NAMES = frozenset({".netrc", "_netrc"})
+_NETRC_PASSWORD = re.compile(r"(?<!\S)password[ \t]+(?P<secret>\S+)")
+# host:port:database:user:password, where \: and \\ are escaped; a # line is a comment.
+_PGPASS_LINE = re.compile(r"^(?!#)(?:(?:[^:\\\n]|\\.)*:){4}(?P<secret>(?:[^\\\n]|\\.)+?)\r?$",
+                          re.MULTILINE)
+_XML_ELEMENT = re.compile(
+    r"<(?P<tag>[A-Za-z_][\w.:-]{0,63})(?:\s[^<>]{0,500})?>(?P<secret>[^<>]{1,500})</(?P=tag)\s*>")
+
+
+def detect_login_files(source: SourceFile) -> Iterator[Candidate]:
+    """Passwords in .netrc, .pgpass and XML files, which hold them without an assignment."""
+    path = Path(source.path)
+    if path.name in _NETRC_NAMES:
+        found = ((m, "netrc_password", "password") for m in _NETRC_PASSWORD.finditer(source.text))
+    elif path.name == ".pgpass":
+        found = ((m, "pgpass_password", "password") for m in _PGPASS_LINE.finditer(source.text))
+    elif path.suffix.lower() == ".xml":
+        # As for an assignment, the text must look random: <passwordPolicy>strict</...> is a
+        # setting. In .netrc and .pgpass that field is always the password.
+        found = ((m, "xml_secret", m["tag"]) for m in _XML_ELEMENT.finditer(source.text)
+                 if _is_secret_name(_words(m["tag"].rsplit(":", 1)[-1]))
+                 and _looks_like_secret(m["secret"].strip(), bare=False))
+    else:
+        return
+    for match, rule, name in found:
+        value = match["secret"].strip()
+        if not value or _is_placeholder(value) or value.startswith("${"):
+            continue
+        start = match.start("secret") + (len(match["secret"]) - len(match["secret"].lstrip()))
+        yield Candidate(start, start + len(value), Category.CREDENTIAL, rule, 1.0, name=name)
+
+
 # --- Running detectors --------------------------------------------------------
 
 # Earlier detectors win when spans overlap, so the most specific come first.
 DETECTORS: list[Detector] = [
     *CREDENTIAL_RULES,
+    detect_login_files,
     REPOSITORY_RULE,
     EMAIL_RULE,
     PHONE_RULE,
